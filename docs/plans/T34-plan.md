@@ -373,6 +373,18 @@ allowlist）。因此远程 Action 只有命中缓存才会展开，否则以 "n
 source is configured" fail closed。端到端测试用预热缓存覆盖这条路径；真实 clone 由
 `#[ignore]` 测试与 `with_remote_base` 接口覆盖。
 
+### 取舍记录：`NoWorkflows` 哨兵 vs `Result<Option<CiConfig>>`
+
+**`Result<Option<CiConfig>>` 是更好的设计**：类型层面表达「可能没有」，不需要 19 行
+`Display`/`Error` 样板，也不需要运行时 `downcast`；即使漏包，方向也是冒泡而不是静默降级。
+
+本轮最终保留 `NoWorkflows` + `downcast` 的原因只是**改动顺序与往返成本**：接线版先落
+（`7fac5365`），评审中一度改成 Option（`ae14e91b`），随后按协调者最终裁决回退（`7bb472a8`），
+以匹配既定的 cherry-pick 序列；两者功能等价、失败方向一致。
+
+下次动这条路径时（例如接入实例级 ActionResolver、需要重新组织 `read_ci_config`）应换成
+`Result<Option<CiConfig>>`，届时 `NoWorkflows` 类型与 `downcast_ref` 一并删除。
+
 ## 8. 测试映射（`cargo test -p rg-ci`）
 
 | # | 任务卡要求 | 测试 |

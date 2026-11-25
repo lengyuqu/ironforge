@@ -10,8 +10,10 @@
 | `6a07a933` | `action_fetch.rs`、composite 展开、node/docker fail closed、8 项测试 |
 | `7962d0bd` | 展开原子化、subdir 缓存、`INPUT_*` 安全值 |
 | `ad9ae796` | clone 失败分类（network vs ref-not-found） |
-| `7fac5365` | **`lib.rs` 第 2 处**：`NoWorkflows` + 错误冒泡（既有缺陷修复，独立 commit） |
-| （本提交） | **`lib.rs` 第 1 处**：接入 `expand_composite_actions` + 端到端测试 + 文档 |
+| `7fac5365` | **`lib.rs` 第 2 处**：`NoWorkflows` + 错误冒泡 + parse 全失败上报（既有缺陷修复，独立 commit） |
+| `fbd16e9b` | **`lib.rs` 第 1 处**：接入 `expand_composite_actions` + 端到端测试 + 文档 |
+| `ae14e91b` → `7bb472a8` | 评审中一度改为 `Result<Option<CiConfig>>`，随后按协调者最终裁决回退；净效果与 `fbd16e9b` 一致 |
+| （本提交） | 取舍记录：`NoWorkflows` 哨兵 vs `Result<Option<CiConfig>>` |
 
 ## 交付内容
 
@@ -19,7 +21,7 @@
 |---|---|
 | `crates/rg-ci/src/action_fetch.rs` | 新建。`uses:` 解析、Action 源读取（目录/commit 树）、远程缓存 + clone、`action.yml` 解析、错误分类、`RunnerCapabilities` 读侧 |
 | `crates/rg-ci/src/gitea_actions.rs` | `expand_composite_actions` + 递归展开/深度/循环/inputs/outputs；拒绝文案补 `actions-v1` |
-| `crates/rg-ci/src/lib.rs` | **约 55 行（范围外，已授权）**：模块声明、`NoWorkflows`、`read_ci_config` 错误传播、展开接线、缓存落点判断 |
+| `crates/rg-ci/src/lib.rs` | **+203 / −10（范围外，已授权；生产代码约 +91/−10，其余 +112 是 4 个回归单测 + helper）**：模块声明、`NoWorkflows`、`read_ci_config` 错误传播、展开接线、缓存落点判断 |
 | `crates/rg-ci/tests/composite_actions.rs` | 新建。8 项验收 + 6 项附加（14 个，1 个默认 ignore） |
 | `crates/rg-ci/tests/pipeline_action_wiring.rs` | 新建。真走 `trigger_pipeline` 的验收 2/3 |
 | `crates/rg-ci/tests/fixtures/actions/` | 新建。15 个假 `action.yml`，全部本地 |
