@@ -13,6 +13,7 @@
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readEnumParam } from '$lib/utils/urlQuery';
   import { ApiError } from '$lib/api/_base.svelte';
   import {
     collaboration,
@@ -29,18 +30,13 @@
     type OverlapItem,
   } from '$lib/api/collaboration';
   import { getUser } from '$lib/stores/auth.svelte';
-  import { KNOWN, formatTime, shortId } from '$lib/utils/collaboration';
-  import SectionCard from '$lib/components/collaboration/SectionCard.svelte';
+  import { KNOWN, shortId } from '$lib/utils/collaboration';
   import StatusBadge from '$lib/components/collaboration/StatusBadge.svelte';
-  import QuestionCard from '$lib/components/collaboration/QuestionCard.svelte';
-  import ConditionsCard from '$lib/components/collaboration/ConditionsCard.svelte';
-  import NewQuestionForm from '$lib/components/collaboration/NewQuestionForm.svelte';
-  import DecisionPanel from '$lib/components/collaboration/DecisionPanel.svelte';
-  import WorkPackagesCard from '$lib/components/collaboration/WorkPackagesCard.svelte';
-  import DependenciesEditor from '$lib/components/collaboration/DependenciesEditor.svelte';
-  import ReassignForm from '$lib/components/collaboration/ReassignForm.svelte';
-  import TakeoversCard from '$lib/components/collaboration/TakeoversCard.svelte';
-  import BudgetCard from '$lib/components/collaboration/BudgetCard.svelte';
+  import TaskOverviewTab from '$lib/components/collaboration/TaskOverviewTab.svelte';
+  import TaskDiscussionsTab from '$lib/components/collaboration/TaskDiscussionsTab.svelte';
+  import TaskRelationsTab from '$lib/components/collaboration/TaskRelationsTab.svelte';
+  import TaskActivityTab from '$lib/components/collaboration/TaskActivityTab.svelte';
+  import TaskOpsTab from '$lib/components/collaboration/TaskOpsTab.svelte';
 
   const t = createT();
 
@@ -68,7 +64,6 @@
   let questionsCursor = $state<string | null>(null);
   let questionsError = $state('');
   let questionsLoading = $state(true);
-  let openQuestionId = $state<string | null>(null);
   let decisions = $state<CollabDecision[]>([]);
   let decisionsCursor = $state<string | null>(null);
   let decisionsError = $state('');
@@ -283,7 +278,6 @@
     overlapsLoading = questionsLoading = decisionsLoading = handoffsLoading = messagesLoading = diagnosisLoading = false;
     task = completion = deps = diagnosis = null;
     overlaps = questions = decisions = handoffs = messages = [];
-    openQuestionId = null;
     const isCurrentSessions = sessionsLatest.begin();
     loadSessionMap(owner, repo)
       .then((m) => {
@@ -324,18 +318,16 @@
   }
 
   type TaskTab = 'overview' | 'discussions' | 'relations' | 'activity' | 'ops';
-  const VALID_TABS = new Set<TaskTab>(['overview', 'discussions', 'relations', 'activity', 'ops']);
+  const TASK_TABS: readonly TaskTab[] = ['overview', 'discussions', 'relations', 'activity', 'ops'];
 
-  let activeTab = $derived.by<TaskTab>(() => {
-    const raw = page.url.searchParams.get('tab') as TaskTab | null;
-    return raw && VALID_TABS.has(raw) ? raw : 'overview';
-  });
+  let activeTab = $derived(readEnumParam(page.url, 'tab', 'overview', TASK_TABS));
 
   function selectTab(next: TaskTab) {
-    const url = new URL(page.url);
-    if (next === 'overview') url.searchParams.delete('tab');
-    else url.searchParams.set('tab', next);
-    goto(`${url.pathname}${url.search}`, { replaceState: true, noScroll: true, keepFocus: true });
+    void goto(buildQueryHref(page.url, { tab: next === 'overview' ? null : next }), {
+      replaceState: true,
+      noScroll: true,
+      keepFocus: true,
+    });
   }
 
   let openQuestionCount = $derived(questions.filter((q) => q.status === 'open').length);
@@ -411,346 +403,82 @@
 
   <div role="tabpanel" aria-labelledby={`task-tab-${activeTab}`}>
     {#if activeTab === 'overview'}
-      <SectionCard title={t('collab.task.details')} note={t('collab.task.details_note')}>
-        <dl class="facts">
-          <dt>{t('collab.field.owner_session')}</dt>
-          <dd>
-            <span class="text">{sessionLabel(task.owner_session_id)}</span>
-            {#if task.owner_session_id}
-              {#if sessions?.get(task.owner_session_id)}
-                <StatusBadge
-                  value={sessions.get(task.owner_session_id)!.state}
-                  prefix="collab.session_state"
-                  known={KNOWN.sessionState}
-                  good={['online']}
-                />
-                <span class="muted">{t('collab.self_reported')}</span>
-              {:else}
-                <span class="muted">{t('collab.session_state_unknown')}</span>
-              {/if}
-            {/if}
-          </dd>
-          <dt>{t('collab.field.branch')}</dt>
-          <dd class="mono text">{task.branch ?? '—'}</dd>
-          <dt>{t('collab.field.paths')}</dt>
-          <dd>
-            {#if task.paths.length === 0}
-              —
-            {:else}
-              <ul class="paths">
-                {#each task.paths as p}<li class="mono text">{p}</li>{/each}
-              </ul>
-            {/if}
-            <span class="muted">
-              {task.paths_declared_at
-                ? t('collab.paths_declared_at', { time: formatTime(task.paths_declared_at) })
-                : t('collab.paths_declared_unknown')}
-            </span>
-          </dd>
-          <dt>{t('collab.field.links')}</dt>
-          <dd>
-            {#if task.issue_number != null}<a href={`/${owner}/${repo}/issues/${task.issue_number}`}>#{task.issue_number}</a>{/if}
-            {#if task.pr_number != null}<a href={`/${owner}/${repo}/pulls/${task.pr_number}`}>PR #{task.pr_number}</a>{/if}
-            {#if task.issue_number == null && task.pr_number == null}—{/if}
-          </dd>
-          <dt>{t('collab.field.version')}</dt>
-          <dd>{task.version} · {t('collab.field.last_message_seq')} {task.last_message_seq}</dd>
-          <dt>{t('collab.field.created')}</dt>
-          <dd>{formatTime(task.created_at)}</dd>
-          <dt>{t('collab.field.updated')}</dt>
-          <dd>{formatTime(task.updated_at)}</dd>
-          <dt>ID</dt>
-          <dd class="mono">{task.id}</dd>
-        </dl>
-        {#if task.description}<div class="body">{task.description}</div>{/if}
-      </SectionCard>
-
-      <SectionCard title={t('collab.completion.title')} note={t('collab.completion.note')} error={completionError}>
-        {#if completion}
-          <p class="row">
-            <StatusBadge
-              value={completion.overall}
-              prefix="collab.overall"
-              known={KNOWN.overall}
-              good={['all_satisfied']}
-              warn={['incomplete']}
-              bad={['unsatisfied']}
-            />
-            {#if completion.declared_done_without_evidence}
-              <span class="warn">{t('collab.completion.done_without_evidence')}</span>
-            {/if}
-          </p>
-          <ul class="list">
-            {#each completion.conditions as c (c.id)}
-              <li>
-                <div class="row">
-                  <strong>{KNOWN.condition.includes(c.id as never) ? t(`collab.condition.${c.id}`) : c.id}</strong>
-                  <StatusBadge
-                    value={c.status}
-                    prefix="collab.condition_status"
-                    known={KNOWN.conditionStatus}
-                    good={['satisfied']}
-                    warn={['stale', 'unknown']}
-                    bad={['unsatisfied']}
-                  />
-                </div>
-                <p class="muted text">{c.detail}</p>
-                {#each c.evidence as ev}
-                  <p class="muted mono">
-                    {t('collab.completion.pipeline', { id: ev.pipeline_id })} · {ev.status ?? '—'}
-                    {#if ev.commit_sha}· {shortId(ev.commit_sha)}{/if}
-                  </p>
-                {/each}
-              </li>
-            {/each}
-          </ul>
-          {#if completion.observed_branch_head}
-            <p class="muted">{t('collab.completion.head')}: <code>{shortId(completion.observed_branch_head)}</code></p>
-          {/if}
-        {/if}
-      </SectionCard>
-
-      <SectionCard title={t('collab.conditions.title')} note={t('collab.conditions.note')}>
-        {#if completion}
-          <ConditionsCard {owner} {repo} {taskId} defined={completion.defined} onChanged={loadCompletion} />
-        {/if}
-      </SectionCard>
-
-      <SectionCard title={t('collab_relations.reassign.title')} note={t('collab_relations.reassign.note')}>
-        <ReassignForm {owner} {repo} {task} onChanged={refreshTask} />
-      </SectionCard>
+      <TaskOverviewTab
+        {owner}
+        {repo}
+        {taskId}
+        {task}
+        {sessions}
+        {sessionLabel}
+        {completion}
+        {completionError}
+        onCompletionChanged={loadCompletion}
+        onTaskChanged={refreshTask}
+      />
     {:else if activeTab === 'discussions'}
-      <SectionCard
-        title={t('collab.questions.title')}
-        note={t('collab.questions.note')}
-        loading={questionsLoading && questions.length === 0}
-        error={questionsError}
-        count={questions.length}
-      >
-        {#if questions.length === 0}
-          <p class="muted">{t('collab.none')}</p>
-        {:else}
-          <ul class="list">
-            {#each questions as q (q.id)}
-              <li>
-                <div class="row">
-                  <span class="grow text">{q.title}</span>
-                  <StatusBadge
-                    value={q.status}
-                    prefix="collab.question_status"
-                    known={KNOWN.questionStatus}
-                    good={['answered']}
-                    warn={['open']}
-                  />
-                  <Button size="sm" onclick={() => (openQuestionId = openQuestionId === q.id ? null : q.id)}>
-                    {openQuestionId === q.id ? t('collab.hide') : t('collab.show')}
-                  </Button>
-                </div>
-                {#if openQuestionId === q.id}
-                  <QuestionCard {owner} {repo} questionId={q.id} {userId} onChanged={onQuestionChanged} />
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-        {#if questionsCursor}
-          <Button size="sm" disabled={questionsLoading} onclick={() => loadQuestions(true)}>{t('collab.load_more')}</Button>
-        {/if}
-      </SectionCard>
-
-      <SectionCard title={t('collab_decisions.question.ask')}>
-        <NewQuestionForm {owner} {repo} {taskId} taskVersion={task.version} sessions={sessions ? [...sessions.values()] : []} onCreated={onQuestionChanged} />
-      </SectionCard>
-
-      <SectionCard
-        title={t('collab.decisions.title')}
-        note={t('collab.decisions.note')}
-        loading={decisionsLoading && decisions.length === 0}
-        error={decisionsError}
-        count={decisions.length}
-      >
-        {#if decisions.length === 0}
-          <p class="muted">{t('collab.none')}</p>
-        {:else}
-          <ul class="list">
-            {#each decisions as d (d.id)}
-              <li>
-                <div class="row">
-                  <span class="muted">#{d.sequence}</span>
-                  <strong class="grow text">{d.title}</strong>
-                  <StatusBadge value={d.status} prefix="collab.decision_status" known={KNOWN.decisionStatus} good={['active']} bad={['revoked']} warn={['superseded']} />
-                  <StatusBadge value={d.context_freshness} prefix="collab.freshness" known={KNOWN.freshness} good={['fresh']} warn={['stale']} />
-                </div>
-                <div class="body">{d.rationale}</div>
-                <p class="muted">
-                  {t('collab.decisions.by', { kind: d.actor_kind, id: shortId(d.actor_id) })} · {formatTime(d.created_at)}
-                </p>
-                {#if d.change}
-                  <p class="muted text">{d.change.kind}: {d.change.reason}</p>
-                {/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-        {#if decisionsCursor}
-          <Button size="sm" disabled={decisionsLoading} onclick={() => loadDecisions(true)}>{t('collab.load_more')}</Button>
-        {/if}
-      </SectionCard>
-
-      <SectionCard title={t('collab_decisions.panel.title')}>
-        <DecisionPanel {owner} {repo} {taskId} taskVersion={task.version} {decisions} {questions} onChanged={loadDecisions} />
-      </SectionCard>
+      {#key taskId}
+        <TaskDiscussionsTab
+          {owner}
+          {repo}
+          {taskId}
+          taskVersion={task.version}
+          {userId}
+          {sessions}
+          {questions}
+          {questionsCursor}
+          {questionsLoading}
+          {questionsError}
+          {decisions}
+          {decisionsCursor}
+          {decisionsLoading}
+          {decisionsError}
+          {onQuestionChanged}
+          onLoadMoreQuestions={() => loadQuestions(true)}
+          onDecisionsChanged={loadDecisions}
+          onLoadMoreDecisions={() => loadDecisions(true)}
+        />
+      {/key}
     {:else if activeTab === 'relations'}
-      <SectionCard title={t('collab.deps.title')} note={t('collab.deps.note')} error={depsError}>
-        {#if deps}
-          <DependenciesEditor {owner} {repo} {taskId} {deps} onChanged={loadDeps} />
-        {/if}
-      </SectionCard>
-
-      <SectionCard
-        title={t('collab.overlaps.title')}
-        note={t('collab.overlaps.note')}
-        loading={overlapsLoading && overlaps.length === 0}
-        error={overlapsError}
-      >
-        {#if overlaps.length === 0}
-          <p class="muted">{t('collab.overlaps.none')}</p>
-        {:else}
-          <ul class="list">
-            {#each overlaps as o (o.task_id)}
-              <li>
-                <div class="row">
-                  <a class="grow mono" href={taskHref(o.task_id)}>{shortId(o.task_id)}</a>
-                  <StatusBadge value={o.status} prefix="collab.task_status" known={KNOWN.taskStatus} />
-                  <StatusBadge
-                    value={o.confidence}
-                    prefix="collab.confidence"
-                    known={KNOWN.confidence}
-                    warn={['declaration_stale']}
-                  />
-                  {#if o.owner_state}
-                    <StatusBadge value={o.owner_state} prefix="collab.session_state" known={KNOWN.sessionState} good={['online']} />
-                  {/if}
-                </div>
-                {#if o.branch}<p class="muted mono text">{o.branch}</p>{/if}
-                <ul class="paths">
-                  {#each o.overlaps as p}
-                    <li class="mono text">
-                      {p.mine} ⟷ {p.theirs}
-                      <span class="muted">({KNOWN.overlapReason.includes(p.reason as never) ? t(`collab.overlap_reason.${p.reason}`) : p.reason})</span>
-                    </li>
-                  {/each}
-                </ul>
-                {#if o.overlaps_truncated}<p class="muted">{t('collab.truncated')}</p>{/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-        {#if overlapsCursor}
-          <Button size="sm" disabled={overlapsLoading} onclick={() => loadOverlaps(true)}>{t('collab.load_more')}</Button>
-        {/if}
-      </SectionCard>
-
-      <SectionCard title={t('collab_decisions.wp.title')} note={t('collab_decisions.wp.note')}>
-        <WorkPackagesCard {owner} {repo} {taskId} />
-      </SectionCard>
-
-      <SectionCard title={t('collab_relations.takeovers.title')} note={t('collab_relations.takeovers.note')}>
-        <TakeoversCard {owner} {repo} {taskId} refreshKey={task.version} {sessionLabel} />
-      </SectionCard>
+      <TaskRelationsTab
+        {owner}
+        {repo}
+        {taskId}
+        taskVersion={task.version}
+        {sessionLabel}
+        {taskHref}
+        {deps}
+        {depsError}
+        {overlaps}
+        {overlapsCursor}
+        {overlapsLoading}
+        {overlapsError}
+        onDepsChanged={loadDeps}
+        onLoadMoreOverlaps={() => loadOverlaps(true)}
+      />
     {:else if activeTab === 'activity'}
-      <SectionCard
-        title={t('collab.handoffs.title')}
-        note={t('collab.handoffs.note')}
-        loading={handoffsLoading && handoffs.length === 0}
-        error={handoffsError}
-        count={handoffs.length}
-      >
-        {#if handoffs.length === 0}
-          <p class="muted">{t('collab.none')}</p>
-        {:else}
-          <ul class="list">
-            {#each handoffs as h (h.id)}
-              <li>
-                <div class="row">
-                  <span class="grow text">{sessionLabel(h.from_session_id)} → {sessionLabel(h.to_session_id)}</span>
-                  <StatusBadge value={h.status} prefix="collab.handoff_status" known={KNOWN.handoffStatus} good={['accepted']} warn={['pending']} />
-                  <span class="when">{formatTime(h.created_at)}</span>
-                </div>
-                <div class="body">{h.summary}</div>
-                {#if h.completed}<p class="sec"><strong>{t('collab.handoffs.completed')}</strong></p><div class="body">{h.completed}</div>{/if}
-                {#if h.next_steps}<p class="sec"><strong>{t('collab.handoffs.next_steps')}</strong></p><div class="body">{h.next_steps}</div>{/if}
-                {#if h.blockers}<p class="sec"><strong>{t('collab.handoffs.blockers')}</strong></p><div class="body">{h.blockers}</div>{/if}
-                {#if h.commit_sha}<p class="muted">commit <code>{shortId(h.commit_sha)}</code></p>{/if}
-              </li>
-            {/each}
-          </ul>
-        {/if}
-        {#if handoffsCursor}
-          <Button size="sm" disabled={handoffsLoading} onclick={() => loadHandoffs(true)}>{t('collab.load_more')}</Button>
-        {/if}
-      </SectionCard>
-
-      <SectionCard
-        title={t('collab.messages.title')}
-        note={t('collab.messages.note')}
-        loading={messagesLoading && messages.length === 0}
-        error={messagesError}
-        count={messages.length}
-      >
-        {#if messages.length === 0}
-          <p class="muted">{t('collab.none')}</p>
-        {:else}
-          <ol class="timeline">
-            {#each messages as m (m.id)}
-              <li>
-                <div class="row">
-                  <span class="muted">#{m.seq}</span>
-                  <StatusBadge value={m.kind} prefix="collab.message_kind" known={KNOWN.messageKind} warn={['help']} bad={['blocker']} />
-                  <span class="text">{sessionLabel(m.author_session_id)}</span>
-                  <span class="when">{formatTime(m.created_at)}</span>
-                </div>
-                <div class="body">{m.body}</div>
-                {#if m.commit_sha}<p class="muted">commit <code>{shortId(m.commit_sha)}</code></p>{/if}
-              </li>
-            {/each}
-          </ol>
-        {/if}
-        {#if messagesMore}
-          <Button size="sm" disabled={messagesLoading} onclick={() => loadMessages(true)}>{t('collab.load_more')}</Button>
-        {/if}
-      </SectionCard>
+      <TaskActivityTab
+        {sessionLabel}
+        {handoffs}
+        {handoffsCursor}
+        {handoffsLoading}
+        {handoffsError}
+        {messages}
+        {messagesMore}
+        {messagesLoading}
+        {messagesError}
+        onLoadMoreHandoffs={() => loadHandoffs(true)}
+        onLoadMoreMessages={() => loadMessages(true)}
+      />
     {:else if activeTab === 'ops'}
-      <SectionCard title={t('collab_relations.budget.title')} note={t('collab_relations.budget.note')}>
-        <BudgetCard {owner} {repo} {taskId} />
-      </SectionCard>
-
-      <SectionCard title={t('collab.diag.title')} note={t('collab.diag.note')} error={diagnosisError} loading={diagnosisLoading}>
-        {#if !diagnosis}
-          <Button size="sm" onclick={runDiagnostics}>{t('collab.diag.run')}</Button>
-        {:else}
-          {#if diagnosis.findings.length === 0}
-            <p class="muted">{t('collab.diag.none')}</p>
-          {/if}
-          <ul class="list">
-            {#each diagnosis.findings as f}
-              <li>
-                <div class="row">
-                  <StatusBadge value={f.severity} prefix="collab.severity" known={KNOWN.severity} warn={['attention']} />
-                  <StatusBadge value={f.confidence} prefix="collab.confidence" known={KNOWN.confidence} good={['established']} />
-                  <code>{f.code}</code>
-                </div>
-                <p class="text">{f.statement}</p>
-              </li>
-            {/each}
-          </ul>
-          <p class="muted">{t('collab.diag.not_covered')}</p>
-          <ul class="paths">
-            {#each diagnosis.not_covered as n}<li class="muted text">{n}</li>{/each}
-          </ul>
-          <Button size="sm" onclick={runDiagnostics}>{t('collab.diag.rerun')}</Button>
-        {/if}
-      </SectionCard>
+      <TaskOpsTab
+        {owner}
+        {repo}
+        {taskId}
+        {diagnosis}
+        {diagnosisLoading}
+        {diagnosisError}
+        onRunDiagnostics={runDiagnostics}
+      />
     {/if}
   </div>
 {/if}
@@ -818,23 +546,5 @@
     color: var(--yellow);
   }
   .muted { color: var(--text-muted); font-size: 12px; margin: 2px 0; }
-  .warn { color: var(--yellow); font-size: 12px; }
   .text { overflow-wrap: anywhere; min-width: 0; }
-  .mono { font-family: var(--font-mono); font-size: 12px; }
-  .when { color: var(--text-muted); font-size: 12px; white-space: nowrap; }
-  .grow { flex: 1 1 200px; min-width: 0; }
-  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .list { list-style: none; margin: 0 0 8px; padding: 0; }
-  .list > li { padding: 8px 0; border-top: 1px solid var(--border-light); }
-  .list > li:first-child { border-top: none; }
-  .facts { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0; font-size: 13px; }
-  .facts dt { color: var(--text-secondary); }
-  .facts dd { margin: 0; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .paths { margin: 2px 0; padding-left: 16px; width: 100%; }
-  .body { white-space: pre-wrap; overflow-wrap: anywhere; margin: 6px 0; font-size: 14px; }
-  .sec { margin: 6px 0 0; font-size: 12px; }
-  .timeline { list-style: none; margin: 0 0 8px; padding: 0; }
-  .timeline > li { padding: 8px 0 8px 12px; border-left: 2px solid var(--border); margin-left: 4px; }
-  code { font-family: var(--font-mono); font-size: 12px; }
-  @media (max-width: 600px) { .facts { grid-template-columns: 1fr; } }
 </style>

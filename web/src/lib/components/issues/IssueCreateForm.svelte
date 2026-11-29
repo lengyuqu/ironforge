@@ -33,10 +33,10 @@
   const MAX_TITLE_LEN = 255;
   const MAX_BODY_LEN = 65536;
 
-  let newTitle = $state(initialTitle);
-  let newBody = $state(initialBody);
-  let newLabels = $state(initialLabels);
-  let newAssignees = $state(initialAssignees);
+  let newTitle = $derived(initialTitle);
+  let newBody = $derived(initialBody);
+  let newLabels = $derived(initialLabels);
+  let newAssignees = $derived(initialAssignees);
   let openMilestones = $state<Milestone[]>([]);
   let selectedMilestone = $state<number | ''>('');
   let submitting = $state(false);

@@ -6,22 +6,22 @@ export default defineConfig({
   plugins: [svelte()],
   resolve: {
     alias: {
-      $lib: resolve(__dirname, './src/lib'),
+      $lib: resolve(import.meta.dirname, './src/lib'),
       // Make the SvelteKit virtual module resolvable under vitest so that
       // vi.mock('$app/navigation') can intercept it (alias points at the
       // kit runtime re-export; tests still mock it, nothing executes).
       '$app/navigation': resolve(
-        __dirname,
+        import.meta.dirname,
         './node_modules/@sveltejs/kit/src/runtime/app/navigation.js'
       ),
       // Same reasoning for the state module: components that read `$app/state`
       // (route pages, Navbar) can then be rendered in tests, with
       // vi.mock('$app/state') supplying the page data.
       '$app/state': resolve(
-        __dirname,
+        import.meta.dirname,
         './node_modules/@sveltejs/kit/src/runtime/app/state/index.js'
       ),
-      '$app/environment': resolve(__dirname, './src/test-stubs/app-environment.ts'),
+      '$app/environment': resolve(import.meta.dirname, './src/test-stubs/app-environment.ts'),
     },
     // Force Svelte 5 to resolve the client build (mount() available) even
     // when the entry is a plain .svelte.ts file. Vitest with happy-dom

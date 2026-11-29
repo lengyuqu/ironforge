@@ -5,8 +5,10 @@
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { isAuthReady, isLoggedIn, isAdmin } from '$lib/stores/auth.svelte';
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { createT, formatDate } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
   import Modal from '$lib/components/Modal.svelte';
   import { admin, type AdminOrg } from '$lib/api/client.svelte';
 
@@ -14,7 +16,7 @@
   const latest = createLatest();
 
   let orgs = $state<AdminOrg[]>([]);
-  let page = $state(1);
+  let currentPage = $derived(readPageParam(page.url));
   let perPage = $state(20);
   let totalPages = $state(1);
   let total = $state(0);
@@ -32,7 +34,7 @@
   });
 
   async function loadOrgs() {
-    const reqPage = page;
+    const reqPage = currentPage;
     const reqPerPage = perPage;
     const isCurrent = latest.begin();
     loading = true;
@@ -75,11 +77,16 @@
   }
 
   function prevPage() {
-    if (page > 1) { page--; loadOrgs(); }
+    if (currentPage > 1) {
+      const next = currentPage - 1;
+      void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
+    }
   }
 
   function nextPage() {
-    if (page < totalPages) { page++; loadOrgs(); }
+    if (currentPage < totalPages) {
+      void goto(buildQueryHref(page.url, { page: currentPage + 1 }), { keepFocus: true });
+    }
   }
 
 </script>
@@ -139,9 +146,9 @@
 
   {#if totalPages > 1}
     <div class="pagination">
-      <button onclick={prevPage} disabled={page <= 1}>← {t('common.previous')}</button>
-      <span>{t('common.page_of', { page, total: totalPages })}</span>
-      <button onclick={nextPage} disabled={page >= totalPages}>{t('common.next')} →</button>
+      <button onclick={prevPage} disabled={currentPage <= 1}>← {t('common.previous')}</button>
+      <span>{t('common.page_of', { page: currentPage, total: totalPages })}</span>
+      <button onclick={nextPage} disabled={currentPage >= totalPages}>{t('common.next')} →</button>
     </div>
   {/if}
 {/if}

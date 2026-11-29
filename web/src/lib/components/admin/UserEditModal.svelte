@@ -19,10 +19,10 @@
     onSaved: () => void | Promise<void>;
   } = $props();
 
-  let editDisplayName = $state(user.display_name || '');
-  let editBio = $state(user.bio || '');
-  let editIsAdmin = $state(user.is_admin);
-  let editIsActive = $state(user.is_active);
+  let editDisplayName = $derived(user.display_name || '');
+  let editBio = $derived(user.bio || '');
+  let editIsAdmin = $derived(user.is_admin);
+  let editIsActive = $derived(user.is_active);
   let saving = $state(false);
   let error = $state('');
 

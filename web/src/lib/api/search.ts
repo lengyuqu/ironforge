@@ -1,4 +1,4 @@
-import { request, qs } from './_base.svelte';
+import { request, qs, type RequestOptions } from './_base.svelte';
 
 export interface SearchResult {
   result_type: string;
@@ -19,6 +19,9 @@ export interface SearchResponse {
 }
 
 export const search = {
-  search: (q: string, type?: string, page?: number, perPage?: number) =>
-    request<SearchResponse>(`/search${qs({ q, type: type || 'all', page, per_page: perPage })}`),
+  search: (q: string, type?: string, page?: number, perPage?: number, init?: RequestOptions) =>
+    request<SearchResponse>(
+      `/search${qs({ q, type: type || 'all', page, per_page: perPage })}`,
+      init,
+    ),
 };

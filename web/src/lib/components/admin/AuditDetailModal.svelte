@@ -15,26 +15,32 @@
     onClose: () => void;
   } = $props();
 
-  let detail = $state<AuditLogEntry>(log);
+  let fetchedDetail = $state<AuditLogEntry | null>(null);
+  let detail = $derived(fetchedDetail ?? log);
   let detailLoading = $state(true);
   let detailError = $state('');
 
   // Fetch full detail on mount; fall back to the list entry on failure.
   $effect(() => {
     const id = log.id;
+    let cancelled = false;
+    fetchedDetail = null;
     detailLoading = true;
     detailError = '';
     admin
       .getAuditLog(id)
       .then((full) => {
-        detail = full;
+        if (!cancelled) fetchedDetail = full;
       })
       .catch((e) => {
-        detailError = toErrorMessage(e, t('errors.load_failed'));
+        if (!cancelled) detailError = toErrorMessage(e, t('errors.load_failed'));
       })
       .finally(() => {
-        detailLoading = false;
+        if (!cancelled) detailLoading = false;
       });
+    return () => {
+      cancelled = true;
+    };
   });
 
 

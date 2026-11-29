@@ -16,6 +16,8 @@
     onClose: () => void;
     /** Optional title shown in the header.  Omit to hide the header entirely. */
     title?: string;
+    /** Custom header content receiving the labelledby title id. Overrides `title`. */
+    header?: Snippet<[string]>;
     /** Label of the primary action button (e.g. save).  Defaults to "Confirm". */
     submitLabel?: string;
     /** Confirm button style — default `primary`. */
@@ -40,6 +42,7 @@
     open,
     onClose,
     title,
+    header,
     submitLabel,
     submitVariant = 'primary',
     submitDisabled = false,
@@ -167,12 +170,14 @@
     role="dialog"
     tabindex="-1"
     aria-modal="true"
-    aria-labelledby={title ? titleId : undefined}
+    aria-labelledby={title || header ? titleId : undefined}
   >
     <!-- svelte-ignore a11y_no_static_element_interactions -->
     <div class="modal-content {className}" bind:this={contentEl} onkeydown={handleContentKeydown}>
       <header class="modal-header">
-        {#if title}
+        {#if header}
+          {@render header(titleId)}
+        {:else if title}
           <h2 id={titleId} class="modal-title">{title}</h2>
         {/if}
         <button class="modal-close" onclick={requestClose} disabled={busy} aria-label={t('common.close')} type="button">×</button>
@@ -224,6 +229,7 @@
     animation: modal-in 0.2s ease-out;
   }
 
+  .modal-content.modal-xl { width: min(800px, 100%); }
   .modal-content.modal-wide { width: min(680px, 100%); }
   .modal-content.modal-narrow { width: min(360px, 100%); }
 

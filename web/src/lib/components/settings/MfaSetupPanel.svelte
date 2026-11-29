@@ -16,6 +16,9 @@
 
   let verificationCode = $state('');
   let enabling = $state(false);
+  const qrDataUrl = $derived(
+    `data:image/svg+xml;charset=utf-8,${encodeURIComponent(setup.qr_svg)}`,
+  );
 
   async function enableMfa(event: SubmitEvent) {
     event.preventDefault();
@@ -39,7 +42,9 @@
 <section class="section setup-section surface">
   <h2>{t('settings.mfa.scan_title')}</h2>
   <div class="setup-grid">
-    <div class="qr" aria-label={t('settings.mfa.qr_label')}>{@html setup.qr_svg}</div>
+    <div class="qr">
+      <img class="qr-img" src={qrDataUrl} alt={t('settings.mfa.qr_label')} />
+    </div>
     <div>
       <p class="muted">{t('settings.mfa.scan_desc')}</p>
       <code>{setup.secret}</code>
@@ -92,9 +97,10 @@
     color: #111;
   }
 
-  .qr :global(svg) {
+  .qr-img {
     width: 196px;
     height: 196px;
+    display: block;
   }
 
   .setup-section code {

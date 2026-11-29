@@ -2,7 +2,8 @@
   // Job log viewer modal — shows a job's log with live WebSocket streaming
   // status (Live / Reconnecting / Closed / error) and the job's if-condition.
   // Self-contained: owns the WebSocket connection and auto-scrolls.
-  import { onDestroy, onMount } from 'svelte';
+  import { untrack } from 'svelte';
+  import Modal from '$lib/components/Modal.svelte';
   import PipelineBadge from '$lib/components/PipelineBadge.svelte';
   import { connectJobLogWebSocket, disconnectJobLogWebSocket } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
@@ -21,12 +22,17 @@
 
   // Snapshot the props once at mount: this modal is remounted per job, so
   // reacting to later prop changes is unnecessary.
-  const initialLog = job.log || '';
-  const failedToLoad = initialError !== '';
+  const initial = untrack(() => ({
+    log: job.log || '',
+    error: initialError,
+  }));
+  const failedToLoad = initial.error !== '';
 
-  let logContent = $state(failedToLoad ? '' : initialLog);
-  let logStreamStatus = $state<'idle' | 'connected' | 'reconnecting' | 'closed' | 'error'>(failedToLoad ? 'error' : 'idle');
-  let logStreamError = $state(failedToLoad ? initialError : '');
+  let logContent = $state(failedToLoad ? '' : initial.log);
+  let logStreamStatus = $state<'idle' | 'connected' | 'reconnecting' | 'closed' | 'error'>(
+    failedToLoad ? 'error' : 'idle',
+  );
+  let logStreamError = $state(failedToLoad ? initial.error : '');
   let logContentEl = $state<HTMLPreElement | null>(null);
 
   function appendLogChunk(jobId: number, chunk: string) {
@@ -59,44 +65,6 @@
     );
   }
 
-  let dialogEl = $state<HTMLDivElement | null>(null);
-
-  // Only Escape closes: Space/Enter/arrows must stay available for scrolling
-  // and activating controls inside the log viewer.
-  function closeByKey(e: KeyboardEvent) {
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      close();
-      return;
-    }
-    if (e.key === 'Tab' && dialogEl) {
-      const items = Array.from(dialogEl.querySelectorAll<HTMLElement>('button, [tabindex="0"]'));
-      if (items.length === 0) return;
-      const first = items[0];
-      const last = items[items.length - 1];
-      if (e.shiftKey && document.activeElement === first) {
-        e.preventDefault();
-        last.focus();
-      } else if (!e.shiftKey && document.activeElement === last) {
-        e.preventDefault();
-        first.focus();
-      }
-    }
-  }
-
-  // Move focus into the dialog (so Escape works immediately), lock page scroll
-  // and hand focus back to whatever opened the log.
-  onMount(() => {
-    const opener = document.activeElement as HTMLElement | null;
-    const prevOverflow = document.body.style.overflow;
-    document.body.style.overflow = 'hidden';
-    dialogEl?.focus();
-    return () => {
-      document.body.style.overflow = prevOverflow;
-      if (opener && document.contains(opener)) opener.focus();
-    };
-  });
-
   function close() {
     disconnectJobLogWebSocket();
     logStreamStatus = 'idle';
@@ -104,104 +72,55 @@
     onClose();
   }
 
-  if (!failedToLoad) startLogStream();
-
-  onDestroy(() => {
-    disconnectJobLogWebSocket();
+  $effect(() => {
+    if (failedToLoad) return;
+    startLogStream();
+    return () => disconnectJobLogWebSocket();
   });
 </script>
 
-<div class="log-overlay-wrap">
-  <button
-    type="button"
-    class="log-overlay"
-    onclick={close}
-    aria-label={t('common.cancel')}
-  ></button>
-  <div
-    class="log-modal"
-    role="dialog"
-    aria-modal="true"
-    aria-labelledby="pipeline-log-title"
-    tabindex="-1"
-    bind:this={dialogEl}
-    onkeydown={closeByKey}
-  >
-    <div class="log-header">
-      <div>
-        <strong id="pipeline-log-title">{job.name || t('pipeline.job_log')}</strong>
-        <PipelineBadge status={job.status} />
-        {#if logStreamStatus === 'connected'}
-          <span class="log-live connected">{t('pipeline.log_live')}</span>
-        {:else if logStreamStatus === 'reconnecting'}
-          <span class="log-live">{t('pipeline.log_reconnecting')}</span>
-        {:else if logStreamStatus === 'closed'}
-          <span class="log-live">{t('pipeline.log_closed')}</span>
-        {:else if logStreamStatus === 'error'}
-          <span class="log-live error">{logStreamError || t('pipeline.log_offline')}</span>
-        {/if}
-      </div>
-      <button class="btn-close" onclick={close} aria-label={t('common.close')}>✕</button>
+<Modal open={true} onClose={close} class="modal-xl modal-job-log">
+  {#snippet header(titleId)}
+    <div class="log-header-content">
+      <strong id={titleId}>{job.name || t('pipeline.job_log')}</strong>
+      <PipelineBadge status={job.status} />
+      {#if logStreamStatus === 'connected'}
+        <span class="log-live connected">{t('pipeline.log_live')}</span>
+      {:else if logStreamStatus === 'reconnecting'}
+        <span class="log-live">{t('pipeline.log_reconnecting')}</span>
+      {:else if logStreamStatus === 'closed'}
+        <span class="log-live">{t('pipeline.log_closed')}</span>
+      {:else if logStreamStatus === 'error'}
+        <span class="log-live error">{logStreamError || t('pipeline.log_offline')}</span>
+      {/if}
     </div>
-    {#if job.if_condition}
-      <div class="log-condition">
-        <span>{job.status === 'skipped' ? t('pipeline.condition_skipped') : t('pipeline.condition')}</span>
-        <code>{job.if_condition}</code>
-      </div>
-    {/if}
-    <!-- A focusable scroll region lets keyboard users scroll the log. -->
-    <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <pre class="log-content" bind:this={logContentEl} tabindex="0" aria-label={t('pipeline.log')}><code>{logContent || '(no log output)'}</code></pre>
-  </div>
-</div>
+  {/snippet}
+  {#if job.if_condition}
+    <div class="log-condition">
+      <span>{job.status === 'skipped' ? t('pipeline.condition_skipped') : t('pipeline.condition')}</span>
+      <code>{job.if_condition}</code>
+    </div>
+  {/if}
+  <!-- A focusable scroll region lets keyboard users scroll the log. -->
+  <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+  <pre class="log-content" bind:this={logContentEl} tabindex="0" data-autofocus aria-label={t('pipeline.log')}><code>{logContent || '(no log output)'}</code></pre>
+</Modal>
 
 <style>
-  .log-overlay-wrap {
-    position: fixed;
-    inset: 0;
-    z-index: 100;
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    padding: 40px;
-  }
-
-  .log-overlay {
-    position: absolute;
-    inset: 0;
-    z-index: 1;
-    background: rgba(0, 0, 0, 0.5);
-    border: none;
-    margin: 0;
+  :global(.modal-job-log .modal-body) {
     padding: 0;
-    cursor: default;
-  }
-
-  .log-modal {
-    outline: none;
-    position: relative;
-    z-index: 2;
-    background: var(--bg-primary);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    width: 100%;
-    max-width: 800px;
-    max-height: 80vh;
+    overflow: hidden;
     display: flex;
     flex-direction: column;
-    box-shadow: 0 8px 32px rgba(0, 0, 0, 0.2);
   }
 
-  .log-header {
+  .log-header-content {
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 12px;
-    padding: 12px 16px;
-    border-bottom: 1px solid var(--border);
-    font-size: 14px;
+    gap: 8px;
+    flex-wrap: wrap;
+    min-width: 0;
   }
-  .log-header > div { display: flex; align-items: center; gap: 8px; }
 
   .log-condition {
     align-items: baseline;
@@ -230,17 +149,6 @@
     color: var(--red);
     border-color: color-mix(in srgb, var(--red) 45%, var(--border));
   }
-
-  .btn-close {
-    background: none;
-    border: none;
-    font-size: 18px;
-    cursor: pointer;
-    color: var(--text-muted);
-    padding: 4px 8px;
-    border-radius: 4px;
-  }
-  .btn-close:hover { background: var(--bg-hover); color: var(--text-primary); }
 
   .log-content {
     overflow: auto;

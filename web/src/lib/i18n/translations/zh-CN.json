@@ -1237,7 +1237,7 @@
     "delete": {
       "title": "删除此仓库",
       "desc": "一旦删除仓库，将无法恢复。",
-      "confirm_instruction": "输入 <strong>{repo}</strong> 以确认：",
+      "confirm_instruction": "输入 {repo} 以确认：",
       "confirm_placeholder": "输入 owner/repository",
       "confirm_button": "删除此仓库",
       "confirming": "删除中...",

@@ -1,6 +1,7 @@
 <script lang="ts">
   // Branch protection form — self-contained: create/edit a protection rule
   // via the branchProtections API, reporting success/failure via toast.
+  import { untrack } from 'svelte';
   import FormField from '$lib/components/FormField.svelte';
   import {
     branchProtections,
@@ -64,23 +65,33 @@
     };
   }
 
-  // Snapshot the rule being edited (component remounts per edit switch).
-  const initial = editingRule
-    ? {
-        branch_name: editingRule.branch_name,
-        require_pr: editingRule.require_pr,
-        require_status_check: editingRule.require_status_check,
-        required_status_checks: parseJsonArray(editingRule.required_status_checks),
-        require_approval: editingRule.require_approval,
-        required_approvals: editingRule.required_approvals || 1,
-        allow_force_push: editingRule.allow_force_push,
-        require_signed_commits: editingRule.require_signed_commits,
-        allowed_push_user_ids: parseJsonArray(editingRule.allowed_push_user_ids)
-      }
-    : emptyForm();
+  function formFromRule(rule: BranchProtectionRule | null) {
+    return rule
+      ? {
+          branch_name: rule.branch_name,
+          require_pr: rule.require_pr,
+          require_status_check: rule.require_status_check,
+          required_status_checks: parseJsonArray(rule.required_status_checks),
+          require_approval: rule.require_approval,
+          required_approvals: rule.required_approvals || 1,
+          allow_force_push: rule.allow_force_push,
+          require_signed_commits: rule.require_signed_commits,
+          allowed_push_user_ids: parseJsonArray(rule.allowed_push_user_ids)
+        }
+      : emptyForm();
+  }
 
-  let form = $state(initial);
+  let form = $state(untrack(() => formFromRule(editingRule)));
+  let syncedRuleId = untrack(() => editingRule?.id ?? null);
   let saving = $state(false);
+
+  $effect(() => {
+    const nextId = editingRule?.id ?? null;
+    if (nextId !== syncedRuleId) {
+      syncedRuleId = nextId;
+      form = formFromRule(editingRule);
+    }
+  });
 
   function payload(includeBranch: boolean): BranchProtectionPayload {
     return {

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { toErrorMessage } from '$lib/utils/error';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
@@ -7,6 +9,7 @@
   import type { ExploreRepo } from '$lib/types/entities';
   import { createT, formatDate } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
 
   const t = createT();
   const latest = createLatest();
@@ -14,13 +17,13 @@
   let repoList = $state<ExploreRepo[]>([]);
   let loading = $state(true);
   let error = $state('');
-  let page = $state(1);
+  let currentPage = $derived(readPageParam(page.url));
   let totalPages = $state(1);
   let totalCount = $state(0);
   const perPage = 24;
 
   $effect(() => {
-    void loadPage(1);
+    void loadPage(currentPage);
   });
 
   async function loadPage(p: number) {
@@ -28,12 +31,18 @@
     loading = true;
     error = '';
     try {
-      const result = await repos.explore(p, perPage);
+      const result = await repos.explore(p, perPage, { signal: isCurrent.signal });
       if (!isCurrent()) return;
       repoList = result.data;
       totalPages = result.pagination?.total_pages ?? 1;
       totalCount = result.pagination?.total ?? 0;
-      page = p;
+      if (p > 1 && result.data.length === 0 && totalCount > 0) {
+        void goto(buildQueryHref(page.url, { page: null }), {
+          replaceState: true,
+          keepFocus: true,
+          noScroll: true,
+        });
+      }
     } catch (e) {
       if (!isCurrent()) return;
       error = toErrorMessage(e, t('common.unknown_error'));
@@ -42,6 +51,10 @@
         loading = false;
       }
     }
+  }
+
+  function changePage(next: number) {
+    void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
   }
 </script>
 
@@ -83,14 +96,14 @@
       <div class="pagination">
         <button
           class="btn-page surface"
-          disabled={page <= 1}
-          onclick={() => loadPage(page - 1)}
+          disabled={currentPage <= 1}
+          onclick={() => changePage(currentPage - 1)}
         >← {t('explore.prev')}</button>
-        <span class="page-info">{page} / {totalPages}</span>
+        <span class="page-info">{currentPage} / {totalPages}</span>
         <button
           class="btn-page surface"
-          disabled={page >= totalPages}
-          onclick={() => loadPage(page + 1)}
+          disabled={currentPage >= totalPages}
+          onclick={() => changePage(currentPage + 1)}
         >{t('explore.next')} →</button>
       </div>
     {/if}

@@ -75,6 +75,7 @@
         q: target.q,
         limit: 25,
         cursor: append ? nextCursor : null,
+        signal: isCurrent.signal,
       });
       if (!isCurrent()) return;
       hits = append ? [...hits, ...res.items] : res.items;

@@ -4,11 +4,13 @@
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { releases, type ReleaseAsset } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
   import type { Release } from '$lib/types/entities';
   import ReleaseList from '$lib/components/releases/ReleaseList.svelte';
 
@@ -21,7 +23,7 @@
   let releaseList = $state<Release[]>([]);
   let loading = $state(true);
   let error = $state('');
-  let currentPage = $state(1);
+  let currentPage = $derived(readPageParam(page.url));
   let totalPages = $state(1);
   let releaseAssets = $state<Record<number, ReleaseAsset[]>>({});
 
@@ -76,8 +78,9 @@
   }
 
   function goToPage(nextPage: number) {
-    currentPage = nextPage;
-    loadReleases();
+    void goto(buildQueryHref(page.url, { page: nextPage <= 1 ? null : nextPage }), {
+      keepFocus: true,
+    });
   }
 </script>
 

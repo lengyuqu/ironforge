@@ -1,4 +1,4 @@
-import { request, qs, type PaginatedResponse } from './_base.svelte';
+import { request, qs, type PaginatedResponse, type RequestOptions } from './_base.svelte';
 import type {
   BlameResult,
   BlobContent,
@@ -87,9 +87,10 @@ export const repos = {
     request<PaginatedResponse<RepoListEntry>>(
       `/repos/${owner}${qs({ page, per_page: perPage })}`
     ),
-  explore: (page?: number, perPage?: number) =>
+  explore: (page?: number, perPage?: number, init?: RequestOptions) =>
     request<PaginatedResponse<ExploreRepo>>(
-      `/repos/explore${qs({ page, per_page: perPage })}`
+      `/repos/explore${qs({ page, per_page: perPage })}`,
+      init,
     ),
   get: (owner: string, name: string) =>
     request<RepoInfo>(`/repos/${owner}/${name}`),

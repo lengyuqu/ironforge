@@ -5,8 +5,10 @@
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { isAuthReady, isLoggedIn, isAdmin } from '$lib/stores/auth.svelte';
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
   import { admin, type AuditLogEntry } from '$lib/api/client.svelte';
   import AuditFilters from '$lib/components/admin/AuditFilters.svelte';
   import AuditLogTable from '$lib/components/admin/AuditLogTable.svelte';
@@ -16,16 +18,18 @@
   const latest = createLatest();
 
   let logs = $state<AuditLogEntry[]>([]);
-  let page = $state(0);
+  let currentPage = $derived(readPageParam(page.url));
   let perPage = $state(20);
   let total = $state(0);
   let totalPages = $state(1);
   let loading = $state(true);
   let error = $state('');
 
-  // Filter state
-  let actionFilter = $state('');
-  let resourceFilter = $state('');
+  // Filter state synced with URL on navigation/refresh, applied on submit.
+  let appliedAction = $derived(page.url.searchParams.get('action') ?? '');
+  let appliedResource = $derived(page.url.searchParams.get('resource_type') ?? '');
+  let actionFilter = $derived(appliedAction);
+  let resourceFilter = $derived(appliedResource);
 
   // Detail modal
   let selectedLog = $state<AuditLogEntry | null>(null);
@@ -38,10 +42,10 @@
   });
 
   async function loadLogs() {
-    const reqPage = page + 1; // L-4: Backend now uses 1-based page numbering
+    const reqPage = currentPage;
     const reqPerPage = perPage;
-    const reqAction = actionFilter || undefined;
-    const reqResource = resourceFilter || undefined;
+    const reqAction = appliedAction || undefined;
+    const reqResource = appliedResource || undefined;
     const isCurrent = latest.begin();
     loading = true;
     error = '';
@@ -67,15 +71,22 @@
   }
 
   function applyFilter() {
-    page = 0;
-    loadLogs();
+    void goto(
+      buildQueryHref(page.url, {
+        action: actionFilter.trim() || null,
+        resource_type: resourceFilter.trim() || null,
+        page: null,
+      }),
+      { keepFocus: true },
+    );
   }
 
   function clearFilters() {
     actionFilter = '';
     resourceFilter = '';
-    page = 0;
-    loadLogs();
+    void goto(buildQueryHref(page.url, { action: null, resource_type: null, page: null }), {
+      keepFocus: true,
+    });
   }
 
   function openDetail(log: AuditLogEntry) {
@@ -87,11 +98,16 @@
   }
 
   function prevPage() {
-    if (page > 0) { page--; loadLogs(); }
+    if (currentPage > 1) {
+      const next = currentPage - 1;
+      void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
+    }
   }
 
   function nextPage() {
-    if (page < totalPages - 1) { page++; loadLogs(); }
+    if (currentPage < totalPages) {
+      void goto(buildQueryHref(page.url, { page: currentPage + 1 }), { keepFocus: true });
+    }
   }
 </script>
 
@@ -122,7 +138,7 @@
 {:else}
   <AuditLogTable
     {logs}
-    {page}
+    page={currentPage - 1}
     {totalPages}
     onOpenDetail={openDetail}
     onPrevPage={prevPage}

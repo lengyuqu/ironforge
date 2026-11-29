@@ -5,6 +5,7 @@
   import { confirmDialog } from '$lib/components/confirm.svelte';
   import { pushMirrors, type PushMirror } from '$lib/api/push-mirrors';
   import { createT } from '$lib/i18n';
+  import { createLatest } from '$lib/utils/latest';
 
   interface Props {
     owner: string;
@@ -15,6 +16,7 @@
   let { owner, repo, onChanged }: Props = $props();
 
   const t = createT();
+  const latest = createLatest();
 
   let pushMirror = $state<PushMirror | null>(null);
   let loading = $state(true);
@@ -34,15 +36,20 @@
   });
 
   async function load() {
+    const reqOwner = owner;
+    const reqRepo = repo;
+    const isCurrent = latest.begin();
     try {
       loading = true;
       error = '';
-      const existing = await pushMirrors.get(owner, repo);
+      const existing = await pushMirrors.get(reqOwner, reqRepo);
+      if (!isCurrent()) return;
       pushMirror = existing;
       url = existing.url;
       pushTags = existing.push_tags;
       triggerMode = existing.trigger_mode === 'manual' ? 'manual' : 'on_push';
     } catch (err) {
+      if (!isCurrent()) return;
       // 404 is the normal "not configured yet" state, not an error.
       if ((err instanceof Error ? err.message : '').toLowerCase().includes('no push mirror')) {
         pushMirror = null;
@@ -50,7 +57,9 @@
         error = toErrorMessage(err, t('settings.push_mirror.load_failed'));
       }
     } finally {
-      loading = false;
+      if (isCurrent()) {
+        loading = false;
+      }
     }
   }
 

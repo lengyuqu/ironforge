@@ -2,12 +2,14 @@
   // Collaboration home: what waits for the signed-in person, an overview of
   // stuck / in-flight work, and the task list. All titles are client-written
   // text; statuses are declarations by whoever set them.
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import Button from '$lib/components/Button.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readEnumParam } from '$lib/utils/urlQuery';
   import { ApiError } from '$lib/api/_base.svelte';
   import {
     collaboration,
@@ -44,12 +46,15 @@
   let overviewError = $state('');
 
   // ── Tasks ──
+  const STATUS_FILTERS = ['', ...TASK_STATUSES] as const;
+
+  let appliedStatus = $derived(readEnumParam(page.url, 'status', '', STATUS_FILTERS));
   let tasks = $state<CollabTask[]>([]);
   let nextCursor = $state<string | null>(null);
   let tasksLoading = $state(true);
   let moreLoading = $state(false);
   let tasksError = $state('');
-  let statusFilter = $state('');
+  let statusFilter = $derived<string>(appliedStatus);
   let sessions = $state<Map<string, CollabSession> | null>(null);
   let accessDenied = $state(false);
 
@@ -97,15 +102,19 @@
   }
 
   async function loadTasks(append = false) {
+    const reqOwner = owner;
+    const reqRepo = repo;
+    const reqStatus = appliedStatus || undefined;
+    const reqCursor = append ? nextCursor : null;
     const isCurrent = tasksLatest.begin();
     if (append) moreLoading = true;
     else tasksLoading = true;
     tasksError = '';
     try {
-      const res = await collaboration.listTasks(owner, repo, {
-        status: statusFilter || undefined,
+      const res = await collaboration.listTasks(reqOwner, reqRepo, {
+        status: reqStatus,
         limit: 25,
-        cursor: append ? nextCursor : null,
+        cursor: reqCursor,
       });
       if (!isCurrent()) return;
       tasks = append ? [...tasks, ...res.items] : res.items;
@@ -122,7 +131,7 @@
     }
   }
 
-  async function loadAll() {
+  function loadRepoContext() {
     accessDenied = false;
     const isCurrentSessions = sessionsLatest.begin();
     // Sessions are optional context: an error must not break the page.
@@ -133,18 +142,30 @@
       .catch(() => {
         if (isCurrentSessions()) sessions = null;
       });
-    await Promise.all([loadTasks(false), loadInbox(), loadOverview()]);
+    void loadInbox();
+    void loadOverview();
   }
 
   $effect(() => {
     void owner;
     void repo;
-    loadAll();
+    loadRepoContext();
+  });
+
+  $effect(() => {
+    void owner;
+    void repo;
+    void appliedStatus;
+    nextCursor = null;
+    void loadTasks(false);
   });
 
   function onFilterChange() {
-    nextCursor = null;
-    loadTasks(false);
+    void goto(buildQueryHref(page.url, { status: statusFilter || null }), {
+      replaceState: true,
+      keepFocus: true,
+      noScroll: true,
+    });
   }
 
   function ownerLabel(id: string | null): string {

@@ -25,58 +25,104 @@ function withWebSocketApiBase(path: string): string {
   return `${protocol}//${apiUrl.host}${basePath}${path.startsWith('/') ? path : `/${path}`}`;
 }
 
-// Module-level state controlling the auto-reconnect behaviour of the
-// notification socket. `connectNotificationWebSocket` sets this to true so that
-// `onclose` can schedule a reconnect; `disconnectNotificationWebSocket` flips it
-// to false and closes the active connection, breaking the reconnect loop.
-let notificationWs: WebSocket | null = null;
-let reconnectEnabled = false;
+// ── Notification WebSocket with exponential-backoff auto-reconnect ────────
+const NOTIFICATION_RECONNECT_BASE_MS = 1_000;
+const NOTIFICATION_RECONNECT_MAX_MS = 30_000;
+
+interface NotificationSession {
+  onMessage: (event: NotificationWsEvent) => void;
+  onError?: (err: Event) => void;
+  attempt: number;
+  reconnectEnabled: boolean;
+  timer: ReturnType<typeof setTimeout> | null;
+  ws: WebSocket | null;
+}
+
+let notificationSession: NotificationSession | null = null;
 
 export function connectNotificationWebSocket(
   onMessage: (event: NotificationWsEvent) => void,
   onError?: (err: Event) => void,
 ): WebSocket | null {
+  disconnectNotificationWebSocket();
+
+  const session: NotificationSession = {
+    onMessage,
+    onError,
+    attempt: 0,
+    reconnectEnabled: true,
+    timer: null,
+    ws: null,
+  };
+  notificationSession = session;
+  return openNotificationSocket(session);
+}
+
+function openNotificationSocket(session: NotificationSession): WebSocket | null {
   // WebSocket auth uses the HttpOnly cookie sent by the browser for same-origin
   // upgrades. The backend validates the cookie before accepting the connection.
-  reconnectEnabled = true;
   const ws = new WebSocket(withWebSocketApiBase('/ws/notifications'));
-  notificationWs = ws;
+  session.ws = ws;
+
+  ws.onopen = () => {
+    if (notificationSession === session) {
+      session.attempt = 0;
+    }
+  };
 
   ws.onmessage = (event) => {
     try {
       const data = JSON.parse(event.data);
-      onMessage(data);
+      session.onMessage(data);
     } catch {
       // ignore non-JSON messages
     }
   };
 
   ws.onerror = (err) => {
-    onError?.(err);
+    session.onError?.(err);
   };
 
   ws.onclose = () => {
-    notificationWs = null;
-    // Only schedule a reconnect while it is still wanted. The double guard
-    // covers the race where `disconnectNotificationWebSocket` is called while a
-    // reconnect is already pending inside the setTimeout.
-    if (reconnectEnabled) {
-      setTimeout(() => {
-        if (reconnectEnabled) {
-          connectNotificationWebSocket(onMessage, onError);
-        }
-      }, 5000);
+    if (session.ws === ws) {
+      session.ws = null;
     }
+    if (!session.reconnectEnabled || notificationSession !== session) {
+      return;
+    }
+    scheduleNotificationReconnect(session);
   };
 
   return ws;
 }
 
+function scheduleNotificationReconnect(session: NotificationSession) {
+  session.attempt += 1;
+  const delay = Math.min(
+    NOTIFICATION_RECONNECT_BASE_MS * 2 ** (session.attempt - 1),
+    NOTIFICATION_RECONNECT_MAX_MS,
+  );
+  session.timer = setTimeout(() => {
+    session.timer = null;
+    // Double guard: disconnected or replaced while timer was pending.
+    if (session.reconnectEnabled && notificationSession === session) {
+      openNotificationSocket(session);
+    }
+  }, delay);
+}
+
 export function disconnectNotificationWebSocket() {
-  reconnectEnabled = false;
-  if (notificationWs) {
-    notificationWs.close();
-    notificationWs = null;
+  const session = notificationSession;
+  if (!session) return;
+  notificationSession = null;
+  session.reconnectEnabled = false;
+  if (session.timer) {
+    clearTimeout(session.timer);
+    session.timer = null;
+  }
+  if (session.ws) {
+    session.ws.close();
+    session.ws = null;
   }
 }
 

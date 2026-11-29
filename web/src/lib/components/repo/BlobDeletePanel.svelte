@@ -19,7 +19,7 @@
 
   const t = createT();
 
-  let deleteMessage = $state(`Delete ${filePath}`);
+  let deleteMessage = $derived(`Delete ${filePath}`);
   let deleteError = $state('');
   let deleting = $state(false);
 

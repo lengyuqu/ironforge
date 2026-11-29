@@ -30,9 +30,13 @@ async function ensureLocaleLoaded(targetLocale: Locale): Promise<void> {
   let pending = pendingLoads.get(targetLocale);
   if (!pending) {
     pending = (async () => {
-      if (targetLocale === 'zh-CN') {
-        const mod = await import('./translations/zh-CN.json');
-        loadedCatalogs = { ...loadedCatalogs, 'zh-CN': mod.default };
+      try {
+        if (targetLocale === 'zh-CN') {
+          const mod = await import('./translations/zh-CN.json');
+          loadedCatalogs = { ...loadedCatalogs, 'zh-CN': mod.default };
+        }
+      } catch {
+        // Keep English fallback; pendingLoads cleanup allows retry on next switch.
       }
     })().finally(() => {
       pendingLoads.delete(targetLocale);

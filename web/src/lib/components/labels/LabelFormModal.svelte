@@ -1,6 +1,7 @@
 <script lang="ts">
   // Create/edit label modal — self-contained: submits through the labels API
   // and reports success via toast. Inline formError stays inside the modal.
+  import { untrack } from 'svelte';
   import FormField from '$lib/components/FormField.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import Modal from '$lib/components/Modal.svelte';
@@ -28,20 +29,28 @@
     '#ff00ff', '#00ffff', '#ff8800', '#888888'
   ];
 
-  // Snapshot props before initialising $state (avoids state_referenced_locally).
-  const initialName = label?.name ?? '';
-  const initialColor = label?.color ?? '#ff0000';
-  const initialDescription = label?.description ?? '';
+  function formFromLabel(l: Label | null) {
+    return {
+      name: l?.name ?? '',
+      color: l?.color ?? '#ff0000',
+      description: l?.description ?? '',
+    };
+  }
 
-  let formData = $state({
-    name: initialName,
-    color: initialColor,
-    description: initialDescription
-  });
+  let formData = $state(untrack(() => formFromLabel(label)));
+  let syncedLabelId = untrack(() => label?.id ?? null);
   let saving = $state(false);
   let formError = $state('');
   let nameError = $state('');
   let colorError = $state('');
+
+  $effect(() => {
+    const nextId = label?.id ?? null;
+    if (nextId !== syncedLabelId) {
+      syncedLabelId = nextId;
+      formData = formFromLabel(label);
+    }
+  });
 
 
   function validate(): boolean {

@@ -18,7 +18,7 @@
 
   let platform = $state<ImportPlatform>('github');
   let sourceUrl = $state('');
-  let targetOwner = $state(initialOwner);
+  let targetOwner = $derived(initialOwner);
   let targetName = $state('');
   let authToken = $state('');
   let importRepo = $state(true);

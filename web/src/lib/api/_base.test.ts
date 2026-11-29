@@ -83,3 +83,55 @@ describe('ApiError details', () => {
     expect(new ApiError('x', 500).details).toBeUndefined();
   });
 });
+
+describe('request() empty responses, legacy errors, and signal propagation', () => {
+  const originalFetch = globalThis.fetch;
+
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('returns undefined for 204 No Content and empty response bodies', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(new Response(null, { status: 204 }));
+    expect(await request('/empty-204')).toBeUndefined();
+
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(new Response('   ', { status: 200 }));
+    expect(await request('/empty-200')).toBeUndefined();
+  });
+
+  it('parses legacy error payloads and falls back to HTTP status when non-JSON', async () => {
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ message: 'plain error' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await expect(request('/bad')).rejects.toMatchObject({ status: 400, message: 'plain error' });
+
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: 'string error' }), {
+        status: 422,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+    await expect(request('/unproc')).rejects.toMatchObject({ status: 422, message: 'string error' });
+
+    globalThis.fetch = vi.fn().mockResolvedValueOnce(new Response('bad gateway', { status: 502 }));
+    await expect(request('/gw')).rejects.toMatchObject({ status: 502, message: 'HTTP 502' });
+  });
+
+  it('forwards caller AbortSignal to fetch and aborts even with active timeoutMs', async () => {
+    const controller = new AbortController();
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }));
+    globalThis.fetch = fetchMock;
+
+    await request('/probe', { signal: controller.signal, timeoutMs: 5000 });
+    const passedInit = fetchMock.mock.calls[0][1] as RequestInit;
+    expect(passedInit.signal).toBeDefined();
+    expect(passedInit.signal?.aborted).toBe(false);
+
+    controller.abort();
+    expect(passedInit.signal?.aborted).toBe(true);
+  });
+});

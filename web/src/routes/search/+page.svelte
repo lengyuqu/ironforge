@@ -10,6 +10,7 @@
   import { goto } from '$app/navigation';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
+  import { readPageParam } from '$lib/utils/urlQuery';
   import { search } from '$lib/api/client.svelte';
   import type { SearchResult } from '$lib/api/search';
   import { toErrorMessage } from '$lib/utils/error';
@@ -20,12 +21,16 @@
   const t = createT();
   const latest = createLatest();
 
-  let query = $state('');
-  let activeType = $state('all');
+  let appliedQuery = $derived(page.url.searchParams.get('q') || '');
+  let appliedType = $derived(normalizeSearchType(page.url.searchParams.get('type')));
+  let appliedPage = $derived(readPageParam(page.url));
+
+  let query = $derived(appliedQuery);
+  let activeType = $derived(appliedType);
   let loading = $state(false);
   let results = $state<SearchResult[]>([]);
   let total = $state(0);
-  let currentPage = $state(1);
+  let currentPage = $derived(appliedPage);
   let searchError = $state('');
   let perPage = 20;
   let hasSearched = $state(false);
@@ -39,22 +44,19 @@
     return 'all';
   }
 
-  // Sync from URL on mount and on URL changes
+  // Sync from URL on mount and on URL changes without tracking editable `query`.
   $effect(() => {
-    const url = page.url;
-    const q = url.searchParams.get('q') || '';
-    const type = normalizeSearchType(url.searchParams.get('type'));
-    const pg = parseInt(url.searchParams.get('page') || '1', 10);
-
-    if (q !== query || type !== activeType || pg !== currentPage) {
-      query = q;
-      activeType = type;
-      currentPage = pg;
-      if (q) {
-        void performSearch(q, type, pg);
-      } else {
-        latest.invalidate();
-      }
+    const q = appliedQuery;
+    const type = appliedType;
+    const pg = appliedPage;
+    if (q) {
+      void performSearch(q, type, pg);
+    } else {
+      latest.invalidate();
+      results = [];
+      total = 0;
+      hasSearched = false;
+      searchError = '';
     }
   });
 
@@ -77,7 +79,7 @@
       loading = true;
       hasSearched = true;
       searchError = '';
-      const response = await search.search(q, type, pg, perPage);
+      const response = await search.search(q, type, pg, perPage, { signal: isCurrent.signal });
       if (!isCurrent()) return;
       results = response.results;
       total = response.total;

@@ -17,6 +17,10 @@
   } = $props();
 
   const repositoryPath = $derived(`${owner}/${repo}`);
+  const REPO_SENTINEL = '\u0000';
+  const confirmParts = $derived(
+    t('settings.delete.confirm_instruction', { repo: REPO_SENTINEL }).split(REPO_SENTINEL),
+  );
 
   let deleteConfirm = $state('');
   let deleting = $state(false);
@@ -55,9 +59,13 @@
     {/if}
 
     <div class="form-group">
-      <label for="delete-confirm"
-        >{@html t('settings.delete.confirm_instruction', { repo: repositoryPath })}</label
-      >
+      <label for="delete-confirm">
+        {#if confirmParts.length === 2}
+          {confirmParts[0]}<strong>{repositoryPath}</strong>{confirmParts[1]}
+        {:else}
+          {confirmParts[0]}
+        {/if}
+      </label>
       <input
         id="delete-confirm"
         type="text"

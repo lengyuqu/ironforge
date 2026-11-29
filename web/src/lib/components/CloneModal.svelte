@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { tick } from 'svelte';
   import { buildSshCloneUrl, downloadApiFile, withBackendBase } from '$lib/api/_base.svelte';
   import { browser } from '$app/environment';
   import { createT } from '$lib/i18n';
@@ -71,32 +71,33 @@
   $effect(() => {
     if (!open) return;
     const opener = document.activeElement as HTMLElement | null;
+    window.addEventListener('keydown', handleKeydown);
     tick().then(() => {
       inputEl?.focus();
       inputEl?.select();
     });
     return () => {
+      window.removeEventListener('keydown', handleKeydown);
       if (opener && document.contains(opener)) opener.focus();
     };
   });
 
   function handleKeydown(e: KeyboardEvent) {
-    if (e.key === 'Escape' && open) {
+    if (e.key === 'Escape') {
       e.preventDefault();
       onClose();
     }
   }
-
-  onMount(() => {
-    window.addEventListener('keydown', handleKeydown);
-    return () => window.removeEventListener('keydown', handleKeydown);
-  });
 </script>
 
 {#if open}
-  <!-- svelte-ignore a11y_click_events_have_key_events -->
-  <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="clone-backdrop" onclick={onClose} role="presentation" tabindex="-1"></div>
+  <button
+    type="button"
+    class="clone-backdrop"
+    onclick={onClose}
+    aria-label={t('common.close')}
+    tabindex="-1"
+  ></button>
   <div
     id="clone-dropdown"
     class="clone-dropdown"
@@ -109,14 +110,14 @@
     </div>
 
     <!-- Tab bar -->
-    <!-- svelte-ignore a11y_interactive_supports_focus -->
-    <div class="clone-tabs" role="tablist" onkeydown={onTabKeydown}>
+    <div class="clone-tabs" role="tablist">
       <button
         id="clone-tab-http"
         tabindex={cloneTab === 'http' ? 0 : -1}
         class="clone-tab"
         class:active={cloneTab === 'http'}
         onclick={() => (cloneTab = 'http')}
+        onkeydown={onTabKeydown}
         role="tab"
         aria-selected={cloneTab === 'http'}
         aria-label={t('repo.clone_https_tab')}
@@ -127,6 +128,7 @@
         class="clone-tab"
         class:active={cloneTab === 'ssh'}
         onclick={() => (cloneTab = 'ssh')}
+        onkeydown={onTabKeydown}
         role="tab"
         aria-selected={cloneTab === 'ssh'}
         aria-label={t('repo.clone_ssh_tab')}
@@ -185,6 +187,10 @@
     position: fixed;
     inset: 0;
     z-index: calc(var(--z-popover) - 1);
+    border: none;
+    padding: 0;
+    margin: 0;
+    background: transparent;
   }
 
   .clone-dropdown {

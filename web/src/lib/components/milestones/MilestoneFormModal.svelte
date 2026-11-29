@@ -3,6 +3,7 @@
   // milestones API and reports success via toast. Inline formError stays
   // inside the modal. due_date uses datetime-local input (local timezone)
   // and is converted to RFC 3339 on submit.
+  import { untrack } from 'svelte';
   import FormField from '$lib/components/FormField.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import Modal from '$lib/components/Modal.svelte';
@@ -27,21 +28,28 @@
 
   const MAX_TITLE_LEN = 255;
 
-  // Snapshot props before initialising $state (avoids state_referenced_locally).
-  const initialTitle = milestone?.title ?? '';
-  const initialDescription = milestone?.description ?? '';
-  const initialDueDate = milestone?.due_date ?? null;
-  const initialState = milestone?.state ?? 'open';
+  function formFromMilestone(m: Milestone | null) {
+    return {
+      title: m?.title ?? '',
+      description: m?.description ?? '',
+      dueDate: isoToLocalInput(m?.due_date ?? null),
+      state: m?.state ?? 'open',
+    };
+  }
 
-  let formData = $state({
-    title: initialTitle,
-    description: initialDescription,
-    dueDate: isoToLocalInput(initialDueDate),
-    state: initialState,
-  });
+  let formData = $state(untrack(() => formFromMilestone(milestone)));
+  let syncedMilestoneId = untrack(() => milestone?.id ?? null);
   let saving = $state(false);
   let formError = $state('');
   let titleError = $state('');
+
+  $effect(() => {
+    const nextId = milestone?.id ?? null;
+    if (nextId !== syncedMilestoneId) {
+      syncedMilestoneId = nextId;
+      formData = formFromMilestone(milestone);
+    }
+  });
 
   /** RFC 3339 → datetime-local input value (local timezone). */
   function isoToLocalInput(iso: string | null | undefined): string {

@@ -2,24 +2,29 @@
   import { toErrorMessage } from '$lib/utils/error';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { packages, type PackageSummaryResponse } from '$lib/api/client.svelte';
   import PackageList from '$lib/components/packages/PackageList.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readEnumParam, readPageParam } from '$lib/utils/urlQuery';
   import { PACKAGE_FORMATS, packageFormatOptionLabel } from '$lib/packageFormats';
 
   const t = createT();
   const latest = createLatest();
+  const FORMAT_FILTERS = ['', ...PACKAGE_FORMATS] as const;
 
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
-  let formatFilter = $state<string>('');
-  let searchQuery = $state<string>('');
+  let appliedFormat = $derived(readEnumParam(page.url, 'format', '', FORMAT_FILTERS));
+  let appliedQuery = $derived(page.url.searchParams.get('q') ?? '');
+  let formatFilter = $derived<string>(appliedFormat);
+  let searchQuery = $derived<string>(appliedQuery);
   let packageList = $state<PackageSummaryResponse[]>([]);
   let loading = $state(true);
   let error = $state('');
-  let currentPage = $state(1);
+  let currentPage = $derived(readPageParam(page.url));
   let totalPages = $state(1);
 
   $effect(() => {
@@ -29,9 +34,9 @@
   async function loadPackages() {
     const reqOwner = owner!;
     const reqRepo = repo!;
-    const reqFormat = formatFilter || undefined;
+    const reqFormat = appliedFormat || undefined;
     const reqPage = currentPage;
-    const reqSearch = searchQuery;
+    const reqSearch = appliedQuery;
     const isCurrent = latest.begin();
     loading = true;
     error = '';
@@ -58,18 +63,19 @@
   }
 
   function handleFormatChange() {
-    currentPage = 1;
-    loadPackages();
+    void goto(buildQueryHref(page.url, { format: formatFilter || null, page: null }), {
+      keepFocus: true,
+    });
   }
 
   function handleSearch() {
-    currentPage = 1;
-    loadPackages();
+    void goto(buildQueryHref(page.url, { q: searchQuery.trim() || null, page: null }), {
+      keepFocus: true,
+    });
   }
 
   function handlePageChange(next: number) {
-    currentPage = next;
-    loadPackages();
+    void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
   }
 </script>
 

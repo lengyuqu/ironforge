@@ -29,16 +29,13 @@
 
   let { initialProviders }: Props = $props();
 
-  let providers = $state<AdminSsoProvider[]>([]);
+  let providers = $derived<AdminSsoProvider[]>(initialProviders);
   let ssoSaving = $state(false);
   let testingSsoId = $state<number | null>(null);
   let ssoTestResult = $state<{ ok: boolean; message: string } | null>(null);
   let editingSsoId = $state<number | null>(null);
   let ssoForm = $state<SsoProviderPayload>(emptySsoProviderForm());
   let groupSyncForm = $state<LdapGroupSyncForm>(emptyLdapGroupSyncForm());
-
-  // Snapshot the initial list (component mounts once per page load).
-  providers = initialProviders;
 
   async function reloadProviders() {
     providers = await admin.listSsoProviders();

@@ -6,11 +6,13 @@
   import LoadingState from '$lib/components/LoadingState.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { createT } from '$lib/i18n';
   import { runners, type RunnerListItem } from '$lib/api/client.svelte';
   import { isAdmin, isAuthReady, isLoggedIn } from '$lib/stores/auth.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
   import RunnerRegisterForm from '$lib/components/admin/RunnerRegisterForm.svelte';
   import RunnerTable from '$lib/components/admin/RunnerTable.svelte';
   import RunnerDeleteModal from '$lib/components/admin/RunnerDeleteModal.svelte';
@@ -19,7 +21,7 @@
   const latest = createLatest();
 
   let runnerList = $state<RunnerListItem[]>([]);
-  let page = $state(1);
+  let currentPage = $derived(readPageParam(page.url));
   let perPage = $state(20);
   let total = $state(0);
   let totalPages = $state(1);
@@ -41,7 +43,7 @@
   });
 
   async function loadRunners() {
-    const reqPage = page;
+    const reqPage = currentPage;
     const reqPerPage = perPage;
     const isCurrent = latest.begin();
     loading = true;
@@ -63,16 +65,15 @@
   }
 
   function prevPage() {
-    if (page > 1) {
-      page -= 1;
-      loadRunners();
+    if (currentPage > 1) {
+      const next = currentPage - 1;
+      void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
     }
   }
 
   function nextPage() {
-    if (page < totalPages) {
-      page += 1;
-      loadRunners();
+    if (currentPage < totalPages) {
+      void goto(buildQueryHref(page.url, { page: currentPage + 1 }), { keepFocus: true });
     }
   }
 </script>
@@ -101,9 +102,9 @@
 
   {#if totalPages > 1}
     <div class="pagination">
-      <button onclick={prevPage} disabled={page <= 1}>{t('common.previous')}</button>
-      <span>{t('common.page_of', { page, total: totalPages })}</span>
-      <button onclick={nextPage} disabled={page >= totalPages}>{t('common.next')}</button>
+      <button onclick={prevPage} disabled={currentPage <= 1}>{t('common.previous')}</button>
+      <span>{t('common.page_of', { page: currentPage, total: totalPages })}</span>
+      <button onclick={nextPage} disabled={currentPage >= totalPages}>{t('common.next')}</button>
     </div>
   {/if}
 {/if}

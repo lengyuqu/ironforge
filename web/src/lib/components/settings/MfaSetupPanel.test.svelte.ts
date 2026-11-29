@@ -34,10 +34,16 @@ describe('MfaSetupPanel.svelte', () => {
     toastError.mockClear();
   });
 
-  it('renders the QR svg, the secret and a disabled submit button', () => {
+  it('renders the QR image safely as a data URL, the secret and a disabled submit button', () => {
     renderPanel();
 
-    expect(document.querySelector('[data-qr]')).toBeInTheDocument();
+    const qrImg = screen.getByRole('img');
+    expect(qrImg).toHaveClass('qr-img');
+    expect(qrImg).toHaveAttribute(
+      'src',
+      `data:image/svg+xml;charset=utf-8,${encodeURIComponent('<svg data-qr><rect/></svg>')}`,
+    );
+    expect(document.querySelector('svg')).toBeNull();
     expect(screen.getByText('JBSWY3DPEHPK3PXP')).toBeInTheDocument();
     expect(screen.getByText('Enable MFA')).toBeDisabled();
   });

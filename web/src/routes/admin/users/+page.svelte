@@ -4,8 +4,10 @@
   import LoadingState from '$lib/components/LoadingState.svelte';
   import { isAuthReady, isLoggedIn, isAdmin } from '$lib/stores/auth.svelte';
   import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
   import { admin, type AdminUser } from '$lib/api/client.svelte';
   import AdminUserTable from '$lib/components/admin/AdminUserTable.svelte';
   import UserEditModal from '$lib/components/admin/UserEditModal.svelte';
@@ -15,7 +17,7 @@
   const latest = createLatest();
 
   let users = $state<AdminUser[]>([]);
-  let page = $state(1);
+  let currentPage = $derived(readPageParam(page.url));
   let perPage = $state(20);
   let totalPages = $state(1);
   let total = $state(0);
@@ -32,7 +34,7 @@
   });
 
   async function loadUsers() {
-    const reqPage = page;
+    const reqPage = currentPage;
     const reqPerPage = perPage;
     const isCurrent = latest.begin();
     loading = true;
@@ -54,8 +56,7 @@
   }
 
   function handlePageChange(next: number) {
-    page = next;
-    loadUsers();
+    void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
   }
 </script>
 
@@ -77,7 +78,7 @@
 {:else}
   <AdminUserTable
     users={users}
-    page={page}
+    page={currentPage}
     totalPages={totalPages}
     onPageChange={handlePageChange}
     onEdit={(u) => (editTarget = u)}

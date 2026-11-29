@@ -23,10 +23,9 @@
     initialBannerType
   }: Props = $props();
 
-  // Snapshot initial values (component mounts once per page load).
-  let maintenanceMode = $state(initialMaintenanceMode);
-  let bannerMessage = $state(initialBannerMessage);
-  let bannerType = $state<'info' | 'warning' | 'error'>(initialBannerType);
+  let maintenanceMode = $derived(initialMaintenanceMode);
+  let bannerMessage = $derived(initialBannerMessage);
+  let bannerType = $derived<'info' | 'warning' | 'error'>(initialBannerType);
   let saving = $state(false);
 
   async function saveSettings() {

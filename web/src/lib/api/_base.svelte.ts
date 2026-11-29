@@ -106,25 +106,39 @@ export function setToken(token: string | null) {
 /** Default request timeout: 30 seconds. */
 const DEFAULT_TIMEOUT_MS = 30_000;
 
-export async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
+export type RequestOptions = RequestInit & { timeoutMs?: number };
+
+export async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const token = getToken();
+  const {
+    timeoutMs = DEFAULT_TIMEOUT_MS,
+    signal: callerSignal,
+    headers: optionHeaders,
+    ...fetchOptions
+  } = options;
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
-    ...(options.headers as Record<string, string> || {}),
+    ...((optionHeaders as Record<string, string>) || {}),
   };
   if (token) {
     headers['Authorization'] = `Bearer ${token}`;
   }
 
-  // M-3: Add timeout via AbortSignal to prevent indefinite hangs.
-  // If the caller already provided a signal, respect it.
-  const timeoutMs = (options as { timeoutMs?: number }).timeoutMs ?? DEFAULT_TIMEOUT_MS;
-  let signal = options.signal;
-  if (!signal && timeoutMs > 0) {
-    signal = AbortSignal.timeout(timeoutMs);
-  }
+  // M-3: Add timeout via AbortSignal to prevent indefinite hangs while respecting caller signal.
+  const timeoutSignal = timeoutMs > 0 ? AbortSignal.timeout(timeoutMs) : undefined;
+  const signal =
+    callerSignal && timeoutSignal
+      ? typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([callerSignal, timeoutSignal])
+        : callerSignal
+      : callerSignal ?? timeoutSignal;
 
-  const res = await fetch(withApiBase(path), { ...options, headers, signal, credentials: 'include' });
+  const res = await fetch(withApiBase(path), {
+    ...fetchOptions,
+    headers,
+    signal,
+    credentials: 'include',
+  });
 
   if (!res.ok) {
     const body = await res.json().catch(() => ({}));

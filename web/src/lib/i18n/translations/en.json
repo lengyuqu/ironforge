@@ -1237,7 +1237,7 @@
     "delete": {
       "title": "Delete this repository",
       "desc": "Once you delete a repository, there is no going back.",
-      "confirm_instruction": "Type <strong>{repo}</strong> to confirm:",
+      "confirm_instruction": "Type {repo} to confirm:",
       "confirm_placeholder": "Type owner/repository",
       "confirm_button": "Delete this repository",
       "confirming": "Deleting...",

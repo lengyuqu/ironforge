@@ -18,20 +18,15 @@
 
   const loginAttemptsPerPage = 20;
 
-  let attempts = $state<LoginAttemptEntry[]>([]);
-  let total = $state(0);
-  let page = $state(1);
+  let attempts = $derived<LoginAttemptEntry[]>(initialAttempts);
+  let total = $derived(initialTotal);
+  let page = $derived(initialPage);
   let loading = $state(false);
   let usernameFilter = $state('');
   let providerFilter = $state('');
   let statusFilter = $state<'all' | 'success' | 'failure'>('all');
   let startTime = $state('');
   let endTime = $state('');
-
-  // Snapshot initial values (component mounts once per page load).
-  attempts = initialAttempts;
-  total = initialTotal;
-  page = initialPage;
 
   const pages = $derived(Math.max(1, Math.ceil(total / loginAttemptsPerPage)));
 

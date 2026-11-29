@@ -2,6 +2,7 @@
   // Create a task template, or save an edit of one as a NEW immutable version.
   // Editing never changes older versions or the tasks already made from them.
   // Everything typed here is stored text; the server validates it again.
+  import { untrack } from 'svelte';
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
   import { ApiError } from '$lib/api/_base.svelte';
@@ -37,9 +38,14 @@
   const t = createT();
 
   // The draft starts from the version the editor saw; `expected` pins that number.
-  const start = template?.version ?? null;
-  const expected = template?.latest_version ?? 0;
-  let name = $state(template?.name ?? '');
+  const initial = untrack(() => ({
+    start: template?.version ?? null,
+    expected: template?.latest_version ?? 0,
+    name: template?.name ?? '',
+  }));
+  const start = initial.start;
+  const expected = initial.expected;
+  let name = $state(initial.name);
   let titlePattern = $state(start?.title_pattern ?? '');
   let goal = $state(start?.goal ?? '');
   let deliverables = $state((start?.deliverables ?? []).join('\n'));

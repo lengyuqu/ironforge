@@ -36,28 +36,21 @@
     onSaved?: () => void | Promise<void>;
   } = $props();
 
-  const isEdit = release != null;
+  const isEdit = $derived(release != null);
 
-  // Snapshot props before initialising $state (avoids state_referenced_locally).
-  const initialTagName = release?.tag_name ?? '';
-  const initialTitle = release?.title ?? '';
-  const initialBody = release?.body ?? '';
-  const initialDraft = !!release?.is_draft;
-  const initialPrerelease = !!release?.is_prerelease;
-
-  let tagName = $state(initialTagName);
-  let releaseTitle = $state(initialTitle);
-  let body = $state(initialBody);
-  let isDraft = $state(initialDraft);
-  let isPrerelease = $state(initialPrerelease);
+  let tagName = $derived(release?.tag_name ?? '');
+  let releaseTitle = $derived(release?.title ?? '');
+  let body = $derived(release?.body ?? '');
+  let isDraft = $derived(!!release?.is_draft);
+  let isPrerelease = $derived(!!release?.is_prerelease);
   let targetCommitish = $state('');
   let submitting = $state(false);
 
-  let baseTagName = $state(initialTagName);
-  let baseTitle = $state(initialTitle);
-  let baseBody = $state(initialBody);
-  let baseDraft = $state(initialDraft);
-  let basePrerelease = $state(initialPrerelease);
+  let baseTagName = $derived(release?.tag_name ?? '');
+  let baseTitle = $derived(release?.title ?? '');
+  let baseBody = $derived(release?.body ?? '');
+  let baseDraft = $derived(!!release?.is_draft);
+  let basePrerelease = $derived(!!release?.is_prerelease);
   let baseTargetCommitish = $state('');
 
   const dirty = $derived(

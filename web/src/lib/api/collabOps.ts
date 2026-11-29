@@ -240,8 +240,15 @@ export const collabOps = {
     request<TemplateLink>(`${base(owner, repo)}/tasks/${encodeURIComponent(taskId)}/template`),
 
   // search
-  search: (owner: string, repo: string, p: { kind: string; q: string; limit?: number; cursor?: string | null }) =>
-    request<SearchPage>(`${base(owner, repo)}/search${qs({ kind: p.kind, q: p.q, limit: p.limit, cursor: p.cursor })}`),
+  search: (
+    owner: string,
+    repo: string,
+    p: { kind: string; q: string; limit?: number; cursor?: string | null; signal?: AbortSignal },
+  ) =>
+    request<SearchPage>(
+      `${base(owner, repo)}/search${qs({ kind: p.kind, q: p.q, limit: p.limit, cursor: p.cursor })}`,
+      p.signal ? { signal: p.signal } : undefined,
+    ),
 
   // rules
   rules: (owner: string, repo: string, p: { ref?: string; path?: string } = {}) =>

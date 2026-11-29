@@ -1,6 +1,7 @@
 <script lang="ts">
   import { toErrorMessage } from '$lib/utils/error';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
+  import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { issues, timeTracking } from '$lib/api/client.svelte';
   import type { Issue, TimeEntry } from '$lib/types/entities';
@@ -9,6 +10,7 @@
   import TimeEntryList from '$lib/components/issues/TimeEntryList.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
 
   const t = createT();
   const issuesLatest = createLatest();
@@ -17,28 +19,64 @@
 
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
+  let urlIssueNumber = $derived.by(() => {
+    const raw = page.url.searchParams.get('issue');
+    if (!raw || !/^\d+$/.test(raw)) return null;
+    const parsed = Number(raw);
+    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+  });
 
   // Issue selector
   let issueList = $state<Issue[]>([]);
-  let selectedIssue = $state<Issue | null>(null);
+  let selectedIssue = $derived(
+    urlIssueNumber === null ? null : (issueList.find((i) => i.number === urlIssueNumber) ?? null),
+  );
   let issueLoading = $state(true);
 
   // Time entries for selected issue
   let entries = $state<TimeEntry[]>([]);
   let totalFormatted = $state('');
   let entriesLoading = $state(false);
-  let currentPage = $state(1);
+  let currentPage = $derived(readPageParam(page.url));
   let totalPages = $state(1);
 
   let error = $state('');
 
   $effect(() => { void loadIssues(); });
 
+  $effect(() => {
+    void owner;
+    void repo;
+    const issue = selectedIssue;
+    void currentPage;
+    if (!issue) {
+      entriesLatest.invalidate();
+      entries = [];
+      totalPages = 1;
+      entriesLoading = false;
+      return;
+    }
+    void loadEntries();
+  });
+
+  $effect(() => {
+    void owner;
+    void repo;
+    const issue = selectedIssue;
+    if (!issue) {
+      totalLatest.invalidate();
+      totalFormatted = '';
+      return;
+    }
+    void loadTotal();
+  });
+
   async function loadIssues() {
     const reqOwner = owner;
     const reqRepo = repo;
     entriesLatest.invalidate();
     totalLatest.invalidate();
+    issueList = [];
     const isCurrent = issuesLatest.begin();
     issueLoading = true;
     error = '';
@@ -56,10 +94,8 @@
     }
   }
 
-  async function selectIssue(issue: Issue) {
-    selectedIssue = issue;
-    currentPage = 1;
-    await Promise.all([loadEntries(), loadTotal()]);
+  function selectIssue(issue: Issue) {
+    void goto(buildQueryHref(page.url, { issue: issue.number, page: null }), { keepFocus: true });
   }
 
   async function loadEntries() {
@@ -107,8 +143,7 @@
   }
 
   function handlePageChange(next: number) {
-    currentPage = next;
-    loadEntries();
+    void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
   }
 </script>
 

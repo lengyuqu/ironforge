@@ -25,7 +25,7 @@
     onCancel: () => void;
   } = $props();
 
-  let editContent = $state(initialContent);
+  let editContent = $derived(initialContent);
   let saving = $state(false);
   const dirty = $derived.by(() => editContent !== initialContent);
   const guard = useUnsavedChangesGuard(() => dirty);
