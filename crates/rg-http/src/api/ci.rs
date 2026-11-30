@@ -610,7 +610,7 @@ pub async fn retry_pipeline(
             repo_id: pipeline.repo_id,
             commit_sha: &pipeline.commit_sha,
             ref_name: &pipeline.ref_name,
-            trigger_type: "retry",
+            trigger_type: &pipeline.trigger_type,
             triggered_by: Some(actor_id),
             docker_enabled: state.docker_enabled,
             external_runners: state.external_runners,
@@ -734,10 +734,10 @@ pub async fn rerun_job(
         return AppError::not_found("job not found").into_response();
     }
 
-    // Only a failed/errored/canceled job can be rerun. Check it here so the
-    // state mismatch is reported as the caller's error, and anything that
-    // `rerun_failed_job` still returns is a genuine storage failure.
-    if !matches!(job.status.as_str(), "error" | "failed" | "canceled") {
+    if !matches!(
+        job.status.as_str(),
+        "error" | "failure" | "failed" | "canceled"
+    ) {
         return AppError::bad_request(format!(
             "job is not in a failed/error/canceled state (current: {})",
             job.status
@@ -745,9 +745,42 @@ pub async fn rerun_job(
         .into_response();
     }
 
+    let repo_path = if state.external_runners {
+        None
+    } else {
+        let owner_display = match resolve_repo_storage_owner(&state, &repo, &owner).await {
+            Ok(owner) => owner,
+            Err(error) => return error.into_response(),
+        };
+        let path = state.repo_root.join(format!("{owner_display}/{name}.git"));
+        if !path.exists() {
+            return missing_repo_storage(&repo).into_response();
+        }
+        Some(path)
+    };
+
     // Attempt to rerun the failed job
     match rg_db::ops::pipeline_ops::rerun_failed_job(&state.db, job_id).await {
         Ok(()) => {
+            if let Some(repo_path) = repo_path.as_deref() {
+                if let Err(error) = state
+                    .ci_engine
+                    .resume_pipeline(rg_core::ci::ResumePipelineParams {
+                        db: &state.db,
+                        repo_path,
+                        repo_id: repo.id,
+                        pipeline_id,
+                        docker_enabled: state.docker_enabled,
+                        external_runners: state.external_runners,
+                        allow_host_execution: state.allow_host_execution,
+                        jwt_secret: Some(&state.jwt_secret),
+                        external_url: state.external_url.as_deref(),
+                    })
+                    .await
+                {
+                    return engine_error(error).into_response();
+                }
+            }
             tracing::info!(pipeline_id, job_id, "job rerun triggered by user");
             Json(serde_json::json!({
                 "job_id": job_id,

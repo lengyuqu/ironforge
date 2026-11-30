@@ -26,6 +26,7 @@ use crate::action_fetch::{
     is_builtin_action, ActionError, ActionErrorKind, ActionFetcher, ActionFileSource,
     ActionManifest, ActionOutput, ActionRuns, ACTIONS_V1_CAPABILITY, MAX_COMPOSITE_DEPTH,
 };
+use crate::condition;
 use crate::config::{CacheConfig, CiConfig, ConcurrencyConfig, JobConfig};
 
 /// A parsed Gitea Actions workflow file.
@@ -143,8 +144,7 @@ pub struct GiteaJob {
     pub strategy: Option<GiteaStrategy>,
 
     /// Job outputs: `name` → expression (usually `steps.<id>.outputs.<name>`),
-    /// evaluated when the job finishes. Parsed but not yet consumed — see
-    /// `docs/design/ci.md`.
+    /// resolved from completed steps when dependent jobs are evaluated.
     #[serde(default)]
     pub outputs: HashMap<String, String>,
 }
@@ -329,7 +329,10 @@ impl GiteaWorkflow {
             let step_conditions = job.steps.iter().filter_map(move |step| {
                 step.condition
                     .as_deref()
-                    .filter(|condition| !supported_condition(condition, false))
+                    .filter(|condition| {
+                        !supported_condition(condition, false)
+                            || (step.uses.is_some() && condition::needs_runtime(condition))
+                    })
                     .map(|condition| format!("{job_name}: unsupported step condition {condition}"))
             });
             job_condition.into_iter().chain(step_conditions)
@@ -453,9 +456,8 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
 
         // Convert each job
         for (name, job) in &self.jobs {
-            // The declared step list, kept alongside the flattened `script`.
-            // Nothing reads it yet (stage A of CI-202 is parsing only), but it
-            // is the shape stage B executes.
+            // Keep declarations alongside the executable script so both
+            // runners can collect the output of an id-bearing step.
             let declared_steps: Vec<crate::config::StepConfig> = job
                 .steps
                 .iter()
@@ -472,6 +474,33 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
             // GitHub's default bash invocation is fail-fast; preserving this
             // prevents a later successful step from masking an earlier failure.
             let mut script: Vec<String> = vec!["set -e".into()];
+            let runtime_steps = job.steps.iter().any(|step| {
+                step.condition
+                    .as_deref()
+                    .is_some_and(condition::needs_runtime)
+                    || step.run.as_deref().is_some_and(contains_output_expression)
+                    || step
+                        .env
+                        .values()
+                        .any(|value| contains_output_expression(value))
+            });
+            if runtime_steps {
+                script.push("ironforge_job_status=0".into());
+                script.push(READ_STEP_OUTPUT.into());
+            }
+            let output_files = job
+                .steps
+                .iter()
+                .enumerate()
+                .filter(|(_, step)| step.id.is_some())
+                .map(|(index, _)| format!(".ironforge-outputs/step-{index}.outputs"))
+                .collect::<Vec<_>>();
+            if !output_files.is_empty() {
+                script.push(format!(
+                    "mkdir -p .ironforge-outputs; rm -f {}",
+                    output_files.join(" ")
+                ));
+            }
             let mut job_vars: HashMap<String, String> = HashMap::new();
             let mut cache = None;
 
@@ -494,7 +523,11 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
             // Process steps
             let mut has_checkout = false;
             for (step_index, step) in job.steps.iter().enumerate() {
-                if let Some(condition) = step.condition.as_deref() {
+                if let Some(condition) = step
+                    .condition
+                    .as_deref()
+                    .filter(|condition| !condition::needs_runtime(condition))
+                {
                     let mut condition_variables = job_vars.clone();
                     for (name, value) in &step.env {
                         condition_variables.insert(
@@ -543,10 +576,11 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
 
                 // Handle `run:` commands
                 if let Some(ref run_cmd) = step.run {
+                    let mut commands = Vec::new();
                     // Copy step-level env
                     for (k, v) in &step.env {
                         let expanded = substitute_expr(v, name, &self.env, &job_vars);
-                        script.push(format!("export {}={}", k, expanded));
+                        commands.push(format!("export {}={}", k, expanded));
                     }
 
                     // Substitute expressions in the command
@@ -566,12 +600,30 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
                         // workspace into the container at `/workspace`, so the
                         // same relative path resolves on the host afterwards
                         // and the file survives without a `docker cp`.
-                        script.push(format!(
-                            "export GITHUB_OUTPUT=\".ironforge-outputs/step-{step_index}.outputs\"; mkdir -p .ironforge-outputs; rm -f \"$GITHUB_OUTPUT\""
+                        commands.push(format!(
+                            "export GITHUB_OUTPUT=\"$PWD/.ironforge-outputs/step-{step_index}.outputs\""
                         ));
                     }
-                    script.push(expanded_cmd);
+                    commands.push(expanded_cmd);
+                    if runtime_steps {
+                        let mut condition_variables = job_vars.clone();
+                        condition_variables.extend(step.env.clone());
+                        let context = actions_condition_context(ctx, &condition_variables);
+                        script.push(compile_runtime_step(
+                            &commands,
+                            step.condition
+                                .as_deref()
+                                .filter(|condition| condition::needs_runtime(condition)),
+                            &job.steps[..step_index],
+                            &context,
+                        ));
+                    } else {
+                        script.extend(commands);
+                    }
                 }
+            }
+            if runtime_steps {
+                script.push("exit \"$ironforge_job_status\"".into());
             }
 
             // If no checkout step was found, add a comment
@@ -607,6 +659,12 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
                 name.clone(),
                 JobConfig {
                     steps: (!declared_steps.is_empty()).then(|| declared_steps.clone()),
+                    workflow: Some(rg_db::ops::pipeline_ops::WorkflowJob {
+                        workflow: String::new(),
+                        name: name.clone(),
+                        needs: job.needs.clone().unwrap_or_default(),
+                        outputs: job.outputs.clone(),
+                    }),
                     stage: Some(stage_name),
                     script,
                     image: job.container.as_ref().map(|c| c.image.clone()),
@@ -1247,6 +1305,152 @@ fn match_glob(s: &str, pattern: &str) -> bool {
     s == pattern
 }
 
+// Read one output without sourcing the file. Quote every lookup use so values
+// remain literal even if a previous step wrote shell syntax or whitespace.
+const READ_STEP_OUTPUT: &str = r#"ironforge_step_output() {
+    [ -r "$1" ] || return 0
+    value=
+    cr=$(printf '\r')
+    while IFS= read -r line || [ -n "$line" ]; do
+        line=${line%"$cr"}
+        case $line in
+            '') continue ;;
+            *'<<'*)
+                key=${line%%<<*}
+                case $key in
+                    *=*) key=${line%%=*}; item=${line#*=} ;;
+                    *)
+                        delimiter=${line#*<<}
+                        [ -n "$delimiter" ] || return 0
+                        item=
+                        separator=
+                        closed=no
+                        while IFS= read -r part || [ -n "$part" ]; do
+                            part=${part%"$cr"}
+                            if [ "$part" = "$delimiter" ]; then
+                                closed=yes
+                                break
+                            fi
+                            item=$item$separator$part
+                            separator='
+'
+                        done
+                        [ "$closed" = yes ] || return 0
+                        ;;
+                esac
+                ;;
+            *=*) key=${line%%=*}; item=${line#*=} ;;
+            *) return 0 ;;
+        esac
+        key=${key#"${key%%[![:space:]]*}"}
+        key=${key%"${key##*[![:space:]]}"}
+        if [ "$key" = "$2" ]; then
+            value=$item
+        fi
+    done < "$1"
+    printf '%s' "$value"
+}"#;
+
+fn output_expressions(script: &str, mut replace: impl FnMut(&str) -> Option<String>) -> String {
+    let mut result = String::new();
+    let mut rest = script;
+    while let Some((prefix, expression)) = rest.split_once("${{") {
+        let Some((name, tail)) = expression.split_once("}}") else {
+            break;
+        };
+        result.push_str(prefix);
+        if let Some(value) = replace(name.trim()) {
+            result.push_str(&value);
+        } else {
+            result.push_str("${{");
+            result.push_str(name);
+            result.push_str("}}");
+        }
+        rest = tail;
+    }
+    result.push_str(rest);
+    result
+}
+
+fn contains_output_expression(script: &str) -> bool {
+    let mut found = false;
+    output_expressions(script, |name| {
+        found |= condition::output_reference(name).is_some();
+        None
+    });
+    found
+}
+
+fn compile_runtime_step(
+    commands: &[String],
+    expression: Option<&str>,
+    earlier: &[GiteaStep],
+    context: &HashMap<String, String>,
+) -> String {
+    let mut reads = BTreeMap::new();
+    let mut output_parameter = |name: &str| {
+        let (kind, id, output) = condition::output_reference(name)?;
+        let variable = condition::output_env(name);
+        if kind == "steps" {
+            if let Some(index) = earlier
+                .iter()
+                .rposition(|step| step.id.as_deref() == Some(id))
+            {
+                reads.insert(variable.clone(), (index, output.to_owned()));
+            } else {
+                return Some(String::new());
+            }
+        }
+        Some(format!("${{{variable}-}}"))
+    };
+    let commands = commands
+        .iter()
+        .map(|command| output_expressions(command, &mut output_parameter))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let test = expression.map(|expression| {
+        condition::compile_shell_test(expression, |name| {
+            if let Some(parameter) = output_parameter(name) {
+                format!("\"{parameter}\"")
+            } else {
+                condition::shell_quote(context.get(name).map(String::as_str).unwrap_or(""))
+            }
+        })
+        // Workflow validation reports invalid expressions before anything is
+        // scheduled. Direct conversion of an unvalidated workflow fails visibly.
+        .unwrap_or_else(|_| "exit 78".into())
+    });
+    let gate = "[ \"$ironforge_job_status\" -eq 0 ]";
+    let test = match (test, expression.is_some_and(condition::has_status_check)) {
+        (None, _) => gate.to_owned(),
+        (Some(test), true) => test,
+        (Some(test), false) => format!("{gate} && {{ {test}; }}"),
+    };
+    let mut script = String::new();
+    for (variable, (index, name)) in reads {
+        // The trailing sentinel preserves newlines through command substitution.
+        script.push_str(&format!(
+            "{variable}=$(ironforge_step_output \".ironforge-outputs/step-{index}.outputs\" '{name}'; printf .)\n\
+             {variable}=${{{variable}%.}}\n"
+        ));
+    }
+    script.push_str(&format!(
+        "if {test}; then\n\
+            set +e\n\
+            (\n\
+            set -e\n\
+            {commands}\n\
+            )\n\
+            ironforge_step_status=$?\n\
+            set -e\n\
+            if [ \"$ironforge_job_status\" -eq 0 ]; then\n\
+                ironforge_job_status=$ironforge_step_status\n\
+            fi\n\
+        fi"
+    ));
+    script
+}
+
 fn supported_condition(condition: &str, allow_matrix: bool) -> bool {
     crate::condition::validate_condition(condition).is_ok()
         && (allow_matrix || !condition.contains("matrix."))
@@ -1843,6 +2047,7 @@ jobs:
     fn a_job_without_steps_serializes_without_the_field() {
         let config = crate::config::JobConfig {
             steps: None,
+            workflow: None,
             stage: Some("stage-0".into()),
             script: vec!["set -e".into()],
             image: None,

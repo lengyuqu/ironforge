@@ -95,26 +95,29 @@
 
   function setupWebSocket() {
     if (!isLoggedIn()) return;
-    const ws = connectNotificationWebSocket(
+    let refreshOnConnect = false;
+    connectNotificationWebSocket(
       (event) => {
         if (
           event.event_type === 'push' ||
           event.event_type === 'ci_triggered' ||
-          event.event_type.startsWith('collab_')
+          event.event_type?.startsWith('collab_')
         ) {
           unreadCount++;
           load();
         }
       },
-      () => {
-        wsConnected = false;
+      undefined,
+      (connected) => {
+        wsConnected = connected;
+        if (!connected) {
+          refreshOnConnect = true;
+        } else if (refreshOnConnect) {
+          refreshOnConnect = false;
+          void load();
+        }
       },
     );
-    if (ws) {
-      wsConnected = true;
-      ws.addEventListener('open', () => { wsConnected = true; });
-      ws.addEventListener('close', () => { wsConnected = false; });
-    }
   }
 
   onMount(() => {

@@ -6,6 +6,7 @@
 //! production code uses (`<repo parent>/.ironforge/actions`).
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
 use rg_ci::{trigger_pipeline, TriggerPipelineParams};
@@ -81,10 +82,10 @@ async fn database(root: &Path) -> rg_db::DatabaseConnection {
     db
 }
 
-async fn create_repo_row(db: &rg_db::DatabaseConnection, root: &Path) -> i64 {
+async fn create_repo_row(db: &rg_db::DatabaseConnection, _root: &Path) -> i64 {
     let user = rg_db::ops::user_ops::create_user(
         db,
-        "t34-owner",
+        "owner",
         "t34@example.invalid",
         "unused",
         "T34 Owner",
@@ -97,10 +98,7 @@ async fn create_repo_row(db: &rg_db::DatabaseConnection, root: &Path) -> i64 {
         rg_db::entities::repository::ActiveModel {
             id: NotSet,
             owner_id: Set(user.id),
-            name: Set(format!(
-                "t34-{}",
-                root.file_name().unwrap().to_string_lossy()
-            )),
+            name: Set("ci".into()),
             description: Set(None),
             is_private: Set(true),
             default_branch: Set("main".into()),
@@ -301,6 +299,449 @@ later:
         .unwrap()
         .into_iter()
         .all(|job| job.status == "pending"));
+}
+
+async fn api(
+    db: &rg_db::DatabaseConnection,
+    root: &Path,
+    external_runners: bool,
+) -> (String, String) {
+    use rg_core::blob_storage::LocalBlobStorage;
+    use rg_core::package_registry::oci::OciStorage;
+    let jwt_secret = Arc::new("ci-http-integration-fixture-secret".to_owned());
+    let rate_limiter = rg_http::rate_limit::RateLimiter::new(10000, 60);
+    let blob_storage = Arc::new(LocalBlobStorage::new(root));
+    let app = rg_http::create_router_for_test(rg_http::AppState {
+        db: db.clone(),
+        repo_root: Arc::new(root.to_path_buf()),
+        jwt_secret: jwt_secret.clone(),
+        docker_enabled: false,
+        external_runners,
+        allow_host_execution: true,
+        rate_limiter,
+        notification_hub: rg_http::ws::NotificationHub::new(),
+        smtp_config: None,
+        blob_storage: blob_storage.clone(),
+        oci_storage: Arc::new(OciStorage::from_backend(blob_storage, root.join("oci"))),
+        log_write_queue: rg_core::ci::log_write_queue::LogWriteQueue::spawn(db.clone()),
+        external_url: None,
+        job_timeout_secs: 30,
+        ci_engine: Arc::new(rg_ci::CiEngine),
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let owner = rg_db::ops::user_ops::find_by_username(db, "owner")
+        .await
+        .unwrap()
+        .unwrap();
+    let token = rg_core::auth::jwt::generate_token(
+        owner.id,
+        &owner.username,
+        &jwt_secret,
+        1,
+        owner.token_version,
+    )
+    .unwrap();
+    (base, token)
+}
+
+async fn wait_for_pipeline(db: &rg_db::DatabaseConnection, id: i64, expected: &str) {
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            let pipeline = pipelines::get_pipeline(db, id).await.unwrap().unwrap();
+            if pipeline.finished_at.is_some() {
+                assert_eq!(pipeline.status, expected);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("pipeline {id} did not settle as {expected}"));
+}
+
+#[cfg(unix)]
+async fn run_external_jobs(base: &str, db: &rg_db::DatabaseConnection, expected: &[&str]) {
+    let runner =
+        rg_db::ops::runner_ops::register_runner(db, "workflow-test", "[]", None, None, None)
+            .await
+            .unwrap();
+    let url = format!("{base}/api/v1/runners/{}/jobs", runner.runner.id);
+    let client = reqwest::Client::new();
+    for name in expected {
+        let job: serde_json::Value = client
+            .get(format!("{url}/poll?timeout=1"))
+            .bearer_auth(&runner.token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(job["name"].as_str(), Some(*name));
+        let job_url = format!("{url}/{}", job["job_id"].as_i64().unwrap());
+        assert_eq!(
+            client
+                .post(format!("{job_url}/start"))
+                .bearer_auth(&runner.token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        let workspace = tempfile::tempdir().unwrap();
+        let script = job["script"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|line| line.as_str().unwrap())
+            .collect::<Vec<_>>()
+            .join("\n");
+        let vars = job["variables"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key,
+                    value
+                        .as_str()
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| value.to_string()),
+                )
+            });
+        let output = tokio::process::Command::new("sh")
+            .args(["-c", &script])
+            .current_dir(workspace.path())
+            .envs(vars)
+            .output()
+            .await
+            .unwrap();
+        let mut step_outputs = std::collections::HashMap::new();
+        if let Some(steps) = job["steps"].as_array() {
+            for (index, step) in steps.iter().enumerate() {
+                let Some(id) = step["id"].as_str() else {
+                    continue;
+                };
+                let path = workspace
+                    .path()
+                    .join(format!(".ironforge-outputs/step-{index}.outputs"));
+                let Ok(content) = std::fs::read_to_string(path) else {
+                    continue;
+                };
+                for (key, value) in rg_ci::step_output::parse_github_output(&content).unwrap() {
+                    step_outputs.insert(format!("{id}.{key}"), value);
+                }
+            }
+        }
+        assert_eq!(
+            client
+                .post(format!("{job_url}/log"))
+                .bearer_auth(&runner.token)
+                .body(String::from_utf8(output.stdout).unwrap())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            client
+                .post(format!("{job_url}/finish"))
+                .bearer_auth(&runner.token)
+                .json(&serde_json::json!({
+                    "status": if output.status.success() { "success" } else { "failure" },
+                    "exit_code": output.status.code().unwrap(),
+                    "outputs": step_outputs,
+                }))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn gitea_outputs_are_available_to_step_and_job_conditions_in_both_modes() {
+    let workflow = r#"
+on: push
+jobs:
+  measure:
+    outputs:
+      digest: ${{ steps.read.outputs.digest }}
+    steps:
+      - id: read
+        run: |
+          printf '%s\n' 'digest<<END' 'ready = yes' 'second line' END >> "$GITHUB_OUTPUT"
+      - if: startsWith(steps.read.outputs.digest, 'ready')
+        run: echo step-selected
+      - if: steps.read.outputs.digest == 'different'
+        run: exit 12
+  verify:
+    needs: measure
+    if: startsWith(needs.measure.outputs.digest, 'ready')
+    steps:
+      - if: endsWith(needs.measure.outputs.digest, 'second line')
+        run: printf 'job-selected %s\n' "${{ needs.measure.outputs.digest }}"
+  excluded:
+    needs: [verify]
+    if: needs.verify.outputs.missing != ''
+    steps:
+      - run: exit 13
+"#;
+    for external_runners in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, sha) = seed_repository(root.path(), &[(".gitea/workflows/ci.yml", workflow)]);
+        let db = database(root.path()).await;
+        let repo_id = create_repo_row(&db, root.path()).await;
+        let id = trigger_pipeline(TriggerPipelineParams {
+            db: &db,
+            repo_path: &repo,
+            repo_id,
+            commit_sha: &sha,
+            ref_name: "refs/heads/main",
+            trigger_type: "push",
+            triggered_by: None,
+            docker_enabled: false,
+            external_runners,
+            allow_host_execution: true,
+            jwt_secret: None,
+            external_url: None,
+        })
+        .await
+        .unwrap();
+        if external_runners {
+            let (base, _) = api(&db, root.path(), true).await;
+            run_external_jobs(&base, &db, &["ci/measure", "ci/verify"]).await;
+        }
+        wait_for_pipeline(&db, id, "success").await;
+        let jobs = pipelines::list_jobs_by_pipeline(&db, id).await.unwrap();
+        assert_eq!(jobs.len(), 3);
+        let measure = jobs.iter().find(|job| job.name == "ci/measure").unwrap();
+        assert!(measure
+            .log
+            .as_deref()
+            .unwrap_or_default()
+            .contains("step-selected"));
+        let verify = jobs.iter().find(|job| job.name == "ci/verify").unwrap();
+        assert!(verify
+            .log
+            .as_deref()
+            .unwrap_or_default()
+            .contains("job-selected ready = yes\nsecond line"));
+        assert_eq!(
+            jobs.iter()
+                .find(|job| job.name == "ci/excluded")
+                .unwrap()
+                .status,
+            "skipped"
+        );
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn status_conditions_run_and_settle_in_both_modes() {
+    for (external_runners, exit_code) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+        let config = format!(
+            r#"stages: [build, cleanup, final]
+build:
+  stage: build
+  script: [exit {exit_code}]
+always:
+  stage: cleanup
+  if: always() && github.ref_name == 'main'
+  script: [echo cleanup]
+failure:
+  stage: cleanup
+  if: failure() && !success()
+  script: [echo failure]
+never:
+  stage: final
+  if: failure() && github.ref_name == 'somewhere_else'
+  script: [exit 13]
+"#
+        );
+        let root = tempfile::tempdir().unwrap();
+        let (repo, sha) = seed_repository(root.path(), &[(".ironforge-ci.yml", &config)]);
+        let db = database(root.path()).await;
+        let repo_id = create_repo_row(&db, root.path()).await;
+        let id = trigger_pipeline(TriggerPipelineParams {
+            db: &db,
+            repo_path: &repo,
+            repo_id,
+            commit_sha: &sha,
+            ref_name: "refs/heads/main",
+            trigger_type: "push",
+            triggered_by: None,
+            docker_enabled: false,
+            external_runners,
+            allow_host_execution: true,
+            jwt_secret: None,
+            external_url: None,
+        })
+        .await
+        .unwrap();
+        if external_runners {
+            let (base, _) = api(&db, root.path(), true).await;
+            let mut expected = vec!["build", "always"];
+            if exit_code != 0 {
+                expected.push("failure");
+                // The order of sibling jobs is immaterial.
+                let jobs = pipelines::list_jobs_by_pipeline(&db, id).await.unwrap();
+                let first_cleanup = jobs
+                    .iter()
+                    .filter(|job| job.name != "build" && job.name != "never")
+                    .min_by_key(|job| job.id)
+                    .unwrap();
+                if first_cleanup.name == "failure" {
+                    expected.swap(1, 2);
+                }
+            }
+            run_external_jobs(&base, &db, &expected).await;
+        }
+        wait_for_pipeline(&db, id, if exit_code == 0 { "success" } else { "failed" }).await;
+        let jobs = pipelines::list_jobs_by_pipeline(&db, id).await.unwrap();
+        let status = |name: &str| -> &str {
+            jobs.iter()
+                .find(|job| job.name == name)
+                .unwrap()
+                .status
+                .as_str()
+        };
+        assert_eq!(status("always"), "success");
+        assert_eq!(
+            status("failure"),
+            if exit_code == 0 { "skipped" } else { "success" }
+        );
+        assert_eq!(status("never"), "skipped");
+        assert!(pipelines::check_pipeline_stages(&db, id).await.unwrap().0);
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn failure_condition_sees_a_failed_ancestor_through_a_skipped_dependency() {
+    let workflow = r#"
+on: push
+jobs:
+  build:
+    steps:
+      - run: exit 1
+  publish:
+    needs: build
+    steps:
+      - run: echo publishing
+  cleanup:
+    needs: publish
+    if: failure()
+    steps:
+      - run: echo cleaning
+"#;
+    let root = tempfile::tempdir().unwrap();
+    let (repo, sha) = seed_repository(root.path(), &[(".gitea/workflows/ci.yml", workflow)]);
+    let db = database(root.path()).await;
+    let repo_id = create_repo_row(&db, root.path()).await;
+    let id = trigger(&db, repo_id, &repo, &sha).await.unwrap();
+    let (base, _) = api(&db, root.path(), true).await;
+    run_external_jobs(&base, &db, &["ci/build", "ci/cleanup"]).await;
+    wait_for_pipeline(&db, id, "failed").await;
+    assert!(pipelines::list_jobs_by_pipeline(&db, id)
+        .await
+        .unwrap()
+        .iter()
+        .any(|job| job.name == "ci/publish" && job.status == "skipped"));
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn retry_uses_the_original_gitea_event_and_single_rerun_resumes_once() {
+    let root = tempfile::tempdir().unwrap();
+    let marker_dir = serde_json::to_string(root.path().to_str().unwrap()).unwrap();
+    let workflow = format!(
+        r#"
+on: push
+jobs:
+  test:
+    if: github.event_name == 'push'
+    env:
+      MARKER_DIR: {marker_dir}
+    steps:
+      - run: |
+          printf 'attempt\n' >> "$MARKER_DIR/runs"
+          test -f "$MARKER_DIR/ready"
+          echo "event=$CI_EVENT"
+"#
+    );
+    let (repo, sha) = seed_repository(root.path(), &[(".gitea/workflows/retry.yml", &workflow)]);
+    let db = database(root.path()).await;
+    let repo_id = create_repo_row(&db, root.path()).await;
+    let original = trigger_pipeline(TriggerPipelineParams {
+        db: &db,
+        repo_path: &repo,
+        repo_id,
+        commit_sha: &sha,
+        ref_name: "refs/heads/main",
+        trigger_type: "push",
+        triggered_by: None,
+        docker_enabled: false,
+        external_runners: false,
+        allow_host_execution: true,
+        jwt_secret: None,
+        external_url: None,
+    })
+    .await
+    .unwrap();
+    wait_for_pipeline(&db, original, "failed").await;
+    let old_job = pipelines::list_jobs_by_pipeline(&db, original)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(old_job.status, "failed");
+    std::fs::write(root.path().join("ready"), "").unwrap();
+
+    let (base, token) = api(&db, root.path(), false).await;
+    let client = reqwest::Client::new();
+    let pipeline = format!("{base}/api/v1/repos/owner/ci/pipelines/{original}");
+    let rerun = format!("{pipeline}/jobs/{}/rerun", old_job.id);
+    let (first, second) = tokio::join!(
+        client.post(&rerun).bearer_auth(&token).send(),
+        client.post(&rerun).bearer_auth(&token).send(),
+    );
+    let mut status = [
+        first.unwrap().status().as_u16(),
+        second.unwrap().status().as_u16(),
+    ];
+    status.sort_unstable();
+    assert_eq!(status, [200, 400]);
+    wait_for_pipeline(&db, original, "success").await;
+    let repaired = pipelines::get_job(&db, old_job.id).await.unwrap().unwrap();
+    assert!(repaired.log.unwrap().contains("event=push"));
+    let runs = root.path().join("runs");
+    assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 2);
+
+    let response = client
+        .post(format!("{pipeline}/retry"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let retry = response.json::<serde_json::Value>().await.unwrap();
+    assert_eq!(retry["original_pipeline_id"].as_i64(), Some(original));
+    let new = retry["id"].as_i64().unwrap();
+    wait_for_pipeline(&db, new, "success").await;
+    let new_run = pipelines::get_pipeline(&db, new).await.unwrap().unwrap();
+    assert_eq!(new_run.trigger_type, "push");
+    assert_eq!(new_run.commit_sha, sha);
+    assert_eq!(std::fs::read_to_string(&runs).unwrap().lines().count(), 3);
 }
 
 /// A workflow with a repository-local composite Action and a cached remote

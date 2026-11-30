@@ -6,8 +6,11 @@
 mod collab_common;
 mod common;
 
+use chrono::{DateTime, Duration, SecondsFormat, Utc};
 use collab_common::{Env, Sess};
 use reqwest::Method;
+use rg_db::entities::collab_question;
+use rg_db::sea_orm::{ActiveModelTrait, EntityTrait, Set};
 use serde_json::{json, Value};
 
 async fn owned_task(env: &Env, s: &Sess) -> String {
@@ -99,6 +102,51 @@ async fn a_new_item_is_unread_and_names_its_version() {
     assert_eq!(item["read_state"], "unread");
     assert_eq!(item["object_version"], 1);
     assert_eq!(item["last_read_version"], Value::Null);
+}
+
+#[tokio::test]
+async fn inbox_filters_and_orders_questions_before_applying_the_limit() {
+    let env = Env::new().await;
+    let sender = env.session(&env.owner_token, "sender").await;
+    let recipient = env.session(&env.owner_token, "recipient").await;
+    let task_id = owned_task(&env, &sender).await;
+    let base = DateTime::<Utc>::from_timestamp(1_700_000_000, 0).unwrap();
+    let mut newest = String::new();
+    for offset in [0, 10, 20] {
+        let question = ask(&env, &task_id, &sender, &format!("ask-{offset}")).await;
+        newest = question["id"].as_str().unwrap().to_string();
+        // Keep creation order distinct even on second-precision MySQL timestamps.
+        let stored = collab_question::Entity::find_by_id(newest.clone())
+            .one(&env.db)
+            .await
+            .unwrap()
+            .unwrap();
+        let mut active: collab_question::ActiveModel = stored.into();
+        active.created_at = Set(base + Duration::seconds(offset));
+        active.update(&env.db).await.unwrap();
+    }
+    let since = (base + Duration::seconds(15)).to_rfc3339_opts(SecondsFormat::Secs, true);
+
+    for (path, session) in [("/inbox", Some(&recipient)), ("/inbox/user", None)] {
+        for (query, truncated) in [
+            ("?limit=1".to_string(), true),
+            (format!("?limit=1&since={since}"), false),
+        ] {
+            let (code, body) = env
+                .json(
+                    Method::GET,
+                    &env.url(&format!("{path}{query}")),
+                    &env.owner_token,
+                    session,
+                    None,
+                )
+                .await;
+            assert_eq!(code, 200, "{body}");
+            assert_eq!(body["items"].as_array().unwrap().len(), 1, "{body}");
+            assert_eq!(body["items"][0]["object_id"], newest, "{body}");
+            assert_eq!(body["truncated"], truncated, "{body}");
+        }
+    }
 }
 
 #[tokio::test]

@@ -19,6 +19,7 @@ use rg_git::protocol::receive_pack::{
 };
 use rg_git::protocol::upload_pack::handle_upload_pack_stream;
 use rg_git::protocol::v2::handle_v2_stream;
+use rg_git::ref_updates::RefUpdateGuard;
 
 /// Default wall-clock deadline for one git smart-protocol streaming call.
 const DEFAULT_GIT_STREAM_TIMEOUT_SECS: u64 = 3600;
@@ -105,7 +106,7 @@ pub struct CompletedPush {
     pub ref_updates: Vec<RefUpdate>,
 }
 
-type PostPushHook = Box<dyn Fn(CompletedPush) + Send + Sync>;
+type PostPushHook = Box<dyn Fn(&mut RefUpdateGuard, CompletedPush) + Send + Sync>;
 
 /// SSH server configuration.
 pub struct SshServerConfig {
@@ -707,19 +708,23 @@ impl Handler for SshHandler {
                                     })
                                 }
                             };
-                            let on_applied = |ref_updates: &[RefUpdate]| {
-                                if let Some(post_push) = &shared.post_push {
-                                    if ref_updates.iter().any(|update| update.status == "ok") {
-                                        post_push(CompletedPush {
-                                            owner,
-                                            repo: repo.name,
-                                            repo_path: repo_full_path.clone(),
-                                            actor_id,
-                                            ref_updates: ref_updates.to_vec(),
-                                        });
+                            let on_applied =
+                                |ref_order: &mut RefUpdateGuard, ref_updates: &[RefUpdate]| {
+                                    if let Some(post_push) = &shared.post_push {
+                                        if ref_updates.iter().any(|update| update.status == "ok") {
+                                            post_push(
+                                                ref_order,
+                                                CompletedPush {
+                                                    owner,
+                                                    repo: repo.name,
+                                                    repo_path: repo_full_path.clone(),
+                                                    actor_id,
+                                                    ref_updates: ref_updates.to_vec(),
+                                                },
+                                            );
+                                        }
                                     }
-                                }
-                            };
+                                };
                             with_deadline(
                                 deadline,
                                 handle_receive_pack_stream_with_rejections(
@@ -933,7 +938,7 @@ pub async fn start_ssh_server(config: SshServerConfig) -> Result<()> {
 /// Start SSH with the application's handler for successful pushes.
 pub async fn start_ssh_server_with_post_push(
     config: SshServerConfig,
-    post_push: impl Fn(CompletedPush) + Send + Sync + 'static,
+    post_push: impl Fn(&mut RefUpdateGuard, CompletedPush) + Send + Sync + 'static,
 ) -> Result<()> {
     start_server(config, Some(Box::new(post_push))).await
 }

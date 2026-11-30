@@ -1,4 +1,4 @@
-//! Target authorization and visibility for background imports.
+//! Authorization, visibility and repository content for background imports.
 
 mod common;
 
@@ -8,7 +8,10 @@ use std::time::Duration;
 use axum::{http::HeaderMap, routing::get, Json, Router};
 use common::{register_full, spawn_test_app_with_db, spawn_test_app_with_root};
 use rg_db::entities::import_task::Model as ImportTask;
-use rg_db::ops::{import_task_ops, label_ops, org_ops, repo_ops};
+use rg_db::ops::{
+    import_task_ops, issue_comment_ops, label_ops, org_ops, pull_request_ops, repo_ops,
+};
+use sea_orm::ConnectionTrait;
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
@@ -61,6 +64,19 @@ async fn finished(db: &rg_db::DatabaseConnection, task_id: i64) -> ImportTask {
     .expect("import did not finish")
 }
 
+async fn pr_reviews(base: &str, token: &str, repo_path: &str, number: i64) -> Value {
+    let response = reqwest::Client::new()
+        .get(format!(
+            "{base}/api/v1/repos/{repo_path}/pulls/{number}/reviews"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    response.json().await.unwrap()
+}
+
 #[derive(Default)]
 struct PauseLabels {
     requested: Notify,
@@ -87,6 +103,43 @@ async fn gitea_source(private: bool, pause: Option<Arc<PauseLabels>>) -> String 
             get(move || async move { Json(metadata) }),
         )
         .route(
+            "/api/v1/repos/upstream/project/pulls",
+            get(|| async {
+                Json(json!([{
+                    "number": 12,
+                    "title": "Imported pull request",
+                    "state": "open",
+                    "head": { "ref": "topic", "sha": "b".repeat(40) },
+                    "base": { "ref": "main", "sha": "a".repeat(40) },
+                    "labels": [],
+                    "created_at": "2026-01-02T03:04:05Z",
+                    "updated_at": "2026-01-02T03:04:05Z"
+                }]))
+            }),
+        )
+        .route(
+            "/api/v1/repos/upstream/project/issues/12/comments",
+            get(|| async {
+                Json(json!([{
+                    "id": 141,
+                    "body": "General pull request discussion",
+                    "created_at": "2026-01-02T04:04:05Z",
+                    "updated_at": "2026-01-02T04:04:05Z"
+                }]))
+            }),
+        )
+        .route(
+            "/api/v1/repos/upstream/project/pulls/12/reviews",
+            get(|| async {
+                Json(json!([{
+                    "id": 142,
+                    "body": "Formal review",
+                    "state": "APPROVED",
+                    "submitted_at": "2026-01-02T05:04:05Z"
+                }]))
+            }),
+        )
+        .route(
             "/api/v1/repos/upstream/project/labels",
             get(move |headers: HeaderMap| async move {
                 if let Some(pause) = pause {
@@ -99,6 +152,73 @@ async fn gitea_source(private: bool, pause: Option<Arc<PauseLabels>>) -> String 
                     "public-label"
                 };
                 Json(json!([{ "id": 1, "name": name, "color": "aabbcc" }]))
+            }),
+        );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    source_url
+}
+
+async fn gitlab_source(project_id: i64, fork_id: i64, head_sha: &str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let source_url = format!("http://{}/upstream/project", listener.local_addr().unwrap());
+    let project = json!({
+        "id": project_id,
+        "name": "project",
+        "path_with_namespace": "upstream/project",
+        "visibility": "private",
+        "default_branch": "develop",
+        "web_url": source_url,
+        "http_url_to_repo": format!("{source_url}.git"),
+        "namespace": { "id": 1, "name": "upstream", "path": "upstream", "kind": "group" }
+    });
+    let same_project = json!({
+        "id": 100,
+        "iid": 7,
+        "title": "Same project",
+        "state": "opened",
+        "source_branch": "topic",
+        "target_branch": "develop",
+        "source_project_id": project_id,
+        "target_project_id": project_id,
+        "diff_refs": { "head_sha": head_sha },
+        "labels": [],
+        "created_at": "2026-01-02T03:04:05Z",
+        "updated_at": "2026-01-02T03:04:05Z"
+    });
+    let mut fork = same_project.clone();
+    fork["id"] = json!(101);
+    fork["iid"] = json!(8);
+    fork["source_project_id"] = json!(fork_id);
+    let mut deleted_source = same_project.clone();
+    deleted_source["id"] = json!(102);
+    deleted_source["iid"] = json!(9);
+    deleted_source["source_project_id"] = Value::Null;
+    let mut other_target = same_project.clone();
+    other_target["id"] = json!(103);
+    other_target["iid"] = json!(10);
+    other_target["source_project_id"] = json!(fork_id);
+    other_target["target_project_id"] = json!(fork_id);
+    let requests = vec![same_project, fork, deleted_source, other_target];
+
+    let app = Router::new()
+        .route(
+            "/api/v4/projects/{project}",
+            get(move || async move { Json(project) }),
+        )
+        .route(
+            "/api/v4/projects/{project}/merge_requests",
+            get(move || async move { Json(requests) }),
+        )
+        .route(
+            "/api/v4/projects/{project}/merge_requests/7/notes",
+            get(|| async {
+                Json(json!([{
+                    "id": 99,
+                    "body": "Imported GitLab discussion",
+                    "system": false,
+                    "created_at": "2026-01-02T03:04:05Z",
+                    "updated_at": "2026-01-02T03:04:05Z"
+                }]))
             }),
         );
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -301,7 +421,7 @@ async fn import_promotes_the_staged_clone_and_reuses_it_on_retry() {
         &base,
         "repos",
         &owner,
-        json!({"name": "source", "is_private": true, "auto_init": true}),
+        json!({"name": "source", "is_private": true, "auto_init": true, "default_branch": "develop"}),
     )
     .await;
     assert_eq!(response.status(), 201);
@@ -319,6 +439,17 @@ async fn import_promotes_the_staged_clone_and_reuses_it_on_retry() {
         .unwrap();
     let destination = root.join("import-clone/copied.git");
     assert!(copied.is_private);
+    assert_eq!(copied.default_branch, "develop");
+    assert_eq!(
+        gix::open(&destination)
+            .unwrap()
+            .head_name()
+            .unwrap()
+            .unwrap()
+            .shorten()
+            .to_string(),
+        "develop"
+    );
     assert_eq!(
         gix::open(&destination).unwrap().head_id().unwrap().detach(),
         source_head
@@ -326,7 +457,7 @@ async fn import_promotes_the_staged_clone_and_reuses_it_on_retry() {
     let config = std::fs::read_to_string(destination.join("config")).unwrap();
     assert!(!config.contains(&*source.to_string_lossy()));
 
-    let retry = accepted(post(&base, "imports", &owner, body).await).await;
+    let retry = accepted(post(&base, "imports", &owner, body.clone()).await).await;
     assert_eq!(retry.repo_id, Some(copied.id));
     let second = finished(&db, retry.id).await;
     assert_eq!(second.status, "completed", "{:?}", second.error);
@@ -334,4 +465,202 @@ async fn import_promotes_the_staged_clone_and_reuses_it_on_retry() {
         gix::open(&destination).unwrap().head_id().unwrap().detach(),
         source_head
     );
+
+    let response = post(
+        &base,
+        "repos",
+        &owner,
+        json!({"name": "existing", "is_private": true, "auto_init": true, "default_branch": "release"}),
+    )
+    .await;
+    assert_eq!(response.status(), 201);
+    let existing = root.join("import-clone/existing.git");
+    let old_head = gix::open(&existing).unwrap().head_id().unwrap().detach();
+    body["target_name"] = json!("existing");
+    let import = accepted(post(&base, "imports", &owner, body).await).await;
+    let result = finished(&db, import.id).await;
+    assert_eq!(result.status, "completed", "{:?}", result.error);
+    let existing_repo = repo_ops::find_by_id(&db, result.repo_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(existing_repo.default_branch, "release");
+    let git = gix::open(&existing).unwrap();
+    assert_eq!(
+        git.head_name().unwrap().unwrap().shorten().to_string(),
+        "release"
+    );
+    assert_eq!(git.head_id().unwrap().detach(), old_head);
+}
+
+#[tokio::test]
+async fn a_failed_default_branch_write_keeps_the_original_bare_repository() {
+    let (base, db, root) = spawn_test_app_with_root().await;
+    let (owner, _) = register_full(&base, "import-rollback", "import-rollback@example.com").await;
+    let source = root.join("import-rollback/source.git");
+    let response = post(
+        &base, "repos", &owner,
+        json!({"name": "source", "is_private": true, "auto_init": true, "default_branch": "develop"}),
+    ).await;
+    assert_eq!(response.status(), 201);
+    let response = post(
+        &base,
+        "repos",
+        &owner,
+        json!({"name": "empty", "is_private": true}),
+    )
+    .await;
+    assert_eq!(response.status(), 201);
+    let destination = root.join("import-rollback/empty.git");
+    let old_head = std::fs::read_to_string(destination.join("HEAD")).unwrap();
+    db.execute_unprepared(
+        "CREATE TRIGGER refuse_fixture_default_branch_update
+         BEFORE UPDATE OF default_branch ON repositories WHEN OLD.name = 'empty'
+         BEGIN SELECT RAISE(ABORT, 'fixture rejected branch update'); END",
+    )
+    .await
+    .unwrap();
+
+    let mut body = request("import-rollback", "empty", None);
+    body["import_repo"] = json!(true);
+    body["source_url"] = json!(source);
+    let import = accepted(post(&base, "imports", &owner, body).await).await;
+    let failed = finished(&db, import.id).await;
+    assert_eq!(failed.status, "failed");
+    assert_eq!(
+        std::fs::read_to_string(destination.join("HEAD")).unwrap(),
+        old_head
+    );
+    assert!(gix::open(&destination).unwrap().head_id().is_err());
+    let unchanged = repo_ops::find_by_id(&db, failed.repo_id.unwrap())
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(unchanged.default_branch, "main");
+}
+
+#[tokio::test]
+async fn github_compatible_pr_discussion_is_readable_on_the_pull_request() {
+    let (base, db) = spawn_test_app_with_db().await;
+    let (owner, _) =
+        register_full(&base, "import-discussion", "import-discussion@example.com").await;
+    let response = post(
+        &base,
+        "repos",
+        &owner,
+        json!({"name": "imported", "is_private": true}),
+    )
+    .await;
+    assert_eq!(response.status(), 201);
+    let repo_id = response.json::<Value>().await.unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let repo_path = "import-discussion/imported";
+    let issue = post(
+        &base,
+        &format!("repos/{repo_path}/issues"),
+        &owner,
+        json!({"title": "Local issue"}),
+    )
+    .await;
+    assert_eq!(issue.status(), 201);
+    let issue_id = issue.json::<Value>().await.unwrap()["id"].as_i64().unwrap();
+
+    let upstream = gitea_source(true, None).await;
+    let mut body = request("import-discussion", "imported", Some(&upstream));
+    body["import_pull_requests"] = json!(true);
+    body["import_labels"] = json!(false);
+    let import = accepted(post(&base, "imports", &owner, body).await).await;
+    let completed = finished(&db, import.id).await;
+    assert_eq!(completed.status, "completed", "{:?}", completed.error);
+    let pr = pull_request_ops::find_by_repo_and_number(&db, repo_id, 12)
+        .await
+        .unwrap()
+        .unwrap();
+    // Separate tables can assign the same ID to an unrelated issue.
+    assert_eq!(pr.id, issue_id);
+    assert!(issue_comment_ops::list_by_issue(&db, issue_id)
+        .await
+        .unwrap()
+        .is_empty());
+    let reviews = pr_reviews(&base, &owner, repo_path, 12).await;
+    let reviews = reviews.as_array().unwrap();
+    assert_eq!(reviews.len(), 2);
+    assert!(reviews
+        .iter()
+        .any(|row| row["body"] == "General pull request discussion" && row["action"] == "comment"));
+    assert!(reviews
+        .iter()
+        .any(|row| row["body"] == "Formal review" && row["action"] == "approve"));
+}
+
+#[tokio::test]
+async fn gitlab_merge_requests_use_only_verified_local_project_identity() {
+    let (base, db, root) = spawn_test_app_with_root().await;
+    let (owner, _) = register_full(&base, "import-gitlab", "import-gitlab@example.com").await;
+    let unrelated = post(
+        &base, "repos", &owner,
+        json!({"name": "unrelated", "is_private": true, "auto_init": true, "default_branch": "topic"}),
+    ).await;
+    assert_eq!(unrelated.status(), 201);
+    let unrelated_id = unrelated.json::<Value>().await.unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let target = post(
+        &base, "repos", &owner,
+        json!({"name": "imported", "is_private": true, "auto_init": true, "default_branch": "develop"}),
+    ).await;
+    assert_eq!(target.status(), 201);
+    let target_id = target.json::<Value>().await.unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let target_path = root.join("import-gitlab/imported.git");
+    let sha = gix::open(&target_path)
+        .unwrap()
+        .head_id()
+        .unwrap()
+        .detach()
+        .to_string();
+    rg_git::ops::update_ref(&target_path, "refs/heads/topic", &sha, "fixture branch").unwrap();
+
+    // Both external project IDs also exist locally, but designate different
+    // repositories there. A matching number does not establish provenance.
+    let upstream = gitlab_source(unrelated_id, target_id, &sha).await;
+    let mut body = request("import-gitlab", "imported", Some(&upstream));
+    body["platform"] = json!("gitlab");
+    body["import_pull_requests"] = json!(true);
+    body["import_labels"] = json!(false);
+    let import = accepted(post(&base, "imports", &owner, body).await).await;
+    let completed = finished(&db, import.id).await;
+    assert_eq!(completed.status, "completed", "{:?}", completed.error);
+    let stats: Value = serde_json::from_str(completed.stats.as_deref().unwrap()).unwrap();
+    assert_eq!(stats["prs_imported"], 1);
+    assert_eq!(stats["prs_skipped_unmapped_source"], 3);
+
+    let mr = pull_request_ops::find_by_repo_and_number(&db, target_id, 7)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(mr.head_repo_id, None);
+    assert_eq!(mr.head_branch, "topic");
+    assert_eq!(mr.head_sha.as_deref(), Some(sha.as_str()));
+    let repo_path = "import-gitlab/imported";
+    let reviews = pr_reviews(&base, &owner, repo_path, 7).await;
+    assert_eq!(reviews[0]["action"], "comment");
+    assert_eq!(reviews[0]["body"], "Imported GitLab discussion");
+    let diff = reqwest::Client::new()
+        .get(format!("{base}/api/v1/repos/{repo_path}/pulls/7/diff"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(diff.status(), 200);
+    for skipped in [8, 9, 10] {
+        assert!(
+            pull_request_ops::find_by_repo_and_number(&db, target_id, skipped)
+                .await
+                .unwrap()
+                .is_none()
+        );
+    }
 }

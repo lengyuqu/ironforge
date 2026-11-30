@@ -619,9 +619,8 @@ async fn a_draft_push_runs_ci_and_is_logged_but_notifies_nobody() {
             .is_none(),
         "a draft push must not fan out over the notification socket"
     );
-    // A `git push --delete` of a draft branch is the fourth notification
-    // channel: it fires inside `on_delete`, before `post_push_hooks` ever runs,
-    // so it needs its own guard (R18-5). It must be silent too.
+    // A `git push --delete` of a draft branch must also stay silent when the
+    // post-push hooks handle the deletion (R18-5).
     let (ok, err) = git_try(
         &["push", &repo.remote(&app), &format!(":{draft_ref}")],
         Some(&path),

@@ -128,5 +128,7 @@ describe('/search/+page.svelte', () => {
     resolveFirst({ results: [makeResult('stale-rust')], total: 1, page: 1, per_page: 20 });
     await tick();
     expect(screen.queryByText(/stale-rust/)).toBeNull();
+    expect(screen.queryByText('common.loading')).toBeNull();
+    expect(screen.getByText('search.placeholder')).toBeInTheDocument();
   });
 });

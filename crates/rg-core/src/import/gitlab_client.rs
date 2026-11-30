@@ -89,11 +89,18 @@ pub struct GitLabMR {
     pub target_branch: String,
     pub source_project_id: Option<i64>,
     pub target_project_id: i64,
+    pub sha: Option<String>,
+    pub diff_refs: Option<GitLabMRDiffRefs>,
     pub labels: Vec<String>,
     pub milestone: Option<GitLabMilestone>,
     pub created_at: String,
     pub updated_at: String,
     pub closed_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitLabMRDiffRefs {
+    pub head_sha: Option<String>,
 }
 
 /// Milestone from GitLab API.

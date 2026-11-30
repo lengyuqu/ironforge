@@ -1,10 +1,15 @@
 //! Database operations for CI/CD pipelines.
 
 use anyhow::{Context, Result};
+use rg_ci_isolation::condition;
 use sea_orm::sea_query::Expr;
 use sea_orm::*;
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
 
 use crate::entities::{pipeline, pipeline_job, pipeline_stage};
+
+pub use rg_ci_isolation::condition::OUTPUT_ENV_PREFIX;
 
 const ACTIVE_PIPELINE_STATUSES: [&str; 4] = ["pending", "running", "manual", "waiting_approval"];
 const ACTIVE_JOB_STATUSES: [&str; 5] = [
@@ -14,6 +19,37 @@ const ACTIVE_JOB_STATUSES: [&str; 5] = [
     "manual",
     "waiting_approval",
 ];
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WorkflowJob {
+    pub workflow: String,
+    pub name: String,
+    pub needs: Vec<String>,
+    pub outputs: HashMap<String, String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct WorkflowJobSteps {
+    pub steps: serde_json::Value,
+    pub workflow: WorkflowJob,
+}
+
+/// Preserve the runner's original wire shape for both old and new job rows.
+pub fn declared_steps(job: &pipeline_job::Model) -> Option<serde_json::Value> {
+    let raw = job.steps_json.as_deref()?;
+    let steps: serde_json::Value = serde_json::from_str(raw).ok()?;
+    if steps.is_array() {
+        Some(steps)
+    } else {
+        steps.get("steps").filter(|steps| steps.is_array()).cloned()
+    }
+}
+
+fn workflow_job(job: &pipeline_job::Model) -> Option<WorkflowJob> {
+    serde_json::from_str::<WorkflowJobSteps>(job.steps_json.as_deref()?)
+        .ok()
+        .map(|stored| stored.workflow)
+}
 
 // Earlier PostgreSQL migrations created these columns as INTEGER, while the
 // public model uses i64. Explicit casts let both INTEGER and BIGINT installations
@@ -395,6 +431,13 @@ pub async fn update_embedded_stage_status(
     let owner = query.into_tuple::<String>().one(&txn).await?;
     if owner.as_deref() != Some("running") {
         return Ok(false);
+    }
+    if status == "running" {
+        let pipeline = get_pipeline_on(&txn, stage.pipeline_id)
+            .await?
+            .context("db: find embedded stage pipeline")?;
+        let earlier = earlier_stages(&txn, &stage).await?;
+        settle_stage_conditions(&txn, &pipeline, &stage, &earlier).await?;
     }
     update_stage_status_on(&txn, id, status, started_at, finished_at).await?;
     if status == "skipped" {
@@ -828,57 +871,9 @@ async fn try_update_stage_in_transaction<C: ConnectionTrait>(
         return Ok(None);
     }
     let new_status = if any_failure { "failed" } else { "success" };
-    if any_failure {
-        if let Some(stage) = get_stage_by_id_on(db, stage_id).await? {
-            // Decode the full cascade before making its first write.
-            list_jobs_by_pipeline_on(db, stage.pipeline_id).await?;
-        }
-    }
     let now = Some(chrono::Utc::now().naive_utc());
     update_stage_status_on(db, stage_id, new_status, None, now).await?;
-    if any_failure {
-        skip_downstream_stages(db, stage_id).await?;
-    }
     Ok(Some(new_status.to_string()))
-}
-
-async fn skip_downstream_stages<C: ConnectionTrait>(db: &C, failed_stage_id: i64) -> Result<()> {
-    let Some(failed_stage) = get_stage_by_id_on(db, failed_stage_id).await? else {
-        return Ok(());
-    };
-    let now = Some(chrono::Utc::now().naive_utc());
-    for stage in list_stages_by_pipeline_on(db, failed_stage.pipeline_id)
-        .await?
-        .into_iter()
-        .filter(|stage| stage.stage_order > failed_stage.stage_order)
-    {
-        let jobs = list_jobs_by_stage_on(db, stage.id).await?;
-        if jobs
-            .iter()
-            .any(|job| matches!(job.status.as_str(), "assigned" | "running"))
-        {
-            continue;
-        }
-        for job in jobs {
-            // `always()` runs regardless; `failure()` is exactly what this
-            // failure just enabled. Both stay pending — the scheduler decides.
-            if condition_wants_always_run(job.if_condition.as_deref())
-                || condition_wants_failure(job.if_condition.as_deref())
-            {
-                continue;
-            }
-            if !is_terminal_job_status(job.status.as_str()) {
-                update_job_result_on(db, job.id, "skipped", None, None, None, now).await?;
-            }
-        }
-        if !matches!(
-            stage.status.as_str(),
-            "success" | "failure" | "failed" | "error" | "skipped" | "canceled"
-        ) {
-            update_stage_status_on(db, stage.id, "skipped", None, now).await?;
-        }
-    }
-    Ok(())
 }
 
 /// Check if all stages in a pipeline are done.
@@ -903,53 +898,82 @@ async fn check_pipeline_stages_on<C: ConnectionTrait>(
     Ok((all_done, any_failure))
 }
 
-/// After a stage finishes, update pipeline status if all stages are done.
-/// Settle `failure()` jobs that will never get a failure to react to.
-///
-/// They start pending so they *can* run after a failed stage. When every
-/// earlier stage has finished successfully, nothing will fail for them and
-/// leaving them pending would keep the pipeline from ever completing.
-async fn settle_unsatisfied_failure_jobs_on<C: ConnectionTrait>(
+/// Settle conditions once all earlier stages have reached a terminal state.
+async fn settle_stage_conditions<C: ConnectionTrait>(
     db: &C,
-    pipeline_id: i64,
-) -> Result<()> {
-    let stages = list_stages_by_pipeline_on(db, pipeline_id).await?;
+    pipeline: &pipeline::Model,
+    stage: &pipeline_stage::Model,
+    earlier: &[pipeline_stage::Model],
+) -> Result<Vec<pipeline_job::Model>> {
+    let mut jobs = list_jobs_by_stage_on(db, stage.id).await?;
     let now = Some(chrono::Utc::now().naive_utc());
-    for stage in &stages {
-        let earlier: Vec<_> = stages
-            .iter()
-            .filter(|candidate| candidate.stage_order < stage.stage_order)
-            .collect();
-        if earlier.is_empty()
-            || !earlier
-                .iter()
-                .all(|candidate| is_terminal_job_status(&candidate.status))
-            || earlier.iter().any(|candidate| {
-                matches!(candidate.status.as_str(), "failure" | "failed" | "error")
-            })
+    for job in &mut jobs {
+        if matches!(
+            job.status.as_str(),
+            "pending" | "manual" | "waiting_approval"
+        ) && !job_condition_allows(db, pipeline, job, earlier).await?
         {
-            continue;
-        }
-        for job in list_jobs_by_stage_on(db, stage.id).await? {
-            if job.status == "pending" && condition_wants_failure(job.if_condition.as_deref()) {
-                update_job_result_on(db, job.id, "skipped", None, None, None, now).await?;
+            let skipped = pipeline_job::Entity::update_many()
+                .filter(pipeline_job::Column::Id.eq(job.id))
+                .filter(pipeline_job::Column::Status.eq(&job.status))
+                .col_expr(pipeline_job::Column::Status, Expr::value("skipped"))
+                .col_expr(pipeline_job::Column::FinishedAt, Expr::value(now))
+                .exec(db)
+                .await
+                .context("db: skip job whose condition is false")?;
+            if skipped.rows_affected == 1 {
+                job.status = "skipped".to_owned();
+            } else if let Some(current) = get_job(db, job.id).await? {
+                *job = current;
             }
         }
     }
-    Ok(())
+    Ok(jobs)
 }
 
 async fn try_update_pipeline_on<C: ConnectionTrait>(
     db: &C,
     pipeline_id: i64,
 ) -> Result<Option<String>> {
-    settle_unsatisfied_failure_jobs_on(db, pipeline_id).await?;
-    let (all_done, any_failure) = check_pipeline_stages_on(db, pipeline_id).await?;
-    if !all_done {
+    let Some(pipeline) = get_pipeline_on(db, pipeline_id).await? else {
+        return Ok(None);
+    };
+    if !matches!(pipeline.status.as_str(), "pending" | "running") {
         return Ok(None);
     }
-    let new_status = if any_failure { "failed" } else { "success" };
+    let mut stages = list_stages_by_pipeline_on(db, pipeline_id).await?;
     let now = Some(chrono::Utc::now().naive_utc());
+    for index in 0..stages.len() {
+        let (earlier, remaining) = stages.split_at_mut(index);
+        let stage = &mut remaining[0];
+        if is_terminal_job_status(&stage.status) {
+            continue;
+        }
+        let jobs = settle_stage_conditions(db, &pipeline, stage, earlier).await?;
+        if !jobs.iter().all(|job| is_terminal_job_status(&job.status)) {
+            try_pause_stage_in_transaction(db, stage.id).await?;
+            return Ok(None);
+        }
+        let failed = jobs
+            .iter()
+            .any(|job| failed_status(&job.status) && !job.allow_failure);
+        let skipped = earlier.iter().any(|prior| failed_status(&prior.status))
+            && jobs.iter().all(|job| job.status == "skipped");
+        let status = if failed {
+            "failed"
+        } else if skipped {
+            "skipped"
+        } else {
+            "success"
+        };
+        update_stage_status_on(db, stage.id, status, None, now).await?;
+        stage.status = status.to_owned();
+    }
+    let new_status = if stages.iter().any(|stage| failed_status(&stage.status)) {
+        "failed"
+    } else {
+        "success"
+    };
     let updated = update_pipeline_status_on(db, pipeline_id, new_status, None, now).await?;
     Ok(updated.then(|| new_status.to_string()))
 }
@@ -1018,66 +1042,168 @@ pub async fn find_pending_job_matching_labels<C: ConnectionTrait>(
     Ok(None)
 }
 
-/// Does this job's condition ask to run regardless of earlier failures?
-///
-/// A scan rather than a parse: `rg-db` cannot depend on the CI engine, and the
-/// string was produced by that engine, so it only contains grammar the
-/// evaluator accepts. `always` must be followed by `(` and preceded by a
-/// non-identifier character, so an output or variable that merely contains the
-/// word does not count.
-fn condition_wants_always_run(condition: Option<&str>) -> bool {
-    condition_mentions_function(condition, "always")
+fn failed_status(status: &str) -> bool {
+    matches!(status, "failure" | "failed" | "error")
 }
 
-/// Does the job's condition call `failure()`?
-///
-/// A `failure()` job is the mirror image of an `always()` one: it starts
-/// pending *because* it may need to run after a failed stage, and is settled to
-/// `skipped` when the earlier stages all succeeded.
-fn condition_wants_failure(condition: Option<&str>) -> bool {
-    condition_mentions_function(condition, "failure")
+fn is_terminal_job_status(status: &str) -> bool {
+    failed_status(status) || matches!(status, "success" | "skipped" | "canceled")
 }
 
-/// Scan for `<name>(` with `name` not being part of a longer identifier.
-///
-/// A scan rather than a parse: this crate cannot depend on the CI engine, and
-/// only grammar that engine accepts is ever stored here. The boundary checks
-/// are what stop `my_always()` or a string argument from counting.
-fn condition_mentions_function(condition: Option<&str>, name: &str) -> bool {
-    let Some(condition) = condition else {
-        return false;
-    };
-    let mut rest = condition;
-    while let Some(position) = rest.find(name) {
-        let before_ok = rest[..position]
-            .chars()
-            .last()
-            .is_none_or(|ch| !ch.is_ascii_alphanumeric() && ch != '_');
-        let after = &rest[position + name.len()..];
-        if before_ok && after.trim_start().starts_with('(') {
-            return true;
+async fn workflow_jobs<C: ConnectionTrait>(
+    db: &C,
+    pipeline_id: i64,
+    workflow: &WorkflowJob,
+) -> Result<Vec<(WorkflowJob, pipeline_job::Model)>> {
+    if workflow.needs.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(list_jobs_by_pipeline_on(db, pipeline_id)
+        .await?
+        .into_iter()
+        .filter_map(|job| {
+            let metadata = workflow_job(&job)?;
+            (metadata.workflow == workflow.workflow).then_some((metadata, job))
+        })
+        .collect())
+}
+
+fn workflow_output_context<'a>(
+    dependencies: impl IntoIterator<Item = &'a (WorkflowJob, pipeline_job::Model)>,
+) -> HashMap<String, String> {
+    let mut context = HashMap::new();
+    for (metadata, job) in dependencies {
+        let steps: HashMap<String, String> = job
+            .outputs_json
+            .as_deref()
+            .and_then(|json| serde_json::from_str(json).ok())
+            .unwrap_or_default();
+        for (name, value) in &metadata.outputs {
+            let content = value.trim();
+            let output = content
+                .strip_prefix("${{")
+                .and_then(|value| value.strip_suffix("}}"))
+                .and_then(|value| condition::output_reference(value.trim()))
+                .and_then(|(kind, step, key)| (kind == "steps").then_some((step, key)));
+            let value = match output {
+                Some((step, key)) => steps
+                    .get(&format!("{step}.{key}"))
+                    .cloned()
+                    .unwrap_or_default(),
+                None if !value.contains("${{") => value.clone(),
+                None => continue,
+            };
+            context.insert(format!("needs.{}.outputs.{name}", metadata.name), value);
         }
-        rest = after;
+    }
+    context
+}
+
+fn workflow_dependency_failed(
+    workflow: &WorkflowJob,
+    jobs: &[(WorkflowJob, pipeline_job::Model)],
+) -> bool {
+    let mut pending = workflow
+        .needs
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    let mut seen = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if !seen.insert(name) {
+            continue;
+        }
+        for (metadata, job) in jobs.iter().filter(|(meta, _)| meta.name == name) {
+            if failed_status(&job.status) && !job.allow_failure {
+                return true;
+            }
+            pending.extend(metadata.needs.iter().map(String::as_str));
+        }
     }
     false
 }
 
-/// A status from which a stage will not change on its own.
-fn is_terminal_job_status(status: &str) -> bool {
-    matches!(
-        status,
-        "success" | "failure" | "failed" | "error" | "skipped" | "canceled"
-    )
+pub async fn job_output_environment<C: ConnectionTrait>(
+    db: &C,
+    pipeline_id: i64,
+    job: &pipeline_job::Model,
+) -> Result<HashMap<String, String>> {
+    let Some(workflow) = workflow_job(job) else {
+        return Ok(HashMap::new());
+    };
+    let jobs = workflow_jobs(db, pipeline_id, &workflow).await?;
+    let dependencies = jobs
+        .iter()
+        .filter(|(metadata, _)| workflow.needs.contains(&metadata.name));
+    Ok(workflow_output_context(dependencies)
+        .into_iter()
+        .map(|(name, value)| (condition::output_env(&name), value))
+        .collect())
+}
+
+async fn job_condition_allows<C: ConnectionTrait>(
+    db: &C,
+    pipeline: &pipeline::Model,
+    job: &pipeline_job::Model,
+    earlier: &[pipeline_stage::Model],
+) -> Result<bool> {
+    let (success, failure, mut context) = if let Some(workflow) = workflow_job(job) {
+        let jobs = workflow_jobs(db, pipeline.id, &workflow).await?;
+        let dependencies = jobs
+            .iter()
+            .filter(|(metadata, _)| workflow.needs.contains(&metadata.name));
+        let success = dependencies.clone().all(|(_, job)| {
+            job.status == "success" || (job.allow_failure && failed_status(&job.status))
+        });
+        let failure = workflow_dependency_failed(&workflow, &jobs);
+        (success, failure, workflow_output_context(dependencies))
+    } else {
+        let failed = earlier.iter().any(|stage| failed_status(&stage.status));
+        let success = !failed && earlier.iter().all(|stage| stage.status != "canceled");
+        (success, failed, HashMap::new())
+    };
+    let Some(expression) = job.if_condition.as_deref() else {
+        return Ok(success);
+    };
+    if !success && !condition::has_status_check(expression) {
+        return Ok(false);
+    }
+    let reference = &pipeline.ref_name;
+    context.insert("github.ref".to_owned(), reference.clone());
+    context.insert(
+        "github.ref_name".to_owned(),
+        reference
+            .strip_prefix("refs/heads/")
+            .or_else(|| reference.strip_prefix("refs/tags/"))
+            .unwrap_or(reference)
+            .to_owned(),
+    );
+    context.insert(
+        "github.event_name".to_owned(),
+        pipeline.trigger_type.clone(),
+    );
+    context.insert("github.sha".to_owned(), pipeline.commit_sha.clone());
+    if let Some(variables) = job
+        .variables
+        .as_deref()
+        .and_then(|json| serde_json::from_str::<HashMap<String, String>>(json).ok())
+    {
+        for (name, value) in &variables {
+            context.insert(format!("env.{name}"), value.clone());
+            let matrix_key = format!("MATRIX_{}", name.to_ascii_uppercase().replace('-', "_"));
+            if variables.get(&matrix_key) == Some(value) {
+                context.insert(format!("matrix.{name}"), value.clone());
+            }
+        }
+    }
+    condition::evaluate_with_status(expression, &context, success, failure)
 }
 
 async fn job_is_schedulable<C: ConnectionTrait>(db: &C, job: &pipeline_job::Model) -> Result<bool> {
     let Some(stage) = get_stage_by_id_on(db, job.stage_id).await? else {
         return Ok(false);
     };
-    if matches!(
-        stage.status.as_str(),
-        "manual" | "waiting_approval" | "canceled"
-    ) {
+    if !matches!(stage.status.as_str(), "pending" | "running") {
         return Ok(false);
     }
     let Some(pipeline) = get_pipeline_on(db, stage.pipeline_id).await? else {
@@ -1086,32 +1212,25 @@ async fn job_is_schedulable<C: ConnectionTrait>(db: &C, job: &pipeline_job::Mode
     if !matches!(pipeline.status.as_str(), "pending" | "running") {
         return Ok(false);
     }
-    let stages = list_stages_by_pipeline_on(db, stage.pipeline_id).await?;
-    // A job that opted into `always()` may start once the earlier stages have
-    // *finished*, successful or not. It still waits: "always" means "despite a
-    // failure", not "before the thing it depends on has run".
-    let wants_always = condition_wants_always_run(job.if_condition.as_deref());
-    let wants_failure = condition_wants_failure(job.if_condition.as_deref());
-    let earlier: Vec<_> = stages
+    let earlier = earlier_stages(db, &stage).await?;
+    if !earlier
         .iter()
-        .filter(|candidate| candidate.stage_order < stage.stage_order)
-        .collect();
-    // `failure()` is the mirror of `always()`: it must see a finished earlier
-    // stage, and at least one of them has to have failed. If none failed it is
-    // settled to `skipped` by `settle_unsatisfied_failure_jobs_on` instead of
-    // waiting forever.
-    if wants_failure {
-        let all_settled = earlier
-            .iter()
-            .all(|candidate| is_terminal_job_status(&candidate.status));
-        let any_failed = earlier
-            .iter()
-            .any(|candidate| matches!(candidate.status.as_str(), "failure" | "failed" | "error"));
-        return Ok(all_settled && any_failed);
+        .all(|candidate| is_terminal_job_status(&candidate.status))
+    {
+        return Ok(false);
     }
-    Ok(earlier.iter().all(|candidate| {
-        candidate.status == "success" || (wants_always && is_terminal_job_status(&candidate.status))
-    }))
+    job_condition_allows(db, &pipeline, job, &earlier).await
+}
+
+async fn earlier_stages<C: ConnectionTrait>(
+    db: &C,
+    stage: &pipeline_stage::Model,
+) -> Result<Vec<pipeline_stage::Model>> {
+    Ok(list_stages_by_pipeline_on(db, stage.pipeline_id)
+        .await?
+        .into_iter()
+        .take_while(|candidate| candidate.stage_order < stage.stage_order)
+        .collect())
 }
 
 /// Find stuck jobs: "assigned"/"running" but not updated within timeout.
@@ -1314,6 +1433,7 @@ pub async fn finish_internal_job<C: ConnectionTrait>(
     status: &str,
     exit_code: i32,
     log: &str,
+    outputs: Option<String>,
 ) -> Result<bool> {
     let now = chrono::Utc::now().naive_utc();
     let result = pipeline_job::Entity::update_many()
@@ -1323,6 +1443,7 @@ pub async fn finish_internal_job<C: ConnectionTrait>(
         .col_expr(pipeline_job::Column::Status, Expr::value(status))
         .col_expr(pipeline_job::Column::ExitCode, Expr::value(exit_code))
         .col_expr(pipeline_job::Column::Log, Expr::value(log))
+        .col_expr(pipeline_job::Column::OutputsJson, Expr::value(outputs))
         .col_expr(pipeline_job::Column::FinishedAt, Expr::value(now))
         .col_expr(
             pipeline_job::Column::UpdatedAt,
@@ -1447,11 +1568,9 @@ impl std::error::Error for RerunRefused {}
 /// - Later stages that were skipped (failure propagation) or canceled (pipeline
 ///   cancel) are re-opened too, so the pipeline cannot turn green with work
 ///   that never ran. Their `skipped`/`canceled` jobs return to the status they
-///   were created with. A job that was skipped *and* carries an `if:`
-///   condition stays skipped: the two causes are indistinguishable, and
-///   running a job whose condition may be false is the worse error.
-/// - Refused when an earlier stage did not succeed: the job could never be
-///   scheduled and the pipeline would wait forever.
+///   were created with. Conditional jobs are evaluated again before scheduling.
+/// - Refused when earlier stages block this job. Conditional cleanup jobs may
+///   intentionally run after those stages fail.
 ///
 /// Everything happens in one transaction.
 pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()> {
@@ -1466,7 +1585,10 @@ pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()
         .context("db: find job for rerun")?
         .ok_or_else(|| anyhow::anyhow!("job {} not found", job_id))?;
 
-    if job.status != "error" && job.status != "failed" && job.status != "canceled" {
+    if !matches!(
+        job.status.as_str(),
+        "error" | "failure" | "failed" | "canceled"
+    ) {
         return Err(RerunRefused(format!(
             "job {} is not in a failed/error/canceled state (current: {})",
             job_id, job.status
@@ -1509,20 +1631,28 @@ pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()
         .await
         .context("db: list stages for rerun")?;
 
-    if let Some(blocking) = stages
-        .iter()
-        .find(|s| s.stage_order < stage.stage_order && s.status != "success")
-    {
-        return Err(RerunRefused(format!(
-            "cannot rerun job {}: earlier stage '{}' is {}, so the job could not be scheduled",
-            job_id, blocking.name, blocking.status
-        ))
-        .into());
+    let earlier = &stages[..stages.partition_point(|prior| prior.stage_order < stage.stage_order)];
+    if let Some(blocking) = earlier.iter().find(|prior| prior.status != "success") {
+        let pipeline = get_pipeline_on(&txn, pipeline_id)
+            .await?
+            .context("db: find rerun pipeline")?;
+        if !earlier
+            .iter()
+            .all(|prior| is_terminal_job_status(&prior.status))
+            || !job_condition_allows(&txn, &pipeline, &job, earlier).await?
+        {
+            return Err(RerunRefused(format!(
+                "cannot rerun job {}: earlier stage '{}' is {}, so the job could not be scheduled",
+                job_id, blocking.name, blocking.status
+            ))
+            .into());
+        }
     }
 
     // 1. Reset the job itself.
-    pipeline_job::Entity::update_many()
+    let reset = pipeline_job::Entity::update_many()
         .filter(pipeline_job::Column::Id.eq(job_id))
+        .filter(pipeline_job::Column::Status.eq(&job.status))
         .col_expr(pipeline_job::Column::Status, Expr::value("pending"))
         .col_expr(
             pipeline_job::Column::RunnerId,
@@ -1537,12 +1667,19 @@ pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()
             Expr::value(sea_orm::Value::ChronoDateTime(None)),
         )
         .col_expr(
+            pipeline_job::Column::OutputsJson,
+            Expr::value(sea_orm::Value::String(None)),
+        )
+        .col_expr(
             pipeline_job::Column::UpdatedAt,
             Expr::value(job_updated_at_value(db, now)),
         )
         .exec(&txn)
         .await
         .context("db: rerun failed job")?;
+    if reset.rows_affected == 0 {
+        return Err(RerunRefused(format!("job {job_id} was already reset")).into());
+    }
 
     // 2. Re-open the job's own stage if it had been closed as failed.
     pipeline_stage::Entity::update_many()
@@ -1569,7 +1706,10 @@ pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()
         for downstream_job in jobs {
             let reopen = match downstream_job.status.as_str() {
                 "canceled" => true,
-                "skipped" => downstream_job.if_condition.is_none(),
+                "skipped" => downstream_job
+                    .if_condition
+                    .as_deref()
+                    .is_none_or(|condition| condition::validate_condition(condition).is_ok()),
                 _ => false,
             };
             if !reopen {
@@ -1614,7 +1754,9 @@ pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()
     // 4. Re-open the pipeline.
     pipeline::Entity::update_many()
         .filter(pipeline::Column::Id.eq(pipeline_id))
-        .filter(pipeline::Column::Status.is_in(["error", "failed", "canceled"]))
+        .filter(
+            pipeline::Column::Status.is_in(["error", "failure", "failed", "canceled", "running"]),
+        )
         .col_expr(pipeline::Column::Status, Expr::value("pending"))
         .col_expr(
             pipeline::Column::FinishedAt,
@@ -1821,68 +1963,17 @@ pub async fn check_pipeline_stages<C: ConnectionTrait>(
     check_pipeline_stages_on(db, pipeline_id).await
 }
 
-pub async fn try_update_pipeline<C: ConnectionTrait>(
-    db: &C,
+pub async fn try_update_pipeline(
+    db: &DatabaseConnection,
     pipeline_id: i64,
 ) -> Result<Option<String>> {
-    try_update_pipeline_on(db, pipeline_id).await
+    let txn = db.begin().await.context("db: begin pipeline update")?;
+    lock_sqlite_ci_writer(&txn).await?;
+    let result = try_update_pipeline_on(&txn, pipeline_id).await?;
+    txn.commit().await.context("db: commit pipeline update")?;
+    Ok(result)
 }
 
 pub async fn mark_job_timeout<C: ConnectionTrait>(db: &C, job_id: i64) -> Result<()> {
     mark_job_timeout_on(db, job_id).await
-}
-
-#[cfg(test)]
-mod scheduling_tests {
-    use super::{condition_wants_always_run, condition_wants_failure, is_terminal_job_status};
-
-    /// The scan must find the function call and nothing that merely looks like
-    /// one — a false positive would let a job jump ahead of a failed stage.
-    #[test]
-    fn always_is_detected_only_as_a_function_call() {
-        assert!(condition_wants_always_run(Some("always()")));
-        assert!(condition_wants_always_run(Some("${{ always() }}")));
-        assert!(condition_wants_always_run(Some(
-            "always() && github.ref != ''"
-        )));
-        assert!(condition_wants_always_run(Some("success() || always()")));
-
-        // A longer identifier is a different function.
-        assert!(!condition_wants_always_run(Some("my_always()")));
-        // The word inside a string argument is data, not a call.
-        assert!(!condition_wants_always_run(Some(
-            "contains(env.NOTE, 'always')"
-        )));
-        // A bare identifier is not a call.
-        assert!(!condition_wants_always_run(Some("env.always == 'x'")));
-        assert!(!condition_wants_always_run(Some("success()")));
-        assert!(!condition_wants_always_run(None));
-    }
-
-    /// The mirror of `always()`: same boundary rules, different function.
-    #[test]
-    fn failure_is_detected_only_as_a_function_call() {
-        assert!(condition_wants_failure(Some("failure()")));
-        assert!(condition_wants_failure(Some("${{ failure() }}")));
-        assert!(condition_wants_failure(Some("success() || failure()")));
-
-        assert!(!condition_wants_failure(Some("my_failure()")));
-        assert!(!condition_wants_failure(Some(
-            "contains(env.NOTE, 'failure')"
-        )));
-        assert!(!condition_wants_failure(Some("always()")));
-        assert!(!condition_wants_failure(None));
-    }
-
-    #[test]
-    fn terminal_statuses_are_the_ones_that_do_not_change_on_their_own() {
-        for status in [
-            "success", "failure", "failed", "error", "skipped", "canceled",
-        ] {
-            assert!(is_terminal_job_status(status), "{status}");
-        }
-        for status in ["pending", "assigned", "running", "manual"] {
-            assert!(!is_terminal_job_status(status), "{status}");
-        }
-    }
 }

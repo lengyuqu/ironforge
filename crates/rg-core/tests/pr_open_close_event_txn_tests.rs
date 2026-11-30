@@ -405,8 +405,8 @@ async fn a_created_pr_logs_and_delivers_pull_request_opened_exactly_once() {
     );
 }
 
-/// Closing an open PR writes exactly one `pull_request.closed` row and delivers
-/// it once, with the same five fields the old helper published.
+/// Concurrent closes of an open PR write and deliver one event with the
+/// established five fields.
 #[tokio::test]
 async fn a_closed_pr_logs_and_delivers_pull_request_closed_exactly_once() {
     let fixture = test_db().await;
@@ -416,21 +416,26 @@ async fn a_closed_pr_logs_and_delivers_pull_request_closed_exactly_once() {
 
     let pr_id = insert_open_pr(db, fixture.repo_id, fixture.owner_id).await;
 
-    let closed = update_pr(
-        db,
-        OWNER,
-        REPO,
-        1,
-        None,
-        None,
-        Some("closed".to_string()),
-        None,
-        None,
-        fixture.owner_id,
-    )
-    .await
-    .expect("close the pull request");
-    assert_eq!(closed.state, "closed");
+    let close = || {
+        update_pr(
+            db,
+            OWNER,
+            REPO,
+            1,
+            None,
+            None,
+            Some("closed".to_string()),
+            None,
+            None,
+            fixture.owner_id,
+        )
+    };
+    let (first, second) = tokio::join!(close(), close());
+    let first = first.expect("close the pull request");
+    let second = second.expect("repeat the concurrent close");
+    assert_eq!(first.state, "closed");
+    assert_eq!(second.state, "closed");
+    assert_eq!(first.closed_at, second.closed_at);
 
     let events = logged_events(db, fixture.repo_id, "pull_request.closed").await;
     assert_eq!(

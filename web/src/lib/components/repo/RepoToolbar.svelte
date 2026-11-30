@@ -3,7 +3,7 @@
   // path breadcrumb. Pure presentation: navigation intent is delegated via
   // onSelectBranch; breadcrumb/tree links are built from props.
   import Dropdown from '$lib/components/Dropdown.svelte';
-  import { buildTreeHref } from '$lib/utils/repoUrls';
+  import { buildRepoQuery, buildTreeHref } from '$lib/utils/repoUrls';
   import { createT } from '$lib/i18n';
   import type { Branch } from '$lib/types/entities';
 
@@ -20,6 +20,9 @@
   let { owner, repo, ref, path, branches, currentRefLabel, onSelectBranch }: Props = $props();
 
   const t = createT();
+  const newFileHref = $derived(
+    `/${owner}/${repo}/new${buildRepoQuery(ref || currentRefLabel, path ? `${path}/` : '')}`,
+  );
 
   function selectBranch(branchName: string, close: () => void) {
     onSelectBranch(branchName);
@@ -49,7 +52,7 @@
   </div>
 
   <div class="toolbar-actions">
-    <a href={`/${owner}/${repo}/new`} class="btn-outline btn-sm">
+    <a href={newFileHref} class="btn-outline btn-sm">
       ➕ {t('repo.new_file') || 'New file'}
     </a>
   </div>

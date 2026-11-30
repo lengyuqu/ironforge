@@ -242,13 +242,20 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
                 .as_ref()
                 .map(|cache| serde_json::to_string(&cache.paths))
                 .transpose()?;
-            // The declared steps travel with the job: the runner needs them to
-            // execute per step and to know which step an output came from.
-            let steps_json = job_config
-                .steps
-                .as_ref()
-                .map(serde_json::to_string)
-                .transpose()?;
+            let steps_json = if let Some(workflow) = &job_config.workflow {
+                Some(serde_json::to_string(
+                    &rg_db::ops::pipeline_ops::WorkflowJobSteps {
+                        steps: serde_json::to_value(job_config.steps.as_deref().unwrap_or(&[]))?,
+                        workflow: workflow.clone(),
+                    },
+                )?)
+            } else {
+                job_config
+                    .steps
+                    .as_ref()
+                    .map(serde_json::to_string)
+                    .transpose()?
+            };
             let job = rg_db::ops::pipeline_ops::create_job(
                 &creation,
                 stage_id,
@@ -266,7 +273,11 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
                 steps_json.as_deref(),
             )
             .await?;
-            let should_run = if let Some(condition) = job_config.condition.as_deref() {
+            let should_run = if let Some(condition) = job_config
+                .condition
+                .as_deref()
+                .filter(|condition| !condition::needs_runtime(condition))
+            {
                 condition::evaluate_condition(
                     condition,
                     &job_condition_context(
@@ -280,14 +291,7 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
             } else {
                 true
             };
-            // A `failure()` job evaluates to false at creation time by
-            // definition; skipping it here would make it unreachable. The
-            // scheduler keeps it pending and settles it later.
-            let wants_failure = job_config
-                .condition
-                .as_deref()
-                .is_some_and(|condition| condition::mentions_function(condition, "failure"));
-            if !should_run && !wants_failure {
+            if !should_run {
                 let now = chrono::Utc::now().naive_utc();
                 rg_db::ops::pipeline_ops::update_job_result(
                     &creation,
@@ -324,9 +328,6 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
         tracing::warn!(%error, "failed to record CI concurrency gauge");
     }
 
-    for stage in rg_db::ops::pipeline_ops::list_stages_by_pipeline(db, pipeline_id).await? {
-        rg_db::ops::pipeline_ops::try_update_stage(db, stage.id).await?;
-    }
     rg_db::ops::pipeline_ops::try_update_pipeline(db, pipeline_id).await?;
 
     if rg_db::ops::pipeline_ops::get_pipeline(db, pipeline_id)
@@ -806,6 +807,9 @@ fn try_read_gitea_workflows(
         let mut renamed_jobs = std::collections::HashMap::new();
         for (job_name, mut job) in wf_config.jobs {
             let new_name = format!("{}/{}", wf_prefix, job_name);
+            if let Some(workflow) = &mut job.workflow {
+                workflow.workflow = wf_prefix.to_owned();
+            }
             // Prefix stage names too
             if let Some(ref stage) = job.stage {
                 job.stage = Some(format!("{}/{}", wf_prefix, stage));
@@ -858,6 +862,7 @@ mod matrix_tests {
     fn config(matrix: BTreeMap<String, Vec<String>>) -> config::JobConfig {
         config::JobConfig {
             steps: None,
+            workflow: None,
             stage: Some("test".into()),
             script: vec!["echo ok".into()],
             image: None,

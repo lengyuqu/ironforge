@@ -32,6 +32,7 @@ const NOTIFICATION_RECONNECT_MAX_MS = 30_000;
 interface NotificationSession {
   onMessage: (event: NotificationWsEvent) => void;
   onError?: (err: Event) => void;
+  onConnectionChange?: (connected: boolean) => void;
   attempt: number;
   reconnectEnabled: boolean;
   timer: ReturnType<typeof setTimeout> | null;
@@ -43,12 +44,14 @@ let notificationSession: NotificationSession | null = null;
 export function connectNotificationWebSocket(
   onMessage: (event: NotificationWsEvent) => void,
   onError?: (err: Event) => void,
+  onConnectionChange?: (connected: boolean) => void,
 ): WebSocket | null {
   disconnectNotificationWebSocket();
 
   const session: NotificationSession = {
     onMessage,
     onError,
+    onConnectionChange,
     attempt: 0,
     reconnectEnabled: true,
     timer: null,
@@ -63,14 +66,16 @@ function openNotificationSocket(session: NotificationSession): WebSocket | null 
   // upgrades. The backend validates the cookie before accepting the connection.
   const ws = new WebSocket(withWebSocketApiBase('/ws/notifications'));
   session.ws = ws;
+  const isCurrent = () => notificationSession === session && session.ws === ws;
 
   ws.onopen = () => {
-    if (notificationSession === session) {
-      session.attempt = 0;
-    }
+    if (!isCurrent()) return;
+    session.attempt = 0;
+    session.onConnectionChange?.(true);
   };
 
   ws.onmessage = (event) => {
+    if (!isCurrent()) return;
     try {
       const data = JSON.parse(event.data);
       session.onMessage(data);
@@ -80,17 +85,16 @@ function openNotificationSocket(session: NotificationSession): WebSocket | null 
   };
 
   ws.onerror = (err) => {
-    session.onError?.(err);
+    if (isCurrent()) session.onError?.(err);
   };
 
   ws.onclose = () => {
-    if (session.ws === ws) {
-      session.ws = null;
+    if (!isCurrent()) return;
+    session.ws = null;
+    session.onConnectionChange?.(false);
+    if (session.reconnectEnabled && notificationSession === session) {
+      scheduleNotificationReconnect(session);
     }
-    if (!session.reconnectEnabled || notificationSession !== session) {
-      return;
-    }
-    scheduleNotificationReconnect(session);
   };
 
   return ws;

@@ -24,4 +24,7 @@ hex = { workspace = true }
 tar = "0.4"
 
 [dev-dependencies]
+axum = { workspace = true }
+reqwest = { workspace = true }
+rg-http = { path = "../rg-http" }
 tempfile = "3"

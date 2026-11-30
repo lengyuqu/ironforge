@@ -35,6 +35,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, patch, post, put};
 use axum::Router;
 use rg_core::package_registry::oci::OciStorage;
+use rg_git::{protocol::receive_pack::RefUpdate, ref_updates::RefUpdateGuard};
 use sea_orm::DatabaseConnection;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower_http::cors::CorsLayer;
@@ -3298,31 +3299,6 @@ async fn handle_git_receive_pack(
                                 )
                                 .await;
                             }
-                            // `post_push_hooks` cannot suppress this one: the
-                            // delete happens in this guard, before it runs, and
-                            // a `git push --delete` of a draft branch would
-                            // otherwise deliver the very `branch.deleted` the
-                            // draft area exists to hide (#18, R18-5).
-                            let deleted_ref = format!("refs/heads/{}", report.branch);
-                            let is_draft = rg_core::repo::draft::find_namespace(
-                                &db, repo.id, &deleted_ref,
-                            )
-                            .await
-                            .ok()
-                            .flatten()
-                            .is_some();
-                            if !is_draft {
-                                if let Err(error) =
-                                    rg_core::webhook::service::trigger_branch_deleted(
-                                        &db,
-                                        repo.id,
-                                        &report.branch,
-                                    )
-                                    .await
-                                {
-                                    tracing::warn!(%error, "branch.deleted webhook failed");
-                                }
-                            }
                             Ok(())
                         }
                         Err(error) => Err(rg_core::repo::branch::delete_branch_message(&error)),
@@ -3334,6 +3310,21 @@ async fn handle_git_receive_pack(
     // Secret-scan audit events are emitted by `rg-git` while this push is being
     // processed; register the task so they come back here instead of being lost.
     let mut secret_scan_audit = SecretScanAudit::begin();
+    let on_applied = |ref_order: &mut RefUpdateGuard, ref_updates: &[RefUpdate]| {
+        let secret_scan_events = secret_scan_audit
+            .as_mut()
+            .map(SecretScanAudit::drain)
+            .unwrap_or_default();
+        spawn_post_push_hooks(
+            ref_order,
+            &state,
+            (&owner, &repo),
+            repo_path.clone(),
+            ref_updates.to_vec(),
+            actor_id,
+            secret_scan_events,
+        );
+    };
 
     let push_result = tokio::time::timeout(
         git_stream_timeout(),
@@ -3345,32 +3336,18 @@ async fn handle_git_receive_pack(
             require_signed_refs,
             writable_refs,
             Some(&on_delete),
+            on_applied,
         ),
     )
     .await;
 
-    let secret_scan_events = secret_scan_audit
-        .as_mut()
-        .map(SecretScanAudit::drain)
-        .unwrap_or_default();
     drop(secret_scan_audit);
 
     match push_result {
-        Ok(Ok(ref_updates)) => {
+        Ok(Ok(_)) => {
             let _ = buf_writer.flush().await;
             drop(buf_writer);
             let output = reader_task.await.unwrap_or_default();
-
-            // ── Post-push hooks: trigger CI + Webhook ───────────────
-            spawn_post_push_hooks(
-                &state,
-                &owner,
-                &repo,
-                repo_path.clone(),
-                ref_updates,
-                actor_id,
-                secret_scan_events,
-            );
 
             (
                 StatusCode::OK,
@@ -3520,47 +3497,40 @@ async fn record_secret_scan_events(
     }
 }
 
-/// Run the post-push hooks (PR head sync, CI, webhooks, event log) for ref
-/// updates that were already applied. Git pushes over HTTP and SSH and REST
-/// file commits share the same post-push processing.
+/// Queue effects (PR head sync, CI, webhooks, event log) while holding the
+/// guard used to apply these ref updates.
 pub fn spawn_post_push_hooks(
+    ref_order: &mut RefUpdateGuard,
     state: &AppState,
-    owner: &str,
-    repo: &str,
+    (owner, repo): (&str, &str),
     repo_path: std::path::PathBuf,
-    ref_updates: Vec<rg_git::protocol::receive_pack::RefUpdate>,
+    ref_updates: Vec<RefUpdate>,
     pushed_by: Option<i64>,
     secret_scan_events: Vec<rg_git::secret_scan::AuditEvent>,
 ) {
-    let db = state.db.clone();
-    let repo_root = state.repo_root.clone();
+    if secret_scan_events.is_empty() && !ref_updates.iter().any(|update| update.status == "ok") {
+        return;
+    }
+    let state = state.clone();
     let owner = owner.to_string();
     let repo = repo.to_string();
-    let docker_enabled = state.docker_enabled;
-    let external_runners = state.external_runners;
-    let allow_host_execution = state.allow_host_execution;
-    let jwt_secret = state.jwt_secret.clone();
-    let hub = state.notification_hub.clone();
-    let smtp = state.smtp_config.clone();
-    let ci_engine = state.ci_engine.clone();
-    let external_url = state.external_url.clone();
 
-    tokio::spawn(async move {
+    ref_order.enqueue(async move {
         post_push_hooks(
             &PostPushParams {
-                db: &db,
+                db: &state.db,
                 repo_path: &repo_path,
-                repo_root: &repo_root,
+                repo_root: &state.repo_root,
                 owner: &owner,
                 repo_name: &repo,
-                docker_enabled,
-                external_runners,
-                allow_host_execution,
-                jwt_secret: &jwt_secret,
-                notification_hub: &hub,
-                smtp_config: &smtp,
-                ci_engine: &*ci_engine,
-                external_url: external_url.as_deref(),
+                docker_enabled: state.docker_enabled,
+                external_runners: state.external_runners,
+                allow_host_execution: state.allow_host_execution,
+                jwt_secret: &state.jwt_secret,
+                notification_hub: &state.notification_hub,
+                smtp_config: &state.smtp_config,
+                ci_engine: &*state.ci_engine,
+                external_url: state.external_url.as_deref(),
                 pushed_by,
                 secret_scan_events: &secret_scan_events,
             },
@@ -3936,29 +3906,28 @@ async fn post_push_hooks(
                 "draft branch: no branch/tag webhook"
             );
         } else if let Some(branch_name) = update.refname.strip_prefix("refs/heads/") {
-            if update.old_sha.is_empty()
-                || update.old_sha == "0000000000000000000000000000000000000000"
-            {
-                // New branch created
-                if let Err(e) =
-                    rg_core::webhook::service::trigger_branch_created(db, repo_id, branch_name)
-                        .await
-                {
-                    tracing::warn!(
-                        "Failed to trigger branch.created webhook for {}: {e}",
-                        branch_name
-                    );
-                }
-            } else if update.new_sha.is_empty()
+            if update.new_sha.is_empty()
                 || update.new_sha == "0000000000000000000000000000000000000000"
             {
-                // Branch deleted
+                // An abbreviated delete also has an empty old SHA.
                 if let Err(e) =
                     rg_core::webhook::service::trigger_branch_deleted(db, repo_id, branch_name)
                         .await
                 {
                     tracing::warn!(
                         "Failed to trigger branch.deleted webhook for {}: {e}",
+                        branch_name
+                    );
+                }
+            } else if update.old_sha.is_empty()
+                || update.old_sha == "0000000000000000000000000000000000000000"
+            {
+                if let Err(e) =
+                    rg_core::webhook::service::trigger_branch_created(db, repo_id, branch_name)
+                        .await
+                {
+                    tracing::warn!(
+                        "Failed to trigger branch.created webhook for {}: {e}",
                         branch_name
                     );
                 }

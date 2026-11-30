@@ -53,6 +53,7 @@
       void performSearch(q, type, pg);
     } else {
       latest.invalidate();
+      loading = false;
       results = [];
       total = 0;
       hasSearched = false;

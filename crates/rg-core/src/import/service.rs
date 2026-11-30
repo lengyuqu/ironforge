@@ -14,12 +14,12 @@
 
 use anyhow::Result;
 use chrono::Utc;
-use sea_orm::{ActiveValue::Set, DatabaseConnection};
+use sea_orm::{ActiveModelTrait, ActiveValue::Set, DatabaseConnection, TransactionTrait};
 use std::collections::HashMap;
 use std::path::Path;
 
 use rg_db::entities::import_task::{self, Model as ImportTask};
-use rg_db::entities::{label, milestone};
+use rg_db::entities::{label, milestone, repository};
 use rg_db::ops::{
     import_task_ops, issue_comment_ops, issue_ops, label_ops, milestone_ops, pr_review_ops,
     pull_request_ops,
@@ -49,6 +49,7 @@ pub struct ImportStats {
     pub issue_comments_imported: usize,
     pub prs_imported: usize,
     pub pr_reviews_imported: usize,
+    pub prs_skipped_unmapped_source: usize,
     pub releases_imported: usize,
     pub wiki_pages_imported: usize,
 }
@@ -363,26 +364,21 @@ async fn run_github_import(
         let total = prs.len();
 
         for (i, pr) in prs.iter().enumerate() {
-            let comments = client
+            let mut reviews: Vec<_> = client
                 .list_issue_comments(&gh_owner, &gh_repo, pr.number)
-                .await?;
-            let reviews = client
-                .list_pr_reviews(&gh_owner, &gh_repo, pr.number)
-                .await?;
+                .await?
+                .into_iter()
+                .map(github_comment_to_review)
+                .collect();
+            reviews.extend(
+                client
+                    .list_pr_reviews(&gh_owner, &gh_repo, pr.number)
+                    .await?,
+            );
             target.check_write(db, task).await?;
-            import_github_pr(
-                db,
-                repo_id,
-                pr,
-                &comments,
-                &reviews,
-                &user_map,
-                &milestone_map,
-            )
-            .await?;
+            import_github_pr(db, repo_id, pr, &reviews, &user_map, &milestone_map).await?;
             stats.prs_imported += 1;
             stats.pr_reviews_imported += reviews.len();
-            stats.issue_comments_imported += comments.len();
 
             let pct = 60 + (i as f64 / total.max(1) as f64 * 15.0) as i32;
             update_stage(
@@ -438,6 +434,7 @@ async fn run_gitlab_import(
     let project_path = parse_gitlab_url(&task.source_url)?;
 
     let project = client.get_project(&project_path).await;
+    let project_id = project.as_ref().ok().map(|project| project.id);
     let source_is_public = project.as_ref().is_ok_and(|project| {
         // Individual features can be member-only even in a public project.
         let feature_is_public = |enabled: bool, level: Option<&str>| {
@@ -580,11 +577,28 @@ async fn run_gitlab_import(
         let total = mrs.len();
 
         for (i, mr) in mrs.iter().enumerate() {
+            if mr.target_project_id <= 0
+                || mr.source_project_id != Some(mr.target_project_id)
+                || project_id.is_some_and(|id| id != mr.target_project_id)
+            {
+                // A GitLab project ID is not an IronForge repository ID.
+                // With no verified fork mapping, saving this as a same-repo
+                // PR would pick up any local branch with the same name.
+                tracing::warn!(
+                    import_task_id = task.id,
+                    iid = mr.iid,
+                    source_project_id = ?mr.source_project_id,
+                    target_project_id = mr.target_project_id,
+                    "skipping GitLab merge request with an unmapped source or target project"
+                );
+                stats.prs_skipped_unmapped_source += 1;
+                continue;
+            }
             let notes = client.list_mr_notes(&project_path, mr.iid).await?;
             target.check_write(db, task).await?;
             import_gitlab_mr(db, repo_id, mr, &notes, &user_map, &milestone_map).await?;
             stats.prs_imported += 1;
-            stats.issue_comments_imported += notes.len();
+            stats.pr_reviews_imported += notes.len();
 
             let pct = 60 + (i as f64 / total.max(1) as f64 * 15.0) as i32;
             update_stage(
@@ -694,40 +708,78 @@ async fn clone_into_target(
         // Public targets also exclude ambient Git credentials and URL rewrites.
         gix::open::Options::isolated()
     };
-    let (staging, staged_repo) = tokio::task::spawn_blocking(move || {
-        clone_repo(&source_url, &staged_repo, options)?;
-        Ok::<_, anyhow::Error>((staging, staged_repo))
+    let (staging, staged_repo, default_branch) = tokio::task::spawn_blocking(move || {
+        let default_branch = clone_repo(&source_url, &staged_repo, options)?;
+        Ok::<_, anyhow::Error>((staging, staged_repo, default_branch))
     })
     .await??;
 
     // The fetch can take minutes. Recheck with the lifecycle lock held so a
     // delete, transfer or competing import cannot replace the destination.
+    // Keep a concurrent first push from populating the shell after this check.
+    let _refs = rg_git::ref_updates::RefUpdateGuard::acquire(&target_dir).await;
     let _lifecycle = crate::repo::service::lifecycle_lock().lock().await;
-    target.check_write(db, task).await?;
+    let repository = target.check_write(db, task).await?;
     if repository_has_refs(&target_dir) {
         return Ok(());
     }
+
+    // Prepare the branch update before touching the destination. The database
+    // change becomes visible only after the staged clone is in place.
+    let branch_update = if let Some(branch) =
+        default_branch.filter(|branch| *branch != repository.default_branch)
+    {
+        let txn = db.begin().await?;
+        let mut active: repository::ActiveModel = repository.into();
+        active.default_branch = Set(branch);
+        active.updated_at = Set(Utc::now());
+        active.update(&txn).await?;
+        Some(txn)
+    } else {
+        None
+    };
 
     let backup = staging.path().join("original.git");
     let had_shell = target_dir.exists();
     if had_shell {
         std::fs::rename(&target_dir, &backup)?;
     }
-    if let Err(error) = std::fs::rename(&staged_repo, &target_dir) {
-        if had_shell {
-            if let Err(restore_error) = std::fs::rename(&backup, &target_dir) {
-                // Preserve the original shell for recovery even if rollback fails.
-                let backup_dir = staging.keep();
-                tracing::error!(%restore_error, path = %backup_dir.display(), "import: unable to restore original repository directory");
-            }
+    let mut installed = false;
+    let result = async {
+        std::fs::rename(&staged_repo, &target_dir)?;
+        installed = true;
+        if let Some(txn) = branch_update {
+            txn.commit().await?;
         }
-        return Err(error.into());
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if let Err(error) = result {
+        let restore = (|| -> std::io::Result<()> {
+            if installed {
+                std::fs::rename(&target_dir, &staged_repo)?;
+            }
+            if had_shell {
+                std::fs::rename(&backup, &target_dir)?;
+            }
+            Ok(())
+        })();
+        if let Err(restore_error) = restore {
+            // Preserve the original shell for recovery even if rollback fails.
+            let backup_dir = staging.keep();
+            tracing::error!(%restore_error, path = %backup_dir.display(), "import: unable to restore original repository directory");
+        }
+        return Err(error);
     }
     tracing::info!(path = %target_dir.display(), "Repository cloned");
     Ok(())
 }
 
-fn clone_repo(source_url: &str, target_dir: &Path, options: gix::open::Options) -> Result<()> {
+fn clone_repo(
+    source_url: &str,
+    target_dir: &Path,
+    options: gix::open::Options,
+) -> Result<Option<String>> {
     // `prepare_clone_bare` is the library form of `git clone --bare`: branches
     // land in `refs/heads/` and no default fetch refspec is written. The
     // `blocking-network-client` feature (implied by the curl transport) also
@@ -777,7 +829,19 @@ fn clone_repo(source_url: &str, target_dir: &Path, options: gix::open::Options) 
     config.write_to_filter(&mut std::fs::File::create(config_path)?, |section| {
         !section.header().name().eq_ignore_ascii_case(b"remote")
     })?;
-    Ok(())
+    let repo = gix::open_opts(target_dir, gix::open::Options::isolated())?;
+    if repo.head_id().is_err() {
+        return Ok(None);
+    }
+    let Some(head) = repo.head_name()? else {
+        return Ok(None);
+    };
+    let Some(branch) = head.as_bstr().strip_prefix(b"refs/heads/") else {
+        return Ok(None);
+    };
+    let branch = std::str::from_utf8(branch)
+        .map_err(|_| CoreError::invalid_input("source default branch is not valid UTF-8"))?;
+    Ok(Some(branch.to_owned()))
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1188,11 +1252,20 @@ async fn reviewer_is_agent(db: &DatabaseConnection, user_id: i64) -> bool {
     }
 }
 
+fn github_comment_to_review(comment: GitHubComment) -> GitHubReview {
+    GitHubReview {
+        id: comment.id,
+        user: comment.user,
+        state: "COMMENTED".to_string(),
+        body: comment.body,
+        submitted_at: Some(comment.created_at),
+    }
+}
+
 async fn import_github_pr(
     db: &DatabaseConnection,
     repo_id: i64,
     pr: &GitHubPR,
-    comments: &[GitHubComment],
     reviews: &[GitHubReview],
     user_map: &HashMap<String, i64>,
     milestone_map: &HashMap<String, i64>,
@@ -1258,30 +1331,7 @@ async fn import_github_pr(
 
     let saved = pull_request_ops::create(db, model).await?;
 
-    // Import PR comments (general discussion)
-    for comment in comments {
-        let comment_author = comment
-            .user
-            .as_ref()
-            .and_then(|u| user_map.get(&u.login))
-            .copied()
-            .unwrap_or(author_id);
-
-        let cm = rg_db::entities::issue_comment::ActiveModel {
-            id: sea_orm::NotSet,
-            issue_id: Set(saved.id), // issue_id is PR id in this context
-            author_id: Set(comment_author),
-            body: Set(comment.body.clone().unwrap_or_default()),
-            created_at: Set(parse_datetime_or_now(&comment.created_at)),
-            updated_at: Set(parse_datetime_or_now(&comment.updated_at)),
-        };
-
-        if let Err(e) = issue_comment_ops::create(db, cm).await {
-            tracing::warn!("Failed to import PR comment on #{}: {e}", pr.number);
-        }
-    }
-
-    // Import reviews
+    // General discussion and formal reviews both belong to this PR's timeline.
     for review in reviews {
         let reviewer_id = review
             .user
@@ -1575,14 +1625,7 @@ async fn run_cnb_import(
                     Vec::new()
                 }
             };
-            // A pull-request discussion is a review, not an issue comment.
-            // Handing these to the shared importer as `comments` wrote them to
-            // `issue_comments` with the pull-request id in `issue_id`; no row in
-            // `issues` has that id, so they were orphans the statistics counted
-            // and nothing could read — the exact defect the GitLab migration
-            // found. Passing them as `COMMENTED` reviews lands them in
-            // `pr_reviews` with `action = comment`, where a discussion belongs,
-            // without touching the shared importer.
+            // Map general discussion to comment entries in the PR timeline.
             let mut reviews: Vec<GitHubReview> =
                 comments.iter().map(cnb_comment_to_review).collect();
             // The verdicts are a separate endpoint; without this call every
@@ -1618,7 +1661,6 @@ async fn run_cnb_import(
                 db,
                 repo_id,
                 &converted,
-                &[],
                 &reviews,
                 &user_map,
                 &empty_milestone_map,
@@ -2027,6 +2069,19 @@ async fn import_gitlab_mr(
         "open"
     };
 
+    let head_sha = [
+        mr.sha.as_deref(),
+        mr.diff_refs
+            .as_ref()
+            .and_then(|refs| refs.head_sha.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(|sha| {
+        let oid = gix::ObjectId::from_hex(sha.as_bytes()).ok()?;
+        (!oid.is_null()).then(|| oid.to_string())
+    });
+
     let model = rg_db::entities::pull_request::ActiveModel {
         id: sea_orm::NotSet,
         repo_id: Set(repo_id),
@@ -2043,10 +2098,10 @@ async fn import_gitlab_mr(
         reviewer_id: Set(None),
         head_branch: Set(mr.source_branch.clone()),
         base_branch: Set(mr.target_branch.clone()),
-        head_sha: Set(None),
+        head_sha: Set(head_sha),
         merge_strategy: Set(None),
         merge_commit_sha: Set(None),
-        head_repo_id: Set(mr.source_project_id),
+        head_repo_id: Set(None),
         milestone_id: Set(milestone_id),
         labels: Set(labels_json),
         created_at: Set(parse_datetime_or_now(&mr.created_at)),

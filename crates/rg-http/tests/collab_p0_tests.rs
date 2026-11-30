@@ -679,6 +679,47 @@ async fn p07_a_changed_task_makes_the_context_stale_and_blocks_the_answer() {
 }
 
 #[tokio::test]
+async fn a_committed_question_replays_after_the_task_version_changes() {
+    let env = Env::new().await;
+    let sender = env.session(&env.owner_token, "sender").await;
+    let task = new_task(&env, &env.owner_token, &sender, json!({})).await;
+    let tid = task["id"].as_str().unwrap();
+    let requests = [
+        json!({"client_question_id": "explicit", "context": {"task_version": task["version"]}}),
+        json!({"client_question_id": "implicit"}),
+    ];
+    let mut created = Vec::new();
+    for request in &requests {
+        let (status, question) = ask(&env, tid, Some(&sender), request.clone()).await;
+        assert_eq!(status, 201, "{question}");
+        created.push(question);
+    }
+    let (status, updated) = env
+        .json(
+            Method::PATCH,
+            &env.url(&format!("/tasks/{tid}")),
+            &env.owner_token,
+            Some(&sender),
+            Some(json!({"expected_version": task["version"], "title": "Updated task"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{updated}");
+
+    for (request, original) in requests.into_iter().zip(created) {
+        let (status, replay) = ask(&env, tid, Some(&sender), request.clone()).await;
+        assert_eq!(status, 200, "{replay}");
+        assert_eq!(replay["id"], original["id"]);
+        assert_eq!(replay["context"], original["context"]);
+
+        let mut edited = request;
+        edited["body"] = json!("Different question");
+        let (status, rejected) = ask(&env, tid, Some(&sender), edited).await;
+        assert_eq!(status, 409, "{rejected}");
+        assert_eq!(rejected["error"]["code"], "IDEMPOTENCY_KEY_REUSED");
+    }
+}
+
+#[tokio::test]
 async fn p07_branch_head_decides_freshness_of_commit_context_or_says_unknown() {
     let env = Env::new().await;
     let first = env.push_tree(&env.repo, "feature", &[("a.txt", "1")], &[]);
@@ -954,12 +995,46 @@ async fn p09_packages_are_numbered_immutable_and_idempotent() {
     second["commit_sha"] = json!(sha);
     second["expected_task_version"] = json!(1);
     let (status, p2) = env
-        .json(Method::POST, &url, &env.owner_token, None, Some(second))
+        .json(
+            Method::POST,
+            &url,
+            &env.owner_token,
+            None,
+            Some(second.clone()),
+        )
         .await;
     assert_eq!(status, 201, "{p2}");
     assert_eq!(p2["revision"], 2);
     assert_eq!(p2["author_kind"], "user");
     assert_eq!(p2["commit_sha"], sha.as_str());
+
+    let (status, updated) = env
+        .json(
+            Method::PATCH,
+            &env.url(&format!("/tasks/{tid}")),
+            &env.owner_token,
+            Some(&a),
+            Some(json!({"expected_version": 1, "title": "Updated task"})),
+        )
+        .await;
+    assert_eq!(status, 200, "{updated}");
+    let (status, replay) = env
+        .json(
+            Method::POST,
+            &url,
+            &env.owner_token,
+            None,
+            Some(second.clone()),
+        )
+        .await;
+    assert_eq!(status, 200, "{replay}");
+    assert_eq!(replay, p2);
+    second["goal"] = json!("different goal");
+    let (status, refused) = env
+        .json(Method::POST, &url, &env.owner_token, None, Some(second))
+        .await;
+    assert_eq!(status, 409, "{refused}");
+    assert_eq!(refused["error"]["code"], "IDEMPOTENCY_KEY_REUSED");
 
     // Newest first; the earlier revision is unchanged.
     let (_, listed) = env

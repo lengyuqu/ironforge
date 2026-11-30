@@ -211,17 +211,6 @@ impl PipelineRunner {
                 pipeline_failed = true;
                 continue;
             }
-            if pipeline_failed {
-                if !pipeline_ops::update_embedded_stage_status(
-                    &self.db, stage.id, "skipped", None, None,
-                )
-                .await?
-                {
-                    return Ok(());
-                }
-                continue;
-            }
-
             // Mark stage as running
             let stage_start = chrono::Utc::now().naive_utc();
             if !pipeline_ops::update_embedded_stage_status(
@@ -238,6 +227,7 @@ impl PipelineRunner {
 
             let mut stage_failed = false;
             let jobs = pipeline_ops::list_jobs_by_stage(&self.db, stage.id).await?;
+            let stage_skipped = jobs.iter().all(|job| job.status == "skipped");
 
             for job in &jobs {
                 if !self.is_running().await? {
@@ -311,7 +301,12 @@ impl PipelineRunner {
                             stage_failed = true;
                         }
                         if !pipeline_ops::finish_internal_job(
-                            &self.db, job.id, status, exit_code, &log,
+                            &self.db,
+                            job.id,
+                            status,
+                            exit_code,
+                            &log,
+                            self.collect_step_outputs(job).await?,
                         )
                         .await?
                         {
@@ -329,6 +324,7 @@ impl PipelineRunner {
                             "failed",
                             -1,
                             &format!("Runner error: {}", e),
+                            None,
                         )
                         .await?
                         {
@@ -339,7 +335,13 @@ impl PipelineRunner {
             }
 
             let stage_end = chrono::Utc::now().naive_utc();
-            let stage_status = if stage_failed { "failed" } else { "success" };
+            let stage_status = if stage_failed {
+                "failed"
+            } else if pipeline_failed && stage_skipped {
+                "skipped"
+            } else {
+                "success"
+            };
             if !pipeline_ops::update_embedded_stage_status(
                 &self.db,
                 stage.id,
@@ -426,6 +428,42 @@ impl PipelineRunner {
             .is_some_and(|pipeline| pipeline.status == "running"))
     }
 
+    async fn collect_step_outputs(
+        &self,
+        job: &rg_db::entities::pipeline_job::Model,
+    ) -> Result<Option<String>> {
+        let Some(serde_json::Value::Array(steps)) = pipeline_ops::declared_steps(job) else {
+            return Ok(None);
+        };
+        let workspace = self.workspace_path().join(".ironforge-outputs");
+        let mut outputs = HashMap::new();
+        for (index, step) in steps.iter().enumerate() {
+            let Some(id) = step["id"].as_str() else {
+                continue;
+            };
+            let Ok(content) =
+                tokio::fs::read_to_string(workspace.join(format!("step-{index}.outputs"))).await
+            else {
+                continue;
+            };
+            match crate::step_output::parse_github_output(&content) {
+                Ok(values) => {
+                    outputs.extend(
+                        values
+                            .into_iter()
+                            .map(|(key, value)| (format!("{id}.{key}"), value)),
+                    );
+                }
+                Err(error) => {
+                    tracing::warn!(job_id = job.id, step_id = id, %error, "invalid step output")
+                }
+            }
+        }
+        Ok((!outputs.is_empty())
+            .then(|| serde_json::to_string(&outputs))
+            .transpose()?)
+    }
+
     /// Run a single job.
     ///
     /// - If `image` is provided and Docker is available: `docker run --rm <image> sh -c <script>`
@@ -471,9 +509,14 @@ impl PipelineRunner {
         } else {
             None
         };
-        let (job_environment, secret_values) = self
+        let (mut job_environment, secret_values) = self
             .job_environment(ci_job_token.as_deref(), variables)
             .await?;
+        let job = pipeline_ops::get_job(&self.db, job_id)
+            .await?
+            .context("job not found while preparing outputs")?;
+        job_environment
+            .extend(pipeline_ops::job_output_environment(&self.db, self.pipeline_id, &job).await?);
         let cache = cache_spec(cache_key, cache_paths, &job_environment)?;
         if let Some((key, _)) = &cache {
             if let Err(error) = self.restore_cache(key).await {
@@ -1180,19 +1223,20 @@ fn valid_environment_name(name: &str) -> bool {
 }
 
 fn is_reserved_ci_variable(name: &str) -> bool {
-    matches!(
-        name,
-        "CI" | "IRONFORGE"
-            | "CI_PIPELINE_ID"
-            | "CI_COMMIT_SHA"
-            | "CI_SHA"
-            | "CI_REF"
-            | "CI_EVENT"
-            | "CI_JOB_TOKEN"
-            | "CI_OIDC_TOKEN_URL"
-            | "HOME"
-            | "PATH"
-    )
+    name.starts_with(crate::condition::OUTPUT_ENV_PREFIX)
+        || matches!(
+            name,
+            "CI" | "IRONFORGE"
+                | "CI_PIPELINE_ID"
+                | "CI_COMMIT_SHA"
+                | "CI_SHA"
+                | "CI_REF"
+                | "CI_EVENT"
+                | "CI_JOB_TOKEN"
+                | "CI_OIDC_TOKEN_URL"
+                | "HOME"
+                | "PATH"
+        )
 }
 
 #[cfg(test)]

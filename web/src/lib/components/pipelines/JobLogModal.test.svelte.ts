@@ -76,7 +76,7 @@ describe('JobLogModal.svelte', () => {
     captured?.onStatus?.('connected');
     expect(await screen.findByText('pipeline.log_live')).toHaveClass('connected');
 
-    captured?.onLog('hello\n');
+    captured?.onLog('hello');
     captured?.onLog('world');
     await waitFor(() =>
       expect(document.querySelector('.log-content')).toHaveTextContent('hello world')
@@ -87,6 +87,21 @@ describe('JobLogModal.svelte', () => {
 
     captured?.onStatus?.('closed');
     expect(await screen.findByText('pipeline.log_closed')).toBeInTheDocument();
+  });
+
+  it('appends to the preloaded log with a newline without restarting the stream', async () => {
+    render(JobLogModal, { job: makeJob(), onClose: () => {} });
+    expect(connectSpy).toHaveBeenCalledWith(100, 2);
+
+    captured?.onStatus?.('connected');
+    captured?.onLog('step 3\nstep 4');
+    await waitFor(() => {
+      expect(document.querySelector('.log-content')?.textContent).toBe('step 1\nstep 2\nstep 3\nstep 4');
+    });
+
+    expect(connectSpy).toHaveBeenCalledTimes(1);
+    expect(disconnectSpy).not.toHaveBeenCalled();
+    expect(screen.getByText('pipeline.log_live')).toBeInTheDocument();
   });
 
   it('ignores empty chunks so the rendered log is untouched', async () => {

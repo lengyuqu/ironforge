@@ -2,6 +2,8 @@
 // touches the DOM, so the rules are unit-testable.
 import type { CollabDecision } from '$lib/api/collaboration';
 import type { PipelineEvidence, WorkPackage } from '$lib/api/collabDecisions';
+import { ApiError } from '$lib/api/_base.svelte';
+import { newClientId } from './collaboration';
 
 export const MAX_TITLE_CHARS = 200;
 export const MAX_RATIONALE_BYTES = 16 * 1024;
@@ -35,6 +37,33 @@ export function replacementCandidates(target: Pick<CollabDecision, 'id' | 'seque
 const DECISION_RELOAD_CODES = new Set(['VERSION_CONFLICT', 'DECISION_ALREADY_CHANGED', 'DECISION_CYCLE', 'REPLACEMENT_NOT_NEWER']);
 export function decisionNeedsReload(code: string | undefined): boolean {
   return code !== undefined && DECISION_RELOAD_CODES.has(code);
+}
+
+/** Retain the exact request while its outcome is unknown, including its context version. */
+export function createCollabSubmission<Payload>() {
+  let pending: { draft: string; payload: Payload } | null = null;
+
+  return {
+    prepare(draft: readonly unknown[], build: (key: string) => Payload): Payload {
+      const fingerprint = JSON.stringify(draft);
+      if (!pending || pending.draft !== fingerprint) {
+        pending = { draft: fingerprint, payload: build(newClientId()) };
+      }
+      return pending.payload;
+    },
+    clear() {
+      pending = null;
+    },
+    fail(error: unknown) {
+      if (
+        error instanceof ApiError &&
+        error.status >= 400 && error.status < 500 &&
+        error.status !== 408 && error.status !== 429
+      ) {
+        pending = null;
+      }
+    },
+  };
 }
 
 /** Option labels as the server will see them: trimmed, blanks dropped. */

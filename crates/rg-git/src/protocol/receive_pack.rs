@@ -10,6 +10,7 @@ use anyhow::{Context, Result};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 
 use crate::pkt_line::{read_pkt_line, write_flush, write_pkt_line, PktLine};
+use crate::ref_updates::RefUpdateGuard;
 use crate::secret_scan;
 use crate::sideband;
 
@@ -87,8 +88,8 @@ where
 ///
 /// The validator receives the parsed ref update commands before pack indexing
 /// and before any ref is written. It can mark individual updates as `error`
-/// while leaving allowed updates as `ok`. `on_applied` observes those results
-/// before the transport writes the status report back to the client.
+/// while leaving allowed updates as `ok`. `on_applied` can enqueue a hook
+/// before the write guard is released and the status report is sent.
 pub async fn handle_receive_pack_stream_with_rejections<S>(
     repo_path: &Path,
     stream: &mut S,
@@ -96,7 +97,7 @@ pub async fn handle_receive_pack_stream_with_rejections<S>(
     require_signed_refs: Vec<String>,
     writable_refs: Option<Vec<String>>,
     on_delete: Option<&BranchDeleter<'_>>,
-    on_applied: impl FnOnce(&[RefUpdate]),
+    on_applied: impl FnOnce(&mut RefUpdateGuard, &[RefUpdate]),
 ) -> Result<Vec<RefUpdate>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -132,6 +133,7 @@ where
 }
 
 /// Handle receive-pack for HTTP mode with a caller-provided pre-receive validator.
+#[allow(clippy::too_many_arguments)]
 pub async fn handle_receive_pack_http_with_rejections<R, W>(
     repo_path: &Path,
     reader: R,
@@ -140,6 +142,7 @@ pub async fn handle_receive_pack_http_with_rejections<R, W>(
     require_signed_refs: Vec<String>,
     writable_refs: Option<Vec<String>>,
     on_delete: Option<&BranchDeleter<'_>>,
+    on_applied: impl FnOnce(&mut RefUpdateGuard, &[RefUpdate]),
 ) -> Result<Vec<RefUpdate>>
 where
     R: AsyncRead + Unpin,
@@ -154,6 +157,7 @@ where
         &require_signed_refs,
         writable_refs.as_deref(),
         on_delete,
+        on_applied,
     )
     .await?;
     send_response(&mut writer, &results).await?;
@@ -190,7 +194,7 @@ async fn do_receive_pack_stream_with_rejections<S>(
     require_signed_refs: Vec<String>,
     writable_refs: Option<Vec<String>>,
     on_delete: Option<&BranchDeleter<'_>>,
-    on_applied: impl FnOnce(&[RefUpdate]),
+    on_applied: impl FnOnce(&mut RefUpdateGuard, &[RefUpdate]),
 ) -> Result<Vec<RefUpdate>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -211,11 +215,11 @@ where
             &require_signed_refs,
             writable_refs.as_deref(),
             on_delete,
+            on_applied,
         )
         .await?
     };
 
-    on_applied(&results);
     send_response(stream, &results).await?;
     Ok(results)
 }
@@ -310,7 +314,7 @@ async fn process_push<R: AsyncRead + Unpin>(
     repo_path: &Path,
     reader: &mut BufReader<R>,
 ) -> Result<Vec<RefUpdate>> {
-    process_push_with_rejections(repo_path, reader, &[], &[], None, None).await
+    process_push_with_rejections(repo_path, reader, &[], &[], None, None, |_, _| {}).await
 }
 
 async fn process_push_with_rejections<R>(
@@ -320,6 +324,7 @@ async fn process_push_with_rejections<R>(
     require_signed_refs: &[String],
     writable_refs: Option<&[String]>,
     on_delete: Option<&BranchDeleter<'_>>,
+    on_applied: impl FnOnce(&mut RefUpdateGuard, &[RefUpdate]),
 ) -> Result<Vec<RefUpdate>>
 where
     R: AsyncRead + Unpin,
@@ -495,6 +500,7 @@ where
 
     // Update the refs. Deletions go through the caller's guard, which applies
     // the same policy as `DELETE /repos/{o}/{n}/branches/{x}`.
+    let mut ref_order = RefUpdateGuard::acquire(repo_path).await;
     for update in &mut updates {
         if update.status != "ok" {
             continue;
@@ -528,6 +534,7 @@ where
         }
     }
 
+    on_applied(&mut ref_order, &updates);
     Ok(updates)
 }
 

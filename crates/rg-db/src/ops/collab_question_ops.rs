@@ -170,24 +170,47 @@ pub async fn list_page<C: ConnectionTrait>(
         .context("db: list questions")
 }
 
-/// Open questions of a repository, oldest first, for inbox projections. The
-/// caller filters by recipient in `condition`.
+fn open_questions(repo_id: i64, condition: Condition) -> Select<QuestionEntity> {
+    QuestionEntity::find()
+        .filter(collab_question::Column::RepoId.eq(repo_id))
+        .filter(collab_question::Column::Status.eq(status::OPEN))
+        .filter(condition)
+}
+
+/// Open questions of a repository, oldest first, for diagnosis and escalation.
 pub async fn list_open(
     db: &DatabaseConnection,
     repo_id: i64,
     condition: Condition,
     limit: u64,
 ) -> Result<Vec<Question>> {
-    QuestionEntity::find()
-        .filter(collab_question::Column::RepoId.eq(repo_id))
-        .filter(collab_question::Column::Status.eq(status::OPEN))
-        .filter(condition)
+    open_questions(repo_id, condition)
         .order_by_asc(collab_question::Column::CreatedAt)
         .order_by_asc(collab_question::Column::Id)
         .limit(limit)
         .all(db)
         .await
         .context("db: list open questions")
+}
+
+/// Open inbox questions, ordered like the assembled inbox before limiting.
+pub async fn list_open_for_inbox(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    condition: Condition,
+    since: Option<DateTime<Utc>>,
+    limit: u64,
+) -> Result<Vec<Question>> {
+    open_questions(repo_id, condition)
+        .filter(
+            Condition::all().add_option(since.map(|at| collab_question::Column::CreatedAt.gt(at))),
+        )
+        .order_by_desc(collab_question::Column::CreatedAt)
+        .order_by_asc(collab_question::Column::Id)
+        .limit(limit)
+        .all(db)
+        .await
+        .context("db: list open inbox questions")
 }
 
 /// Answered questions created by one actor, newest answer first.

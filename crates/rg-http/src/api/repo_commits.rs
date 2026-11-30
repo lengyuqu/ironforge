@@ -20,7 +20,7 @@ use rg_core::error::CoreError;
 use rg_core::repo::service::{BatchCommitError, BatchCommitOptions, BatchCommitReport, BatchEdit};
 
 use crate::api::auth::{ensure_token_may_write_branch, extract_claims};
-use crate::api::repo_content::{dry_run_requested, get_latest_commit_sha, run_blocking};
+use crate::api::repo_content::dry_run_requested;
 use crate::error::AppError;
 use crate::AppState;
 
@@ -172,6 +172,8 @@ pub async fn create_commit(
     let dry_run = dry_run_requested(&headers, req.dry_run);
 
     let (commit_name, commit_email) = rg_core::agent::commit_identity(&user);
+    let repo_path = state.repo_root.join(format!("{owner}/{repo}.git"));
+    let mut ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&repo_path).await;
 
     match rg_core::repo::service::commit_batch(
         &state.db,
@@ -197,32 +199,18 @@ pub async fn create_commit(
         }
         Ok(report) => {
             let commit_sha = report.commit_sha.clone().unwrap_or_default();
-            let repo_path = state.repo_root.join(format!("{}/{}.git", owner, repo));
-            let hook_repo_path = repo_path.clone();
-            let hook_branch = report.branch.clone();
-            // The commit already landed; a failure to re-read the tip must not
-            // turn that into an error the client would retry.
-            let new_sha = run_blocking(move || get_latest_commit_sha(&repo_path, &hook_branch))
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(error = %e, "could not resolve new commit sha after write");
-                    String::new()
-                });
-            let new_sha = if new_sha.is_empty() {
-                commit_sha.clone()
-            } else {
-                new_sha
-            };
             crate::api::repo_content::announce_branch_move(
+                &mut ref_order,
                 &state,
                 &owner,
                 &repo,
-                hook_repo_path,
+                repo_path,
                 &report.branch,
                 Some(report.tip_before.clone()),
-                &new_sha,
+                &commit_sha,
                 user.id,
             );
+            drop(ref_order);
             crate::api::audit::record_write(
                 &state.db,
                 user.id,
@@ -235,7 +223,7 @@ pub async fn create_commit(
                     "branch": report.branch,
                     "files": report.files.len(),
                     "paths": report.files.iter().map(|f| f.path.clone()).collect::<Vec<_>>(),
-                    "commit_sha": new_sha,
+                    "commit_sha": commit_sha,
                     "before": report.tip_before,
                 }),
             )

@@ -28,7 +28,7 @@ const session = (over: Partial<CollabSession> = {}): CollabSession => ({
 
 const onCreated = vi.fn();
 function mount(sessions: CollabSession[] = []) {
-  render(NewQuestionForm, { props: { owner: 'alice', repo: 'demo', taskId: 't1', taskVersion: 4, sessions, onCreated } });
+  return render(NewQuestionForm, { props: { owner: 'alice', repo: 'demo', taskId: 't1', taskVersion: 4, sessions, onCreated } });
 }
 async function open() {
   await fireEvent.click(screen.getByRole('button', { name: 'collab_decisions.question.ask' }));
@@ -118,6 +118,39 @@ describe('NewQuestionForm.svelte', () => {
     expect(b.client_question_id).not.toBe(a.client_question_id);
     expect(a.context.task_version).toBe(4);
     expect(b.context.task_version).toBe(8);
+  });
+
+  it('retries an unchanged question with its original key and version after losing the response', async () => {
+    createQuestion.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const form = mount();
+    await open();
+    await fill();
+    await fireEvent.click(send());
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to fetch');
+
+    await form.rerender({ taskVersion: 8 });
+    await fireEvent.click(send());
+    expect(createQuestion).toHaveBeenCalledTimes(2);
+    expect(createQuestion.mock.calls[1][3]).toEqual(createQuestion.mock.calls[0][3]);
+    expect(createQuestion.mock.calls[1][3].context.task_version).toBe(4);
+  });
+
+  it('starts a new request if the question is edited after losing the response', async () => {
+    createQuestion.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const form = mount();
+    await open();
+    await fill();
+    await fireEvent.click(send());
+    await screen.findByRole('alert');
+
+    await form.rerender({ taskVersion: 8 });
+    await fill('Which DB?', 'A revised question.');
+    await fireEvent.click(send());
+    expect(createQuestion).toHaveBeenCalledTimes(2);
+    const [first, revised] = createQuestion.mock.calls.map((call) => call[3]);
+    expect(revised.client_question_id).not.toBe(first.client_question_id);
+    expect(revised.body).toBe('A revised question.');
+    expect(revised.context.task_version).toBe(8);
   });
 
   it('shows a permission error as given and keeps the draft', async () => {

@@ -58,9 +58,8 @@ pub struct StepConfig {
     pub run: Option<String>,
     /// Action to invoke.
     pub uses: Option<String>,
-    /// Step condition, **unevaluated**. The executor will evaluate it at
-    /// runtime once CI-203 lands; until then the flattened `script` has
-    /// already applied it at conversion time.
+    /// The declared step condition. Output-dependent expressions are compiled
+    /// into the script for evaluation immediately before this step executes.
     pub condition: Option<String>,
     pub env: HashMap<String, String>,
     pub with: HashMap<String, String>,
@@ -73,6 +72,9 @@ pub struct JobConfig {
     /// `script`; `Some` for a job converted from a Gitea workflow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub steps: Option<Vec<StepConfig>>,
+    /// Scope and output declarations derived from a Gitea workflow.
+    #[serde(skip)]
+    pub workflow: Option<rg_db::ops::pipeline_ops::WorkflowJob>,
     /// Which stage this job belongs to.
     pub stage: Option<String>,
 
@@ -94,7 +96,7 @@ pub struct JobConfig {
     #[serde(default)]
     pub when: Option<String>,
 
-    /// Static job condition evaluated against CI context before scheduling.
+    /// Job condition evaluated against available CI context before scheduling.
     #[serde(default, rename = "if", alias = "condition")]
     pub condition: Option<String>,
 

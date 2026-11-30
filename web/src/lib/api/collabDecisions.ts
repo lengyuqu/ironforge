@@ -18,7 +18,7 @@ const base = (owner: string, repo: string) =>
 // ── Decisions ────────────────────────────────────────
 
 export interface CreateDecisionInput {
-  /** Idempotency key; a new one for every new attempt. */
+  /** Idempotency key shared by retries of the same request. */
   client_decision_id: string;
   /** 1–200 characters. */
   title: string;

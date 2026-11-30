@@ -59,13 +59,8 @@ pub struct PollJobResponse {
     stage_id: i64,
     name: String,
     script: Vec<String>,
-    /// Declared steps, when the job came from a workflow that has them. A
-    /// runner that receives this executes per step (and can collect
-    /// `$GITHUB_OUTPUT`); absent means the flattened `script` is all there is.
-    ///
-    /// Passed through as raw JSON on purpose: `rg-http` does not depend on the
-    /// CI engine, and re-encoding through a local type would let an internal
-    /// rename silently change the wire format. The stored JSON is the contract.
+    /// Declared steps identify output files produced by the executable
+    /// `script`. Older runners continue to receive the same array shape.
     #[serde(skip_serializing_if = "Option::is_none")]
     steps: Option<serde_json::Value>,
     image: Option<String>,
@@ -390,6 +385,23 @@ pub async fn poll_job(
                     variables.insert("IRONFORGE".into(), serde_json::json!("true"));
                     variables.insert("CI_PIPELINE_ID".into(), serde_json::json!(pipeline_id));
                     if let Some(pipeline) = &pipeline {
+                        variables.retain(|name, _| {
+                            !name.starts_with(rg_db::ops::pipeline_ops::OUTPUT_ENV_PREFIX)
+                        });
+                        match rg_db::ops::pipeline_ops::job_output_environment(
+                            &state.db,
+                            pipeline.id,
+                            &job,
+                        )
+                        .await
+                        {
+                            Ok(outputs) => variables.extend(
+                                outputs
+                                    .into_iter()
+                                    .map(|(name, value)| (name, serde_json::Value::String(value))),
+                            ),
+                            Err(error) => return Err(AppError::internal(error).into_response()),
+                        }
                         variables.insert(
                             "CI_COMMIT_SHA".into(),
                             serde_json::json!(pipeline.commit_sha),
@@ -422,16 +434,14 @@ pub async fn poll_job(
                         }
                     }
 
+                    let steps = rg_db::ops::pipeline_ops::declared_steps(&job);
                     let resp = PollJobResponse {
                         job_id: job.id,
                         pipeline_id,
                         stage_id: job.stage_id,
                         name: job.name,
                         script: job.script.lines().map(|s| s.to_string()).collect(),
-                        steps: job
-                            .steps_json
-                            .as_deref()
-                            .and_then(|json| serde_json::from_str(json).ok()),
+                        steps,
                         image: job.image,
                         variables: Some(serde_json::Value::Object(variables)),
                         cache_key: job.cache_key,

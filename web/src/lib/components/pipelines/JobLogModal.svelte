@@ -2,7 +2,7 @@
   // Job log viewer modal — shows a job's log with live WebSocket streaming
   // status (Live / Reconnecting / Closed / error) and the job's if-condition.
   // Self-contained: owns the WebSocket connection and auto-scrolls.
-  import { untrack } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import Modal from '$lib/components/Modal.svelte';
   import PipelineBadge from '$lib/components/PipelineBadge.svelte';
   import { connectJobLogWebSocket, disconnectJobLogWebSocket } from '$lib/api/client.svelte';
@@ -23,6 +23,7 @@
   // Snapshot the props once at mount: this modal is remounted per job, so
   // reacting to later prop changes is unnecessary.
   const initial = untrack(() => ({
+    jobId: job.id,
     log: job.log || '',
     error: initialError,
   }));
@@ -35,9 +36,11 @@
   let logStreamError = $state(failedToLoad ? initial.error : '');
   let logContentEl = $state<HTMLPreElement | null>(null);
 
-  function appendLogChunk(jobId: number, chunk: string) {
-    if (!chunk || job.id !== jobId) return;
-    logContent += chunk;
+  function appendLogChunk(chunk: string) {
+    if (!chunk) return;
+    // The server inserts a separator between stored chunks. Match that layout
+    // so initial logs, live chunks and catch-up chunks render identically.
+    logContent = logContent ? `${logContent}\n${chunk}` : chunk;
     requestAnimationFrame(() => {
       if (logContentEl) {
         logContentEl.scrollTop = logContentEl.scrollHeight;
@@ -50,10 +53,10 @@
     logStreamError = '';
     // Resume from the lines already rendered so the server replays
     // only the log output the client has not seen yet (Q6.1).
-    const since = logContent ? logContent.split('\n').length : 0;
+    const since = initial.log ? initial.log.split('\n').length : 0;
     connectJobLogWebSocket(
-      job.id,
-      (chunk) => appendLogChunk(job.id, chunk),
+      initial.jobId,
+      appendLogChunk,
       (status) => {
         logStreamStatus = status;
       },
@@ -72,7 +75,7 @@
     onClose();
   }
 
-  $effect(() => {
+  onMount(() => {
     if (failedToLoad) return;
     startLogStream();
     return () => disconnectJobLogWebSocket();

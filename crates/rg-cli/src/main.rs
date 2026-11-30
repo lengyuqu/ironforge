@@ -1973,7 +1973,10 @@ async fn main() -> anyhow::Result<()> {
             token,
             auth_token,
         } => {
-            use reqwest::header;
+            use rg_runner::{
+                collect_step_outputs, download_workspace, finish_job, job_variables, poll_job,
+                start_job, upload_log, wait_for_job_stop,
+            };
 
             let client = reqwest::Client::new();
 
@@ -2015,58 +2018,63 @@ async fn main() -> anyhow::Result<()> {
 
             eprintln!("Runner started: server={}, id={}", server, runner_id);
 
-            // ── Main poll loop ─────────────────────────────
-            let auth_header = format!("Bearer {}", token);
             loop {
-                // 1. Poll for job
-                let poll_resp = client
-                    .get(format!(
-                        "{}/api/v1/runners/{}/jobs/poll?timeout=30",
-                        server, runner_id
-                    ))
-                    .header(header::AUTHORIZATION, &auth_header)
-                    .send()
-                    .await;
-
-                let job: serde_json::Value = match poll_resp {
-                    Ok(r) if r.status() == reqwest::StatusCode::NO_CONTENT => {
-                        continue;
-                    }
-                    Ok(r) => r.json().await?,
-                    Err(e) => {
-                        eprintln!("Poll error: {}, retrying in 5s", e);
+                let job = match poll_job(&client, &server, runner_id, &token).await {
+                    Ok(Some(job)) => job,
+                    Ok(None) => continue,
+                    Err(error) => {
+                        eprintln!("Poll error: {error}, retrying in 5s");
                         tokio::time::sleep(std::time::Duration::from_secs(5)).await;
                         continue;
                     }
                 };
+                let job_id = job.job_id;
+                eprintln!("Got job {job_id}: {}", job.name);
+                if !start_job(&client, &server, runner_id, job_id, &token).await {
+                    finish_job(
+                        &client, &server, runner_id, job_id, &token, "failure", -1, None,
+                    )
+                    .await;
+                    continue;
+                }
 
-                let job_id = job["job_id"]
-                    .as_i64()
-                    .ok_or_else(|| anyhow::anyhow!("invalid poll response"))?;
-                let script: Vec<&str> = job["script"]
-                    .as_array()
-                    .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
-                    .unwrap_or_default();
-                let image = job["image"].as_str();
-
-                eprintln!("Got job {}: {}", job_id, job["name"].as_str().unwrap_or(""));
-
-                let job_url = format!("{server}/api/v1/runners/{runner_id}/jobs/{job_id}");
-                let started = client
-                    .post(format!("{job_url}/start"))
-                    .header(header::AUTHORIZATION, &auth_header)
-                    .send()
-                    .await
-                    .is_ok_and(|response| response.status().is_success());
-
-                let script_str = script.join("\n");
-                let container =
-                    image.map(|image| (image, rg_ci_isolation::process::container_name(job_id)));
+                // Native jobs retain the original runner directory. Workflow
+                // jobs need a checkout isolated from the caller and other jobs.
+                let workspace = if job.steps.is_some() {
+                    match download_workspace(&client, &server, runner_id, job_id, &token).await {
+                        Ok(workspace) => Some(workspace),
+                        Err(error) => {
+                            upload_log(
+                                &client,
+                                &server,
+                                runner_id,
+                                job_id,
+                                &token,
+                                &format!("Failed to prepare job workspace: {error}"),
+                            )
+                            .await;
+                            finish_job(
+                                &client, &server, runner_id, job_id, &token, "failure", -1, None,
+                            )
+                            .await;
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let workdir = workspace.as_ref().map(|workspace| workspace.path());
+                let script = job.script.join("\n");
+                let variables = job_variables(job.variables.as_ref());
+                let container = job
+                    .image
+                    .as_deref()
+                    .map(|image| (image, rg_ci_isolation::process::container_name(job_id)));
                 let execution = async {
                     if let Some((image, ref name)) = container {
-                        run_job_docker(image, &script_str, name).await
+                        run_job_docker(image, &script, name, &variables, workdir).await
                     } else if host_runner_allowed() {
-                        run_job_local(&script_str).await
+                        run_job_local(&script, &variables, workdir).await
                     } else {
                         (
                             1,
@@ -2077,45 +2085,43 @@ async fn main() -> anyhow::Result<()> {
                         )
                     }
                 };
-                let outcome = if started {
-                    tokio::select! {
-                        biased;
-                        _ = wait_for_external_job_stop(&client, &job_url, &auth_header) => None,
-                        result = execution => Some(result),
-                    }
-                } else {
-                    Some((-1, "Runner could not start the assigned job".to_string()))
+                let outcome = tokio::select! {
+                    biased;
+                    _ = wait_for_job_stop(&client, &server, runner_id, job_id, &token) => None,
+                    result = execution => Some(result),
                 };
-                let (status, exit_code) = if let Some((exit_code, log)) = outcome {
-                    let _ = client
-                        .post(format!("{job_url}/log"))
-                        .header(header::AUTHORIZATION, &auth_header)
-                        .body(log)
-                        .send()
-                        .await;
-
-                    let status = if exit_code == 0 { "success" } else { "failure" };
-                    (status, exit_code)
-                } else {
-                    if let Some((_, ref name)) = container {
-                        if !rg_ci_isolation::process::remove_container(name).await {
+                let Some((exit_code, log)) = outcome else {
+                    if let Some((_, name)) = container {
+                        if !rg_ci_isolation::process::remove_container(&name).await {
                             anyhow::bail!("could not confirm canceled container {name} stopped");
                         }
                     }
-                    ("canceled", -1)
+                    finish_job(
+                        &client, &server, runner_id, job_id, &token, "canceled", -1, None,
+                    )
+                    .await;
+                    continue;
                 };
 
-                let _ = client
-                    .post(format!("{job_url}/finish"))
-                    .header(header::AUTHORIZATION, &auth_header)
-                    .json(&serde_json::json!({"status": status, "exit_code": exit_code}))
-                    .send()
-                    .await;
+                let outputs = match workdir {
+                    Some(path) => collect_step_outputs(path, job.steps.as_deref(), job_id).await,
+                    None => Default::default(),
+                };
+                upload_log(&client, &server, runner_id, job_id, &token, &log).await;
+                let status = if exit_code == 0 { "success" } else { "failure" };
+                finish_job(
+                    &client,
+                    &server,
+                    runner_id,
+                    job_id,
+                    &token,
+                    status,
+                    exit_code,
+                    (!outputs.is_empty()).then_some(&outputs),
+                )
+                .await;
 
-                eprintln!(
-                    "Job {} finished: status={}, exit_code={}",
-                    job_id, status, exit_code
-                );
+                eprintln!("Job {job_id} finished: status={status}, exit_code={exit_code}");
             }
         }
 
@@ -2861,11 +2867,12 @@ async fn run_serve(
     let http_handle = tokio::spawn(async move {
         let start_ssh = |state| {
             tokio::spawn(async move {
-                let post_push = move |push: rg_ssh::CompletedPush| {
+                let post_push = move |ref_order: &mut rg_git::ref_updates::RefUpdateGuard,
+                                      push: rg_ssh::CompletedPush| {
                     rg_http::spawn_post_push_hooks(
+                        ref_order,
                         &state,
-                        &push.owner,
-                        &push.repo,
+                        (&push.owner, &push.repo),
                         push.repo_path,
                         push.ref_updates,
                         push.actor_id,
@@ -2892,33 +2899,12 @@ async fn run_serve(
     Ok(())
 }
 
-async fn wait_for_external_job_stop(client: &reqwest::Client, job_url: &str, auth_header: &str) {
-    let url = format!("{job_url}/start");
-    loop {
-        if let Ok(response) = client
-            .get(&url)
-            .header(reqwest::header::AUTHORIZATION, auth_header)
-            .timeout(std::time::Duration::from_secs(3))
-            .send()
-            .await
-        {
-            match response.status() {
-                reqwest::StatusCode::CONFLICT
-                | reqwest::StatusCode::FORBIDDEN
-                | reqwest::StatusCode::UNAUTHORIZED => return,
-                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED => {
-                    // Older servers only expose POST on this path.
-                    std::future::pending::<()>().await;
-                }
-                _ => {}
-            }
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-    }
-}
-
 /// Execute a job script locally via platform-appropriate shell.
-async fn run_job_local(script: &str) -> (i32, String) {
+async fn run_job_local(
+    script: &str,
+    variables: &[(String, String)],
+    workspace: Option<&std::path::Path>,
+) -> (i32, String) {
     #[cfg(unix)]
     let mut command = {
         let mut command = tokio::process::Command::new("sh");
@@ -2933,6 +2919,10 @@ async fn run_job_local(script: &str) -> (i32, String) {
         command
     };
 
+    command.envs(variables.iter().map(|(key, value)| (key, value)));
+    if let Some(workspace) = workspace {
+        command.current_dir(workspace).env("HOME", workspace);
+    }
     match rg_ci_isolation::process::job_output(&mut command).await {
         Ok(o) => {
             let code = o.status.code().unwrap_or(-1);
@@ -2969,7 +2959,13 @@ fn host_runner_allowed() -> bool {
 /// on the host shell just because the Docker daemon is down. The other two
 /// runners (the `rg-ci` PipelineRunner and the `rg-runner` daemon) already
 /// behave this way — this inline runner was the odd one out.
-async fn run_job_docker(image: &str, script: &str, name: &str) -> (i32, String) {
+async fn run_job_docker(
+    image: &str,
+    script: &str,
+    name: &str,
+    variables: &[(String, String)],
+    workspace: Option<&std::path::Path>,
+) -> (i32, String) {
     // Check if Docker is available
     let docker_check = tokio::process::Command::new("docker")
         .arg("info")
@@ -3013,18 +3009,20 @@ async fn run_job_docker(image: &str, script: &str, name: &str) -> (i32, String) 
         name.to_string(),
     ];
     args.extend(rg_ci_isolation::DockerLimits::default().hardening_args());
-    // `--` ends option parsing so the validated image cannot be mistaken for a
-    // flag even if a future Docker version accepts new options.
-    args.push("--".to_string());
-    args.extend([
-        image.to_string(),
-        "sh".to_string(),
-        "-c".to_string(),
-        script.to_string(),
-    ]);
-
+    if let Some(workspace) = workspace {
+        args.extend([
+            "-v".to_owned(),
+            format!("{}:/workspace", workspace.display()),
+            "-w".to_owned(),
+            "/workspace".to_owned(),
+        ]);
+    }
     let mut command = tokio::process::Command::new("docker");
     command.args(&args);
+    let script = rg_ci_isolation::process::docker_job_script(&mut command, variables, script);
+    // `--` ends option parsing so the validated image cannot be mistaken for a
+    // flag even if a future Docker version accepts new options.
+    command.args(["--", image, "sh", "-c", &script]);
     let output = rg_ci_isolation::process::job_output(&mut command).await;
 
     match output {

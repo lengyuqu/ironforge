@@ -149,6 +149,24 @@ describe('DecisionPanel.svelte', () => {
     expect(second.context.task_version).toBe(9);
   });
 
+  it('retries creating a decision with the original payload after an ambiguous server error', async () => {
+    createDecision.mockRejectedValueOnce(new ApiError('service unavailable', 503));
+    const panel = mount();
+    await openForm();
+    const [titleBox, rationaleBox] = screen.getAllByRole('textbox');
+    await fireEvent.input(titleBox, { target: { value: 'T' } });
+    await fireEvent.input(rationaleBox, { target: { value: 'R' } });
+    const submit = () => screen.getByRole('button', { name: 'collab_decisions.panel.save' });
+    await fireEvent.click(submit());
+    expect(await screen.findByRole('alert')).toHaveTextContent('service unavailable');
+
+    await panel.rerender({ taskVersion: 8 });
+    await fireEvent.click(submit());
+    expect(createDecision).toHaveBeenCalledTimes(2);
+    expect(createDecision.mock.calls[1][3]).toEqual(createDecision.mock.calls[0][3]);
+    expect(createDecision.mock.calls[1][3].context.task_version).toBe(3);
+  });
+
   it('renders hostile client text as inert text', async () => {
     const hostile = '<img src=x onerror="window.__pwnedD=1"><script>window.__pwnedD=1</script>';
     mount({ decisions: [decision({ title: hostile })], questions: [question({ title: hostile })] });
@@ -215,7 +233,7 @@ describe('DecisionPanel.svelte', () => {
     expect(screen.queryByTestId('change-form')).toBeNull();
   });
 
-  it('keeps the form after a failed attempt and uses a different key next time', async () => {
+  it('retries a decision change with the same key after an ambiguous server error', async () => {
     changeDecision.mockRejectedValueOnce(new ApiError('boom', 500)).mockResolvedValue(decision());
     mount();
     await fireEvent.click(screen.getByRole('button', { name: 'collab_decisions.panel.revoke' }));
@@ -225,7 +243,7 @@ describe('DecisionPanel.svelte', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('boom');
     await fireEvent.click(submit());
     await waitFor(() => expect(changeDecision).toHaveBeenCalledTimes(2));
-    expect(changeDecision.mock.calls[1][3].client_change_id).not.toBe(changeDecision.mock.calls[0][3].client_change_id);
+    expect(changeDecision.mock.calls[1][3]).toEqual(changeDecision.mock.calls[0][3]);
   });
 
   it('marks a stale active decision and does not hide it', () => {

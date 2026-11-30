@@ -66,6 +66,7 @@ pub mod ops;
 pub mod pick;
 pub mod pkt_line;
 pub mod protocol;
+pub mod ref_updates;
 pub mod secret_scan;
 pub mod sideband;
 

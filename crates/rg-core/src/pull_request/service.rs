@@ -391,91 +391,86 @@ pub async fn update_pr(
     milestone_id: Option<Option<i64>>,
     actor_id: i64,
 ) -> CoreResult<PullRequest> {
-    let mut pr = get_pr(db, owner, repo_name, number).await?;
-    let previous_state = pr.state.clone();
-    let previous_draft = pr.is_draft;
-
-    if let Some(t) = title {
-        if t.trim().is_empty() {
-            return Err(CoreError::InvalidInput("PR title cannot be empty".into()));
-        }
-        pr.title = t;
+    let existing = get_pr(db, owner, repo_name, number).await?;
+    if title
+        .as_deref()
+        .is_some_and(|title| title.trim().is_empty())
+    {
+        return Err(CoreError::InvalidInput("PR title cannot be empty".into()));
     }
-    if let Some(b) = body {
-        pr.body = Some(b);
-    }
-    if let Some(m) = milestone_id {
-        // A non-null milestone must exist and belong to the PR's repo (A4).
-        if let Some(id) = m {
-            let owned = rg_db::ops::milestone_ops::find_by_id(db, id)
-                .await?
-                .map(|ms| ms.repo_id == pr.repo_id)
-                .unwrap_or(false);
-            if !owned {
-                return Err(CoreError::InvalidInput(
-                    "milestone not found in this repository".into(),
-                ));
-            }
-        }
-        pr.milestone_id = m;
-    }
-    if let Some(draft) = is_draft {
-        if pr.state != "open" {
+    // A non-null milestone must exist and belong to the PR's repo (A4).
+    if let Some(Some(id)) = milestone_id {
+        let owned = rg_db::ops::milestone_ops::find_by_id(db, id)
+            .await?
+            .is_some_and(|ms| ms.repo_id == existing.repo_id);
+        if !owned {
             return Err(CoreError::InvalidInput(
-                "only an open pull request can change draft status".into(),
+                "milestone not found in this repository".into(),
             ));
         }
-        pr.is_draft = draft;
     }
-    // Computed before the state change and kept for the event block below: the
-    // `pull_request.closed` event is written *after* the row is actually
-    // updated, so it must not be built here.
-    let was_open = pr.state == "open";
-    if let Some(s) = &state {
-        match s.as_str() {
-            "open" | "closed" | "merged" => {
-                pr.state = s.clone();
-                if s != "open" {
-                    pr.auto_merge_enabled = false;
-                }
-                if s == "closed" && pr.closed_at.is_none() {
-                    pr.closed_at = Some(Utc::now());
-                }
-            }
-            _ => return Err(CoreError::InvalidInput(format!("invalid PR state: {}", s))),
+    match state.as_deref() {
+        None | Some("open" | "closed") => {}
+        Some("merged") => {
+            return Err(CoreError::InvalidInput(
+                "use the merge endpoint to merge a pull request".into(),
+            ));
+        }
+        Some(state) => {
+            return Err(CoreError::InvalidInput(format!(
+                "invalid PR state: {state}"
+            )));
         }
     }
 
-    pr.updated_at = Utc::now();
-
-    // `Model -> ActiveModel` marks fields as `Unchanged`; explicitly mark the
-    // mutable PR metadata so SeaORM actually emits an UPDATE.
-    let final_title = pr.title.clone();
-    let final_body = pr.body.clone();
-    let final_state = pr.state.clone();
-    let final_is_draft = pr.is_draft;
-    let final_auto_merge_enabled = pr.auto_merge_enabled;
-    let final_closed_at = pr.closed_at;
-    let final_milestone_id = pr.milestone_id;
-    let final_updated_at = pr.updated_at;
-    let mut active: pull_request::ActiveModel = pr.into();
-    active.title = Set(final_title);
-    active.body = Set(final_body);
-    active.state = Set(final_state);
-    active.is_draft = Set(final_is_draft);
-    active.auto_merge_enabled = Set(final_auto_merge_enabled);
-    active.closed_at = Set(final_closed_at);
-    active.milestone_id = Set(final_milestone_id);
-    active.updated_at = Set(final_updated_at);
-    // One transaction for the row and everything that reports on it: the
-    // timeline entries and the `pull_request.closed` log row commit with the
-    // state change or not at all (#15, step 6). The event used to be published
-    // *before* this update, so a failed update could announce a close that
-    // never happened — the ordering, not just the transaction, is the fix.
+    // Serialize the transition and its events with state changes such as the
+    // merge claim. The row read under the lock supplies the previous state.
     let txn = db
         .begin()
         .await
         .context("db: begin PR update transaction")?;
+    let pr = pull_request_ops::find_by_id_for_update(&txn, existing.id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("pull request not found"))?;
+    if is_draft.is_some() && pr.state != "open" {
+        return Err(CoreError::InvalidInput(
+            "only an open pull request can change draft status".into(),
+        ));
+    }
+    if state.is_some() && !matches!(pr.state.as_str(), "open" | "closed") {
+        return Err(CoreError::conflict(format!(
+            "cannot change the state of a pull request in '{}' state",
+            pr.state
+        )));
+    }
+
+    let previous_state = pr.state.clone();
+    let previous_draft = pr.is_draft;
+    let closed_at = pr.closed_at;
+    let mut active: pull_request::ActiveModel = pr.into();
+    let now = Utc::now();
+    if let Some(title) = title {
+        active.title = Set(title);
+    }
+    if let Some(body) = body {
+        active.body = Set(Some(body));
+    }
+    if let Some(milestone_id) = milestone_id {
+        active.milestone_id = Set(milestone_id);
+    }
+    if let Some(draft) = is_draft {
+        active.is_draft = Set(draft);
+    }
+    if let Some(state) = state {
+        if state == "closed" {
+            active.auto_merge_enabled = Set(false);
+            if closed_at.is_none() {
+                active.closed_at = Set(Some(now));
+            }
+        }
+        active.state = Set(state);
+    }
+    active.updated_at = Set(now);
     let updated = pull_request_ops::update(&txn, active).await?;
     if previous_draft != updated.is_draft {
         rg_db::ops::pr_event_ops::record(
@@ -513,7 +508,7 @@ pub async fn update_pr(
 
     // Only an open PR that is now closed is a close worth announcing; a title
     // edit writes and delivers nothing.
-    let closed_event = if was_open && updated.state == "closed" {
+    let closed_event = if previous_state == "open" && updated.state == "closed" {
         let close_payload = serde_json::json!({
             "id": updated.id,
             "repo_id": updated.repo_id,
@@ -1403,6 +1398,14 @@ pub async fn merge_pr_expecting_head(
     }
 
     if !pull_request_ops::claim_merge(db, pr.id).await? {
+        if let Some(current) = pull_request_ops::find_by_id(db, pr.id).await? {
+            if let Some(refusal) = state_gate(&current)
+                .state_refusal()
+                .or_else(|| draft_gate(&current).state_refusal())
+            {
+                return Err(refusal.into());
+            }
+        }
         return Err(
             CoreError::Conflict("another merge attempt is already in progress".into()).into(),
         );

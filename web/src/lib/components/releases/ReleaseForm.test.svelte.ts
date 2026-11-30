@@ -114,6 +114,17 @@ describe('ReleaseForm.svelte', () => {
     expect(toastSuccess).toHaveBeenCalledWith('Release updated');
   });
 
+  it('sends an empty body when clearing existing release notes', async () => {
+    releasesUpdate.mockResolvedValue(undefined);
+    const release = { id: 5, tag_name: 'v2', title: 'v2', body: 'old notes' } as Release;
+    render(ReleaseForm, { owner: 'alice', repo: 'demo', release });
+
+    await fireEvent.input(screen.getByLabelText('releases.body'), { target: { value: '' } });
+    await fireEvent.click(submitButton()!);
+
+    expect(releasesUpdate).toHaveBeenCalledWith('alice', 'demo', 5, expect.objectContaining({ body: '' }));
+  });
+
   it('validates required fields before submitting', async () => {
     render(ReleaseForm, { owner: 'alice', repo: 'demo' });
 

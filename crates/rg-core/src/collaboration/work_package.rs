@@ -175,6 +175,16 @@ pub struct Created {
     pub replayed: bool,
 }
 
+fn replay(row: collab_work_package::Model, hash: &str) -> CollabResult<Created> {
+    if row.payload_hash != hash {
+        return Err(CollabError::IdempotencyKeyReused);
+    }
+    Ok(Created {
+        package: view(row),
+        replayed: true,
+    })
+}
+
 pub async fn create(
     db: &DatabaseConnection,
     repo_id: i64,
@@ -199,14 +209,26 @@ pub async fn create(
     }
 
     let task = task::find(db, repo_id, task_id).await?;
-    if let Some(version) = input.expected_task_version {
-        if version != task.version {
-            return Err(CollabError::VersionConflict {
-                current_version: task.version,
-            });
-        }
-    }
     let hash = payload_hash(&task.id, &input);
+    // The precondition applies to a new write after the retry has been checked.
+    if let Some(row) = collab_work_package_ops::find_by_client_id(
+        db,
+        actor.kind,
+        &actor.id,
+        &input.client_package_id,
+    )
+    .await?
+    {
+        return replay(row, &hash);
+    }
+    if input
+        .expected_task_version
+        .is_some_and(|version| version != task.version)
+    {
+        return Err(CollabError::VersionConflict {
+            current_version: task.version,
+        });
+    }
     let outcome = collab_work_package_ops::create_next_revision(
         db,
         &task.id,
@@ -234,11 +256,7 @@ pub async fn create(
             package: view(row),
             replayed: false,
         }),
-        CreateOutcome::Existing(row) if row.payload_hash == hash => Ok(Created {
-            package: view(row),
-            replayed: true,
-        }),
-        CreateOutcome::Existing(_) => Err(CollabError::IdempotencyKeyReused),
+        CreateOutcome::Existing(row) => replay(row, &hash),
     }
 }
 

@@ -169,7 +169,7 @@ pub async fn for_session(
                         .add(collab_question::Column::CreatorId.ne(session_id)),
                 ),
         );
-    for q in collab_question_ops::list_open(db, repo_id, addressed, cap).await? {
+    for q in collab_question_ops::list_open_for_inbox(db, repo_id, addressed, since, cap).await? {
         items.push(question_item(q));
     }
     for q in collab_question_ops::list_answered_by_creator(db, repo_id, "session", session_id, cap)
@@ -214,7 +214,7 @@ pub async fn for_user(
                 ),
         );
     let mut items = Vec::new();
-    for q in collab_question_ops::list_open(db, repo_id, addressed, cap).await? {
+    for q in collab_question_ops::list_open_for_inbox(db, repo_id, addressed, since, cap).await? {
         items.push(question_item(q));
     }
     for q in collab_question_ops::list_answered_by_creator(db, repo_id, "user", &me.id, cap).await?

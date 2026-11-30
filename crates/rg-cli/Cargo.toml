@@ -18,6 +18,7 @@ rg-http = { path = "../rg-http" }
 rg-db = { path = "../rg-db" }
 rg-ci = { path = "../rg-ci" }
 rg-ci-isolation = { path = "../rg-ci-isolation" }
+rg-runner = { path = "../rg-runner" }
 gix = { workspace = true }
 tokio = { workspace = true }
 clap = { workspace = true }
@@ -33,3 +34,8 @@ tokio-rustls = { workspace = true }
 reqwest = { workspace = true }
 sha2 = { workspace = true }
 hex = { workspace = true }
+
+[dev-dependencies]
+axum = { workspace = true }
+tar = "0.4"
+tempfile = "3"

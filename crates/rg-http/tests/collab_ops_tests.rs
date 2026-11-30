@@ -703,6 +703,56 @@ async fn o06_validation_and_missing_things() {
 }
 
 #[tokio::test]
+async fn templates_reject_more_distinct_placeholders_than_task_creation_accepts() {
+    let env = Env::new().await;
+    let too_many = "{a} {b} {c} {d} {e} {f} {g} {h} {i} {j} {k}";
+    let mut create = tpl_body("template", "With parameters", "Fix it", &[]);
+    create["title_pattern"] = json!(too_many);
+    let (status, rejected) = env
+        .json(
+            Method::POST,
+            &env.url("/templates"),
+            &env.owner_token,
+            None,
+            Some(create),
+        )
+        .await;
+    assert_eq!(status, 400, "{rejected}");
+
+    let created = make_template(&env, "t1", "Bugfix", "Fix it", &[]).await;
+    let tid = created["id"].as_str().unwrap();
+    let mut revision = ver_body("version", 1, "Fix it", &[]);
+    revision["title_pattern"] = json!(too_many);
+    let versions = env.url(&format!("/templates/{tid}/versions"));
+    let (status, rejected) = env
+        .json(
+            Method::POST,
+            &versions,
+            &env.owner_token,
+            None,
+            Some(revision.clone()),
+        )
+        .await;
+    assert_eq!(status, 400, "{rejected}");
+
+    revision["title_pattern"] = json!(["{area}"; 11].join(" "));
+    let (status, saved) = env
+        .json(
+            Method::POST,
+            &versions,
+            &env.owner_token,
+            None,
+            Some(revision),
+        )
+        .await;
+    assert_eq!(status, 201, "{saved}");
+    let session = env.session(&env.owner_token, "A").await;
+    let (status, task) = from_template(&env, &session, from_body("task", tid, "docs")).await;
+    assert_eq!(status, 201, "{task}");
+    assert_eq!(task["task"]["title"], ["docs"; 11].join(" "));
+}
+
+#[tokio::test]
 async fn o06_rules_commit_is_recorded_only_when_a_ref_is_supplied() {
     let env = Env::new().await;
     let sha = env.push_tree("collab-repo", "main", &[("AGENTS.md", "# rules\n")], &[]);

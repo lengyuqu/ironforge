@@ -173,6 +173,8 @@ pub async fn update_branch(
 
     let dry_run = dry_run_requested(&headers, req.dry_run);
     let identity = rg_core::agent::commit_identity(&user);
+    let repo_path = state.repo_root.join(format!("{owner}/{repo}.git"));
+    let mut ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&repo_path).await;
     let outcome = rg_core::pull_request::update_branch::update_branch(
         &state.db,
         &state.repo_root,
@@ -271,8 +273,8 @@ pub async fn update_branch(
         }) => {
             // The branch moved; give that the effects of a push (pull-request
             // head ref, CI, webhooks, the event log).
-            let repo_path = state.repo_root.join(format!("{owner}/{repo}.git"));
             announce_branch_move(
+                &mut ref_order,
                 &state,
                 &owner,
                 &repo,
@@ -282,6 +284,7 @@ pub async fn update_branch(
                 &head_sha_after,
                 user.id,
             );
+            drop(ref_order);
             crate::api::audit::record_write(
                 &state.db,
                 user.id,

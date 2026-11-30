@@ -254,7 +254,9 @@
 
 <!-- Log Viewer Modal -->
 {#if selectedJob}
-  <JobLogModal job={selectedJob} initialError={jobLoadError} onClose={closeLog} />
+  {#key selectedJob.id}
+    <JobLogModal job={selectedJob} initialError={jobLoadError} onClose={closeLog} />
+  {/key}
 {/if}
 
 <style>

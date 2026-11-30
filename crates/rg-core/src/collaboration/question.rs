@@ -234,16 +234,41 @@ pub struct Created {
     pub replayed: bool,
 }
 
+fn replay_question(
+    row: collab_question::Model,
+    task_id: &str,
+    input: &NewQuestion,
+    mut context: Context,
+) -> CollabResult<Created> {
+    if row.task_id != task_id {
+        return Err(CollabError::IdempotencyKeyReused);
+    }
+    // An omitted version captured the task version at the original write.
+    // Compare retries against that stored default, including older records.
+    if input.task_version.is_none() {
+        let stored: Context =
+            serde_json::from_str(&row.context_json).map_err(|e| CollabError::Internal(e.into()))?;
+        context.task_version = stored.task_version;
+    }
+    if row.payload_hash != payload_hash(task_id, input, &context) {
+        return Err(CollabError::IdempotencyKeyReused);
+    }
+    Ok(Created {
+        question: view(row),
+        replayed: true,
+    })
+}
+
 pub async fn create(
     db: &DatabaseConnection,
     repo_id: i64,
     task_id: &str,
     actor: &Actor,
-    input: NewQuestion,
+    mut input: NewQuestion,
     now: DateTime<Utc>,
 ) -> CollabResult<Created> {
     validation::client_key("client_question_id", &input.client_question_id)?;
-    let title = validation::label("title", &input.title, MAX_TITLE_CHARS)?;
+    input.title = validation::label("title", &input.title, MAX_TITLE_CHARS)?;
     validation::text("body", &input.body, 1, MAX_BODY_BYTES)?;
     if input.options.len() > MAX_OPTIONS {
         return Err(CollabError::bad_request(format!(
@@ -255,18 +280,9 @@ pub async fn create(
         .iter()
         .map(|label| validation::label("option", label, MAX_OPTION_LABEL_CHARS))
         .collect::<CollabResult<Vec<_>>>()?;
-    validate_recipient(db, repo_id, &input.recipient).await?;
-
     let task = task::find(db, repo_id, task_id).await?;
-    if let Some(version) = input.task_version {
-        if version != task.version {
-            return Err(CollabError::VersionConflict {
-                current_version: task.version,
-            });
-        }
-    }
     let context = Context {
-        task_version: task.version,
+        task_version: input.task_version.unwrap_or(task.version),
         base_sha: input
             .base_sha
             .as_deref()
@@ -278,6 +294,18 @@ pub async fn create(
             .map(normalize_commit_sha)
             .transpose()?,
     };
+    if let Some(row) =
+        collab_question_ops::find_by_client_id(db, actor.kind, &actor.id, &input.client_question_id)
+            .await?
+    {
+        return replay_question(row, &task.id, &input, context);
+    }
+    if context.task_version != task.version {
+        return Err(CollabError::VersionConflict {
+            current_version: task.version,
+        });
+    }
+    validate_recipient(db, repo_id, &input.recipient).await?;
     let options: Vec<OptionView> = labels
         .into_iter()
         .enumerate()
@@ -290,11 +318,7 @@ pub async fn create(
         serde_json::to_string(&options).map_err(|e| CollabError::Internal(e.into()))?;
     let context_json =
         serde_json::to_string(&context).map_err(|e| CollabError::Internal(e.into()))?;
-    let normalized = NewQuestion {
-        title: title.clone(),
-        ..input.clone()
-    };
-    let hash = payload_hash(&task.id, &normalized, &context);
+    let hash = payload_hash(&task.id, &input, &context);
 
     let question_id = uuid::Uuid::new_v4().to_string();
     // A question addressed to a session leaves that session a durable notice.
@@ -329,14 +353,14 @@ pub async fn create(
             creator_id: Set(actor.id.clone()),
             recipient_kind: Set(input.recipient.kind.clone()),
             recipient_id: Set(input.recipient.id.clone()),
-            title: Set(title),
+            title: Set(input.title.clone()),
             body: Set(input.body.clone()),
             options_json: Set(options_json),
             context_json: Set(context_json),
             status: Set(status::OPEN.to_string()),
             version: Set(1),
             client_question_id: Set(input.client_question_id.clone()),
-            payload_hash: Set(hash.clone()),
+            payload_hash: Set(hash),
             created_at: Set(super::creation_timestamp(db, now)),
             updated_at: Set(super::creation_timestamp(db, now)),
         },
@@ -351,11 +375,7 @@ pub async fn create(
             question: view(row),
             replayed: false,
         }),
-        CreateOutcome::Existing(row) if row.payload_hash == hash => Ok(Created {
-            question: view(row),
-            replayed: true,
-        }),
-        CreateOutcome::Existing(_) => Err(CollabError::IdempotencyKeyReused),
+        CreateOutcome::Existing(row) => replay_question(row, &task.id, &input, context),
     }
 }
 

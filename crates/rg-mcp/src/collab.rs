@@ -190,17 +190,49 @@ fn scrub(text: &str, secrets: &[String]) -> String {
     result
 }
 
-fn finish(mut output: ToolOutput, store: &SessionStore) -> ToolOutput {
-    output.text = scrub(&output.text, &store.secrets());
-    if output.text.len() > MAX_OUTPUT_BYTES {
-        let mut cut = MAX_OUTPUT_BYTES;
-        while !output.text.is_char_boundary(cut) {
-            cut -= 1;
+/// Fit a redacted message page to the byte limit without splitting records.
+fn fit_message_page(text: &str) -> Option<String> {
+    let mut page: Value = serde_json::from_str(text).ok()?;
+    let mut items = std::mem::take(page.get_mut("items")?.as_array_mut()?);
+    let mut size = serde_json::to_string(&page).ok()?.len();
+    let mut count = 0;
+    for item in &items {
+        let item_size = serde_json::to_string(item).ok()?.len() + usize::from(count > 0);
+        if size + item_size > MAX_OUTPUT_BYTES {
+            break;
         }
-        output.text.truncate(cut);
-        output.text.push_str("\n[output truncated]");
+        size += item_size;
+        count += 1;
     }
-    output
+    if count < items.len() {
+        // Leaving the original watermark in place would skip the omitted rows.
+        let last = items.get(count.checked_sub(1)?)?.get("seq")?.as_i64()?;
+        page["next_after_seq"] = json!(last);
+        page["has_more"] = json!(true);
+        items.truncate(count);
+    }
+    page["items"] = Value::Array(items);
+    let text = serde_json::to_string(&page).ok()?;
+    (text.len() <= MAX_OUTPUT_BYTES).then_some(text)
+}
+
+fn finish(name: &str, mut output: ToolOutput, store: &SessionStore) -> ToolOutput {
+    output.text = scrub(&output.text, &store.secrets());
+    if output.text.len() <= MAX_OUTPUT_BYTES {
+        return output;
+    }
+    if name == "collab_list_messages" && !output.is_error {
+        if let Some(text) = fit_message_page(&output.text) {
+            output.text = text;
+            return output;
+        }
+    }
+    err_json(
+        0,
+        "OUTPUT_TOO_LARGE",
+        "tool output exceeds the byte limit; if the tool supports a limit, retry with a smaller one",
+        None,
+    )
 }
 
 // ── argument handling ───────────────────────────────────────────────
@@ -1106,7 +1138,7 @@ fn no_session() -> ToolOutput {
 pub fn call(state: &AppState, name: &str, args: &Value) -> ToolOutput {
     let store = &state.collab;
     let output = run(state, name, args).unwrap_or_else(|e| e);
-    finish(output, store)
+    finish(name, output, store)
 }
 
 fn run(state: &AppState, name: &str, args: &Value) -> Result<ToolOutput, ToolOutput> {
@@ -1310,7 +1342,7 @@ pub fn tool_definitions() -> Vec<Value> {
                 "paths": {"type": "array", "maxItems": 100, "items": {"type": "string", "minLength": 1, "maxLength": 512}},
                 "issue_number": {"type": ["integer", "null"]}, "pr_number": {"type": ["integer", "null"]}
             }), &["task_id", "expected_version"])),
-        def("collab_list_messages", format!("Read a task's messages with seq > after_seq, in order. Store next_after_seq and pass it next time to resume without gaps.{untrusted}"),
+        def("collab_list_messages", format!("Read a task's messages with seq > after_seq, in order. The output byte limit may shorten a page. Store next_after_seq and pass it next time to resume without gaps.{untrusted}"),
             schema(json!({"task_id": task_id(), "after_seq": {"type": "integer", "minimum": 0}, "limit": limit()}), &["task_id"])),
         def("collab_send_message", format!("Post a message to a task. Reuse the same client_message_id when retrying so it is stored once; the id used is in the result.{untrusted}"),
             schema(json!({

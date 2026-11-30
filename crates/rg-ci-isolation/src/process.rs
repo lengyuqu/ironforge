@@ -54,6 +54,83 @@ pub fn container_name(job_id: i64) -> String {
     format!("ironforge-job-{job_id}-{}-{attempt}", std::process::id())
 }
 
+/// Forward job variables into the container without changing the Docker client's
+/// own environment or putting values in its command-line arguments.
+pub fn docker_job_script(
+    command: &mut Command,
+    variables: &[(String, String)],
+    script: &str,
+) -> String {
+    use std::fmt::Write;
+
+    let variables: Vec<_> = variables
+        .iter()
+        .filter(|(key, _)| {
+            key.bytes()
+                .next()
+                .is_some_and(|byte| byte.is_ascii_alphabetic() || byte == b'_')
+                && key
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_')
+        })
+        .collect();
+    if variables.is_empty() {
+        return script.to_owned();
+    }
+
+    // Capture all values first so user keys can even coincide with transport
+    // names. Positional parameters keep exact whitespace and newlines.
+    let mut setup = String::from("set --");
+    let mut unset = String::from("\nunset");
+    for (index, (_, value)) in variables.iter().enumerate() {
+        let name = format!("IRONFORGE_DOCKER_JOB_{index}");
+        command.args(["--env", &name]).env(&name, value);
+        write!(setup, " \"${{{name}}}\"").expect("writing to String");
+        write!(unset, " {name}").expect("writing to String");
+    }
+    setup.push_str(&unset);
+    setup.push('\n');
+    for (key, _) in variables {
+        writeln!(setup, "export {key}=\"$1\"\nshift").expect("writing to String");
+    }
+    setup.push_str(script);
+    setup
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn docker_client_gets_transport_names_and_job_gets_values() {
+        let mut docker = Command::new("docker");
+        let script = docker_job_script(
+            &mut docker,
+            &[
+                ("HOME".into(), "/workspace".into()),
+                (
+                    "IRONFORGE_DOCKER_JOB_0".into(),
+                    "literal\nsecond line".into(),
+                ),
+            ],
+            "printf '%s\\n%s\\n%s' \"$HOME\" \"$IRONFORGE_DOCKER_JOB_0\" \"$#\"",
+        );
+        let environment: Vec<_> = docker.as_std().get_envs().collect();
+        assert!(environment.iter().all(|(key, _)| *key != "HOME"));
+        assert_eq!(environment.len(), 2);
+        let mut shell = Command::new("sh");
+        shell.args(["-c", &script]);
+        shell.envs(
+            environment
+                .into_iter()
+                .filter_map(|(key, value)| Some((key, value?))),
+        );
+        let output = shell.output().await.unwrap();
+        assert!(output.status.success());
+        assert_eq!(output.stdout, b"/workspace\nliteral\nsecond line\n0");
+    }
+}
+
 /// Stopping the attached Docker CLI is insufficient to stop its container.
 pub async fn remove_container(name: &str) -> bool {
     let mut command = Command::new("docker");

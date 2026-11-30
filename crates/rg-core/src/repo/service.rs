@@ -1748,6 +1748,8 @@ pub struct FileCommitReport {
     /// The branch tip before the commit; `None` when the branch does not exist
     /// yet and the commit would create it from the default branch.
     pub tip_before: Option<String>,
+    /// The commit actually written to the branch. Dry runs have no commit.
+    pub commit_sha: Option<String>,
     /// Blob of the file before the change; `None` for a file being created.
     pub blob_before: Option<String>,
 }
@@ -2060,6 +2062,7 @@ pub async fn create_or_update_file_with(
             dry_run: true,
             branch: branch.to_string(),
             tip_before,
+            commit_sha: None,
             blob_before,
         });
     }
@@ -2114,8 +2117,8 @@ pub async fn create_or_update_file_with(
     .await
     .map_err(|error| CoreError::internal(format!("file commit task failed: {error}")))?
     .map_err(|error| CoreError::internal(format!("failed to commit file: {error}")))?;
-    match outcome {
-        rg_git::ops::CommitTreeOutcome::Committed(_) => {}
+    let commit_sha = match outcome {
+        rg_git::ops::CommitTreeOutcome::Committed(sha) => sha,
         rg_git::ops::CommitTreeOutcome::TipAdvanced { actual } => {
             // The branch moved between the check above and the write. When the
             // caller named a tip, say so with the same typed error.
@@ -2129,7 +2132,7 @@ pub async fn create_or_update_file_with(
                 ))),
             });
         }
-    }
+    };
 
     tracing::info!(
         repo = %repo_name,
@@ -2142,6 +2145,7 @@ pub async fn create_or_update_file_with(
         dry_run: false,
         branch: branch.to_string(),
         tip_before,
+        commit_sha: Some(commit_sha),
         blob_before,
     })
 }
@@ -2345,6 +2349,7 @@ pub async fn delete_file_with(
             dry_run: true,
             branch: branch.to_string(),
             tip_before,
+            commit_sha: None,
             blob_before: Some(sha.to_string()),
         });
     }
@@ -2374,8 +2379,8 @@ pub async fn delete_file_with(
     .await
     .map_err(|error| CoreError::internal(format!("file deletion task failed: {error}")))?
     .map_err(|error| CoreError::internal(format!("failed to delete file: {error}")))?;
-    match outcome {
-        rg_git::ops::CommitTreeOutcome::Committed(_) => {}
+    let commit_sha = match outcome {
+        rg_git::ops::CommitTreeOutcome::Committed(sha) => sha,
         rg_git::ops::CommitTreeOutcome::TipAdvanced { actual } => {
             return Err(match options.expected_tip {
                 Some(expected) => FileCommitError::RefAdvanced {
@@ -2387,7 +2392,7 @@ pub async fn delete_file_with(
                 ))),
             });
         }
-    }
+    };
 
     tracing::info!(
         repo = %repo_name,
@@ -2400,6 +2405,7 @@ pub async fn delete_file_with(
         dry_run: false,
         branch: branch.to_string(),
         tip_before,
+        commit_sha: Some(commit_sha),
         blob_before: Some(sha.to_string()),
     })
 }

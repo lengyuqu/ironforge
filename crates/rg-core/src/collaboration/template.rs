@@ -160,7 +160,12 @@ fn validate_content(content: &Content) -> CollabResult<()> {
         &content.title_pattern,
         super::task::MAX_TITLE_CHARS,
     )?;
-    placeholders(&content.title_pattern)?;
+    let params: BTreeSet<_> = placeholders(&content.title_pattern)?.into_iter().collect();
+    if params.len() > MAX_PARAMS {
+        return Err(CollabError::bad_request(format!(
+            "title_pattern may use at most {MAX_PARAMS} distinct placeholders"
+        )));
+    }
     validation::text("goal", &content.goal, 1, MAX_GOAL_BYTES)?;
     if content.goal.trim().is_empty() {
         return Err(CollabError::bad_request("goal must not be empty"));

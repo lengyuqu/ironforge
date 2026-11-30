@@ -275,6 +275,69 @@ fn start_args() -> Value {
 // ── tests ───────────────────────────────────────────────────────────
 
 #[test]
+fn message_pages_stay_json_and_resume_after_the_last_returned_message() {
+    let message = "é\n".repeat(10_000);
+    let stub = Stub::spawn(Box::new(move |req| {
+        let after_seq = req
+            .path
+            .split_once("?after_seq=")
+            .map_or(0, |(_, seq)| seq.parse().unwrap());
+        let items: Vec<_> = (after_seq + 1..=8)
+            .map(|seq| json!({"seq": seq, "body": message}))
+            .collect();
+        (
+            200,
+            json!({"items": items, "next_after_seq": 8, "has_more": false}).to_string(),
+        )
+    }));
+    let mut mcp = Mcp::start(&stub.url, None);
+
+    let mut received = Vec::new();
+    let mut after_seq = 0;
+    loop {
+        let (is_error, text) = mcp.tool(
+            "collab_list_messages",
+            json!({"owner": "o", "repo": "r", "task_id": "t1", "after_seq": after_seq}),
+        );
+        assert!(!is_error);
+        assert!(text.len() <= 256 * 1024);
+        let page: Value =
+            serde_json::from_str(&text).expect("a bounded message page is valid JSON");
+        let messages = page["items"].as_array().unwrap();
+        assert!(!messages.is_empty());
+        for message in messages {
+            assert_eq!(message["body"].as_str().unwrap().len(), 30_000);
+            received.push(message["seq"].as_i64().unwrap());
+        }
+        let cursor = page["next_after_seq"].as_i64().unwrap();
+        assert_eq!(Some(&cursor), received.last());
+        assert!(cursor > after_seq && cursor <= 8);
+        if !page["has_more"].as_bool().unwrap() {
+            break;
+        }
+        after_seq = cursor;
+    }
+    assert_eq!(received, (1..=8).collect::<Vec<_>>());
+    assert!(
+        stub.requests().len() > 1,
+        "the first page reaches the byte limit"
+    );
+    mcp.stop();
+}
+
+#[test]
+fn an_oversize_collaboration_result_is_a_structured_tool_error() {
+    let stub = Stub::spawn(Box::new(|_| {
+        (200, json!({"items": ["x".repeat(256 * 1024)]}).to_string())
+    }));
+    let mut mcp = Mcp::start(&stub.url, None);
+    let (is_error, output) = mcp.tool_json("collab_list_tasks", json!({"owner": "o", "repo": "r"}));
+    assert!(is_error);
+    assert_eq!(output["error"]["code"], "OUTPUT_TOO_LARGE");
+    mcp.stop();
+}
+
+#[test]
 fn t11_tools_list_advertises_complete_schemas() {
     let stub = Stub::spawn(happy_handler());
     let mut mcp = Mcp::start(&stub.url, None);

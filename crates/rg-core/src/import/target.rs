@@ -133,7 +133,11 @@ impl ImportTarget {
         })
     }
 
-    pub async fn check_write(&self, db: &DatabaseConnection, task: &ImportTask) -> CoreResult<()> {
+    pub async fn check_write(
+        &self,
+        db: &DatabaseConnection,
+        task: &ImportTask,
+    ) -> CoreResult<Repository> {
         if !import_task_ops::find_by_id(db, task.id)
             .await?
             .is_some_and(|current| current.repo_id == Some(self.repo_id))
@@ -158,7 +162,8 @@ impl ImportTarget {
                 "the import target repository has changed",
             ));
         }
-        check_visibility(&repo, self.requires_private)
+        check_visibility(&repo, self.requires_private)?;
+        Ok(repo)
     }
 
     pub fn disk_path(&self, repo_root: &Path) -> PathBuf {

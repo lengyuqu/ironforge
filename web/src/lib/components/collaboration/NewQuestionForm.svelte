@@ -7,15 +7,14 @@
   // The answer to a question is a collaboration decision, not an approval.
   import { untrack } from 'svelte';
   import { collaboration, type CollabQuestion, type CollabSession } from '$lib/api/collaboration';
-  import { collabDecisions, type RecipientKind } from '$lib/api/collabDecisions';
+  import { collabDecisions, type CreateQuestionInput, type RecipientKind } from '$lib/api/collabDecisions';
   import { ApiError } from '$lib/api/_base.svelte';
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
   import { toast } from '$lib/components/toast.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import Button from '$lib/components/Button.svelte';
-  import { newClientId } from '$lib/utils/collaboration';
-  import { MAX_OPTIONS, cleanOptions, questionProblem } from '$lib/utils/collabDecisions';
+  import { MAX_OPTIONS, cleanOptions, createCollabSubmission, questionProblem } from '$lib/utils/collabDecisions';
 
   interface Props {
     owner: string;
@@ -46,7 +45,7 @@
   let userIdText = $state('');
   let sessionId = $state('');
   let recipientId = $derived(recipientKind === 'user' ? userIdText : recipientKind === 'session' ? sessionId : '');
-  let key = $state(newClientId());
+  const submission = createCollabSubmission<CreateQuestionInput>();
   let busy = $state(false);
   let error = $state('');
 
@@ -57,7 +56,7 @@
     title = body = userIdText = sessionId = '';
     options = [];
     recipientKind = 'repo_writers';
-    key = newClientId();
+    submission.clear();
     error = '';
   }
 
@@ -66,26 +65,29 @@
     if (problem || busy) return;
     busy = true;
     error = '';
+    const draft: Omit<CreateQuestionInput, 'client_question_id' | 'context'> = {
+      recipient:
+        recipientKind === 'repo_writers'
+          ? { kind: 'repo_writers' }
+          : { kind: recipientKind, id: recipientId.trim() },
+      title: title.trim(),
+      body,
+      options: cleanOptions(options),
+    };
+    const payload = submission.prepare([owner, repo, taskId, draft], (key) => ({
+      ...draft,
+      client_question_id: key,
+      context: { task_version: knownVersion },
+    }));
     try {
-      const created = await collabDecisions.createQuestion(owner, repo, taskId, {
-        client_question_id: key,
-        recipient:
-          recipientKind === 'repo_writers'
-            ? { kind: 'repo_writers' }
-            : { kind: recipientKind, id: recipientId.trim() },
-        title: title.trim(),
-        body,
-        options: cleanOptions(options),
-        context: { task_version: knownVersion },
-      });
+      const created = await collabDecisions.createQuestion(owner, repo, taskId, payload);
       toast.success(t('collab_decisions.question.created_toast'));
       reset();
       open = false;
       onCreated?.(created);
     } catch (err) {
       error = msg(err);
-      // A new attempt after a failure is a new request, not a replay.
-      key = newClientId();
+      submission.fail(err);
       if (err instanceof ApiError && err.code === 'VERSION_CONFLICT') {
         try {
           knownVersion = (await collaboration.getTask(owner, repo, taskId)).version;

@@ -37,6 +37,20 @@ describe('RepoToolbar.svelte', () => {
     expect(crumb.getAttribute('href')).toContain('/alice/demo');
   });
 
+  it('preserves the selected branch and directory in the new-file link', () => {
+    render(RepoToolbar, { ...baseProps, ref: 'feature/ui', currentRefLabel: 'feature/ui', path: 'src/lib' });
+    const newFile = screen.getByRole('link', { name: /repo.new_file/ });
+    const destination = new URL(newFile.getAttribute('href')!, 'http://localhost');
+    expect(destination.searchParams.get('ref')).toBe('feature/ui');
+    expect(destination.searchParams.get('path')).toBe('src/lib/');
+  });
+
+  it('preserves the default branch when the browser is using its implicit ref', () => {
+    render(RepoToolbar, { ...baseProps, ref: '', currentRefLabel: 'trunk' });
+    const newFile = screen.getByRole('link', { name: /repo.new_file/ });
+    expect(newFile).toHaveAttribute('href', '/alice/demo/new?ref=trunk');
+  });
+
   it('selects a branch through the dropdown and reports it via onSelectBranch', async () => {
     const onSelectBranch = vi.fn();
     render(RepoToolbar, { ...baseProps, onSelectBranch });

@@ -10,7 +10,12 @@
   // takes exactly one terminal change; the server arbitrates races.
   import { untrack } from 'svelte';
   import { collaboration, type CollabDecision, type CollabQuestion } from '$lib/api/collaboration';
-  import { collabDecisions, type DecisionChangeKind } from '$lib/api/collabDecisions';
+  import {
+    collabDecisions,
+    type ChangeDecisionInput,
+    type CreateDecisionInput,
+    type DecisionChangeKind,
+  } from '$lib/api/collabDecisions';
   import { ApiError } from '$lib/api/_base.svelte';
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
@@ -19,10 +24,11 @@
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import Button from '$lib/components/Button.svelte';
   import StatusBadge from './StatusBadge.svelte';
-  import { KNOWN, formatTime, newClientId, shortId } from '$lib/utils/collaboration';
+  import { KNOWN, formatTime, shortId } from '$lib/utils/collaboration';
   import {
     MAX_REASON_BYTES,
     MAX_RATIONALE_BYTES,
+    createCollabSubmission,
     decisionNeedsReload,
     replacementCandidates,
     textProblem,
@@ -63,7 +69,7 @@
   let citeAnswer = $state(false);
   let answerId = $state<string | null>(null);
   let answerLoading = $state(false);
-  let createKey = $state(newClientId());
+  const createSubmission = createCollabSubmission<CreateDecisionInput>();
   let busy = $state(false);
   let createError = $state('');
 
@@ -106,26 +112,29 @@
     if (!canCreate) return;
     busy = true;
     createError = '';
+    const draft = {
+      title: title.trim(),
+      rationale,
+      question_id: questionId || null,
+      answer_id: questionId && citeAnswer ? answerId : null,
+    };
+    const payload = createSubmission.prepare([owner, repo, taskId, draft], (key) => ({
+      ...draft,
+      client_decision_id: key,
+      context: { task_version: knownVersion },
+    }));
     try {
-      await collabDecisions.createDecision(owner, repo, taskId, {
-        client_decision_id: createKey,
-        title: title.trim(),
-        rationale,
-        question_id: questionId || null,
-        answer_id: questionId && citeAnswer ? answerId : null,
-        context: { task_version: knownVersion },
-      });
+      await collabDecisions.createDecision(owner, repo, taskId, payload);
       toast.success(t('collab_decisions.panel.created_toast'));
       title = rationale = questionId = '';
       citeAnswer = false;
       answerId = null;
-      createKey = newClientId();
+      createSubmission.clear();
       formOpen = false;
       onChanged?.();
     } catch (err) {
       createError = msg(err);
-      // A new attempt after a failure is a new request, not a replay.
-      createKey = newClientId();
+      createSubmission.fail(err);
       if (err instanceof ApiError && decisionNeedsReload(err.code)) {
         await refreshVersion();
         onChanged?.();
@@ -139,7 +148,7 @@
   let changing = $state<{ id: string; kind: DecisionChangeKind } | null>(null);
   let reason = $state('');
   let replacementId = $state('');
-  let changeKey = $state(newClientId());
+  const changeSubmission = createCollabSubmission<ChangeDecisionInput>();
   let changeError = $state('');
 
   let target = $derived(changing ? (decisions.find((d) => d.id === changing!.id) ?? null) : null);
@@ -153,7 +162,7 @@
     changing = { id: d.id, kind };
     reason = '';
     replacementId = '';
-    changeKey = newClientId();
+    changeSubmission.clear();
     changeError = '';
   }
 
@@ -170,21 +179,27 @@
       }))
     )
       return;
+    if (!canChange || changing?.id !== id || changing.kind !== kind) return;
     busy = true;
     changeError = '';
+    const draft = {
+      kind,
+      replacement_decision_id: kind === 'superseded' ? replacementId : null,
+      reason,
+    };
+    const payload = changeSubmission.prepare([owner, repo, id, draft], (key) => ({
+      ...draft,
+      client_change_id: key,
+    }));
     try {
-      await collabDecisions.changeDecision(owner, repo, id, {
-        client_change_id: changeKey,
-        kind,
-        replacement_decision_id: kind === 'superseded' ? replacementId : null,
-        reason,
-      });
+      await collabDecisions.changeDecision(owner, repo, id, payload);
       toast.success(t(kind === 'revoked' ? 'collab_decisions.panel.revoked_toast' : 'collab_decisions.panel.superseded_toast'));
+      changeSubmission.clear();
       changing = null;
       onChanged?.();
     } catch (err) {
       changeError = msg(err);
-      changeKey = newClientId();
+      changeSubmission.fail(err);
       if (err instanceof ApiError && decisionNeedsReload(err.code)) {
         // Someone else changed it, or the task moved: show the new state.
         if (err.code === 'DECISION_ALREADY_CHANGED') changing = null;

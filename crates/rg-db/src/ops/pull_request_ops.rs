@@ -7,11 +7,30 @@ use sea_orm::*;
 use crate::entities::pull_request::{self, ActiveModel, Entity as PrEntity, Model as PullRequest};
 
 /// Find a PR by database ID.
-pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<PullRequest>> {
+pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<PullRequest>> {
     PrEntity::find_by_id(id)
         .one(db)
         .await
         .context("db: find PR by id")
+}
+
+/// Lock a pull request before reading its current state in a write transaction.
+pub async fn find_by_id_for_update(
+    txn: &DatabaseTransaction,
+    id: i64,
+) -> Result<Option<PullRequest>> {
+    // A write-first transaction also works on SQLite, where upgrading a
+    // read snapshot after another writer commits can return SQLITE_BUSY.
+    PrEntity::update_many()
+        .col_expr(
+            pull_request::Column::UpdatedAt,
+            Expr::col(pull_request::Column::UpdatedAt).into(),
+        )
+        .filter(pull_request::Column::Id.eq(id))
+        .exec(txn)
+        .await
+        .context("db: lock PR for update")?;
+    find_by_id(txn, id).await
 }
 
 /// Find a PR by (repo_id, number).
@@ -293,7 +312,7 @@ pub async fn restore_auto_merge(db: &DatabaseConnection, pr_id: i64) -> Result<(
     Ok(())
 }
 
-/// Atomically move an open PR into the short-lived `merging` state.
+/// Atomically move an open, ready PR into the short-lived `merging` state.
 pub async fn claim_merge(db: &DatabaseConnection, pr_id: i64) -> Result<bool> {
     let result = PrEntity::update_many()
         .col_expr(pull_request::Column::State, Expr::value("merging"))
@@ -303,6 +322,7 @@ pub async fn claim_merge(db: &DatabaseConnection, pr_id: i64) -> Result<bool> {
         )
         .filter(pull_request::Column::Id.eq(pr_id))
         .filter(pull_request::Column::State.eq("open"))
+        .filter(pull_request::Column::IsDraft.eq(false))
         .exec(db)
         .await
         .context("db: claim PR merge")?;

@@ -83,7 +83,7 @@
         if (isEdit && release) {
           await releases.update(owner, repo, release.id, {
             title: releaseTitle.trim(),
-            body: body.trim() || undefined,
+            body: body.trim(),
             is_draft: isDraft,
             is_prerelease: isPrerelease,
           });

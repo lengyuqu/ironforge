@@ -30,7 +30,7 @@ async fn draft_pr_cannot_be_merged_and_can_be_marked_ready() {
     let (owner_token, owner_id) =
         register_full(&base, "draft-owner", "draft-owner@example.com").await;
     let repo_id = create_private_repo(&base, &owner_token, "draft-prs").await;
-    insert_pr(&db, repo_id, owner_id, 1).await;
+    let pr = insert_pr(&db, repo_id, owner_id, 1).await;
     let client = reqwest::Client::new();
     let pr_url = format!("{base}/api/v1/repos/draft-owner/draft-prs/pulls/1");
 
@@ -44,6 +44,9 @@ async fn draft_pr_cannot_be_merged_and_can_be_marked_ready() {
     assert_eq!(draft.status(), 200);
     assert!(draft.json::<serde_json::Value>().await.unwrap()["is_draft"]
         .as_bool()
+        .unwrap());
+    assert!(!rg_db::ops::pull_request_ops::claim_merge(&db, pr.id)
+        .await
         .unwrap());
 
     let merge = client
@@ -85,6 +88,60 @@ async fn draft_pr_cannot_be_merged_and_can_be_marked_ready() {
         .collect::<Vec<_>>();
     assert!(kinds.contains(&"pull_request_converted_to_draft".to_string()));
     assert!(kinds.contains(&"pull_request_marked_ready".to_string()));
+}
+
+#[tokio::test]
+async fn metadata_edits_preserve_an_active_or_completed_merge() {
+    use rg_db::ops::{pr_event_ops, pull_request_ops};
+    use serde_json::{json, Value};
+
+    let (base, db) = spawn_test_app_with_db().await;
+    let (token, owner_id) = register_full(&base, "patch-owner", "patch-owner@example.com").await;
+    let repo_id = create_private_repo(&base, &token, "patch-prs").await;
+    let pr = insert_pr(&db, repo_id, owner_id, 1).await;
+    assert!(pull_request_ops::claim_merge(&db, pr.id).await.unwrap());
+
+    let client = reqwest::Client::new();
+    let pr_url = format!("{base}/api/v1/repos/patch-owner/patch-prs/pulls/1");
+    let patch = |body: Value| client.patch(&pr_url).bearer_auth(&token).json(&body).send();
+
+    for state in ["merging", "merged"] {
+        if state == "merged" {
+            // Simulate the merge worker completing its claim.
+            let current = pull_request_ops::find_by_id(&db, pr.id)
+                .await
+                .unwrap()
+                .unwrap();
+            let mut merged: rg_db::entities::pull_request::ActiveModel = current.into();
+            merged.state = Set("merged".into());
+            merged.merged_at = Set(Some(Utc::now()));
+            merged.closed_at = Set(Some(Utc::now()));
+            pull_request_ops::update(&db, merged).await.unwrap();
+        }
+        let title = format!("metadata edit while {state}");
+        let response = patch(json!({"title": title})).await.unwrap();
+        assert_eq!(response.status(), 200);
+        let updated: Value = response.json().await.unwrap();
+        assert_eq!(updated["state"], state);
+        assert_eq!(updated["title"], title);
+
+        for requested in ["open", "closed"] {
+            let response = patch(json!({"state": requested, "title": "must not write"}))
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 409);
+        }
+        let stored = pull_request_ops::find_by_id(&db, pr.id)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(stored.state, state);
+        assert_eq!(stored.title, title);
+        assert!(pr_event_ops::list_by_pr(&db, pr.id)
+            .await
+            .unwrap()
+            .is_empty());
+    }
 }
 
 #[tokio::test]

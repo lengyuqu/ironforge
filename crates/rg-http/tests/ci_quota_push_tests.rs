@@ -11,9 +11,11 @@
 mod common;
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use reqwest::Client;
 use serde_json::{json, Value};
+use tokio::sync::Notify;
 
 const PASSWORD: &str = "Qz7$wRtm";
 
@@ -22,12 +24,20 @@ struct Call {
     trigger_type: String,
     triggered_by: Option<i64>,
     repo_id: i64,
+    commit_sha: String,
+}
+
+#[derive(Default)]
+struct HookPause {
+    entered: Notify,
+    release: Notify,
 }
 
 /// Records what `trigger_pipeline` was called with — no pipeline is created.
 #[derive(Clone, Default)]
 struct RecordingCi {
     calls: Arc<Mutex<Vec<Call>>>,
+    pause_first: Option<Arc<HookPause>>,
 }
 
 impl RecordingCi {
@@ -45,12 +55,25 @@ impl rg_core::ci::CiTrigger for RecordingCi {
         &'a self,
         params: rg_core::ci::TriggerPipelineParams<'a>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<i64>> + Send + 'a>> {
-        self.calls.lock().unwrap().push(Call {
+        let mut calls = self.calls.lock().unwrap();
+        let pause = if calls.is_empty() {
+            self.pause_first.clone()
+        } else {
+            None
+        };
+        calls.push(Call {
             trigger_type: params.trigger_type.to_string(),
             triggered_by: params.triggered_by,
             repo_id: params.repo_id,
+            commit_sha: params.commit_sha.to_string(),
         });
-        Box::pin(async { Ok(1) })
+        Box::pin(async move {
+            if let Some(pause) = pause {
+                pause.entered.notify_one();
+                pause.release.notified().await;
+            }
+            Ok(1)
+        })
     }
 
     fn resume_pipeline<'a>(
@@ -59,6 +82,160 @@ impl rg_core::ci::CiTrigger for RecordingCi {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + 'a>> {
         Box::pin(async { Ok(()) })
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn git_and_rest_hooks_follow_ref_update_order() {
+    let pause = Arc::new(HookPause::default());
+    let app = spawn_app_with(RecordingCi {
+        pause_first: Some(pause.clone()),
+        ..Default::default()
+    })
+    .await;
+    let owner = common::register_user(
+        &app.base,
+        "ordered_owner",
+        "ordered_owner@example.com",
+        PASSWORD,
+    )
+    .await;
+    app.send(
+        reqwest::Method::POST,
+        "/repos",
+        &owner,
+        json!({"name": "ordered", "auto_init": true, "is_private": true}),
+    )
+    .await;
+
+    let bare = app.dir.path().join("repos/ordered_owner/ordered.git");
+    let checkout = app.dir.path().join("checkout");
+    let gateway = rg_git::cli_gateway::global_gateway().as_ref().unwrap();
+    gateway
+        .run(
+            &["clone", bare.to_str().unwrap(), checkout.to_str().unwrap()],
+            None,
+        )
+        .unwrap()
+        .ensure_success()
+        .unwrap();
+    let git = |args: &[&str]| {
+        let output = gateway.run(args, Some(&checkout)).unwrap();
+        output.ensure_success().unwrap();
+        output.stdout_str().trim().to_string()
+    };
+    let commit = |message: &str| {
+        git(&["add", "."]);
+        git(&[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "-qm",
+            message,
+        ]);
+    };
+    git(&["checkout", "-qb", "review"]);
+    std::fs::write(checkout.join("review.md"), "initial change\n").unwrap();
+    commit("start the review");
+    // Seed the branch before opening the PR, without scheduling a hook.
+    git(&["push", "origin", "review"]);
+    let pr = app
+        .send(
+            reqwest::Method::POST,
+            "/repos/ordered_owner/ordered/pulls",
+            &owner,
+            json!({"title":"Review changes", "base":"main", "head":"review"}),
+        )
+        .await;
+    let number = pr["number"].as_i64().unwrap();
+
+    std::fs::write(checkout.join("review.md"), "first push\n").unwrap();
+    commit("advance the review");
+    let first = git(&["rev-parse", "HEAD"]);
+    let url = format!("{}/git/ordered_owner/ordered", app.base);
+    let header = format!("Authorization: Bearer {owner}");
+    tokio::task::spawn_blocking(move || {
+        rg_git::cli_gateway::global_gateway()
+            .as_ref()
+            .unwrap()
+            .run_with_env(
+                &["push", &url, "review"],
+                Some(&checkout),
+                &[
+                    ("GIT_CONFIG_COUNT", "1"),
+                    ("GIT_CONFIG_KEY_0", "http.extraHeader"),
+                    ("GIT_CONFIG_VALUE_0", &header),
+                ],
+            )
+            .unwrap()
+            .ensure_success()
+            .unwrap();
+    })
+    .await
+    .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), pause.entered.notified())
+        .await
+        .expect("CI did not receive the first push");
+
+    // The write itself should complete while the older hook is inside CI.
+    let second = tokio::time::timeout(
+        Duration::from_secs(3),
+        app.send(
+            reqwest::Method::POST,
+            "/repos/ordered_owner/ordered/contents/second.md",
+            &owner,
+            json!({"branch":"review", "message":"later REST write", "content":"second\n"}),
+        ),
+    )
+    .await
+    .expect("the hook blocked a ref write");
+    let second = second["commit_sha"].as_str().unwrap();
+    assert_ne!(first, second);
+    assert_eq!(
+        rg_git::ops::try_rev_parse(&bare, "refs/heads/review")
+            .unwrap()
+            .as_deref(),
+        Some(second),
+    );
+
+    assert!(
+        tokio::time::timeout(Duration::from_millis(250), app.next_call_after(1))
+            .await
+            .is_err(),
+        "the newer hook passed the one already running"
+    );
+    let pull_head = format!("refs/pull/{number}/head");
+    assert_eq!(
+        rg_git::ops::try_rev_parse(&bare, &pull_head)
+            .unwrap()
+            .as_deref(),
+        Some(first.as_str())
+    );
+
+    pause.release.notify_one();
+    assert_eq!(app.next_call_after(1).await.commit_sha, second);
+    assert_eq!(
+        rg_git::ops::try_rev_parse(&bare, &pull_head)
+            .unwrap()
+            .as_deref(),
+        Some(second)
+    );
+    let pr: Value = app
+        .client
+        .get(app.url(&format!("/repos/ordered_owner/ordered/pulls/{number}")))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pr["head_sha"], second);
 }
 
 struct App {

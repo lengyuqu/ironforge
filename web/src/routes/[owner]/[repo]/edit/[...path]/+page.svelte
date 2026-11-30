@@ -7,6 +7,7 @@
   import { repos } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
+  import { buildBlobHref } from '$lib/utils/repoUrls';
 
   const t = createT();
   const latest = createLatest();
@@ -24,7 +25,8 @@
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
   let path = $derived(page.params.path!);
-  let branch = $derived(page.url.searchParams.get('ref') || 'main');
+  let ref = $derived(page.url.searchParams.get('ref') || '');
+  let branch = $state('');
 
   let blobData = $state<BlobData | null>(null);
   let loading = $state(true);
@@ -37,20 +39,6 @@
       goto('/login');
     }
   });
-
-  function encodeRepoPath(pathValue: string): string {
-    return pathValue.split('/').map(encodeURIComponent).join('/');
-  }
-
-  function blobHref(pathValue: string, refValue?: string) {
-    const query = refValue ? `?${new URLSearchParams({ ref: refValue }).toString()}` : '';
-    return `/${owner}/${repo}/blob/${encodeRepoPath(pathValue)}${query}`;
-  }
-
-  function repoHref(refValue?: string) {
-    const query = refValue ? `?${new URLSearchParams({ ref: refValue }).toString()}` : '';
-    return `/${owner}/${repo}${query}`;
-  }
 
   let disabledReason = $derived(
     blobData?.is_binary
@@ -68,14 +56,18 @@
     const reqOwner = owner;
     const reqRepo = repo;
     const reqPath = path;
-    const reqBranch = branch;
+    const reqRef = ref;
     const isCurrent = latest.begin();
     loading = true;
     error = '';
     blobData = null;
     try {
-      const data = await repos.blob(reqOwner, reqRepo, reqPath, reqBranch);
+      const resolved = reqRef || (await repos.get(reqOwner, reqRepo)).default_branch;
       if (!isCurrent()) return;
+      if (!resolved) throw new Error(t('repo.editor.branch_required'));
+      const data = await repos.blob(reqOwner, reqRepo, reqPath, resolved);
+      if (!isCurrent()) return;
+      branch = resolved;
       blobData = data;
     } catch (err) {
       if (!isCurrent()) return;
@@ -88,13 +80,14 @@
   }
 
   async function saveFile(payload: { path: string; content: string; message: string; branch: string; sha?: string }) {
+    const destination = buildBlobHref(owner, repo, payload.branch, path);
     await repos.saveContent(owner, repo, path, {
       branch: payload.branch,
       content: payload.content,
       message: payload.message,
       sha: payload.sha,
     });
-    await goto(blobHref(path, payload.branch));
+    await goto(destination);
   }
 </script>
 
@@ -114,8 +107,8 @@
     initialPath={path}
     initialContent={blobData.content}
     initialSha={blobData.sha}
-    branch={branch}
-    cancelHref={blobHref(path, branch)}
+    {branch}
+    cancelHref={buildBlobHref(owner, repo, branch, path)}
     {disabledReason}
     onSave={saveFile}
   />

@@ -1362,6 +1362,7 @@ fn file_commit_error(error: rg_core::repo::service::FileCommitError) -> AppError
 /// new commit could not be resolved.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn announce_branch_move(
+    ref_order: &mut rg_git::ref_updates::RefUpdateGuard,
     state: &AppState,
     owner: &str,
     repo: &str,
@@ -1384,9 +1385,9 @@ pub(crate) fn announce_branch_move(
     // The REST path audits secret scans itself (`scan_commit_content`), so no
     // push-side events are forwarded here.
     crate::spawn_post_push_hooks(
+        ref_order,
         state,
-        owner,
-        repo,
+        (owner, repo),
         repo_path,
         vec![update],
         Some(pushed_by),
@@ -1469,6 +1470,8 @@ pub async fn create_or_update_file(
     let dry_run = dry_run_requested(&headers, req.dry_run);
 
     let (commit_name, commit_email) = rg_core::agent::commit_identity(&user);
+    let repo_path = state.repo_root.join(format!("{owner}/{repo}.git"));
+    let mut ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&repo_path).await;
 
     // Call business logic
     match rg_core::repo::service::create_or_update_file_with(
@@ -1506,27 +1509,19 @@ pub async fn create_or_update_file(
         )
             .into_response(),
         Ok(report) => {
-            // Get the new commit SHA
-            let repo_path = state.repo_root.join(format!("{}/{}.git", owner, repo));
-            let hook_repo_path = repo_path.clone();
-            let hook_branch = branch.clone();
-            let new_sha = run_blocking(move || get_latest_commit_sha(&repo_path, &branch))
-                .await
-                .unwrap_or_else(|e| {
-                    // The commit already landed; do not turn that into a failure.
-                    tracing::warn!(error = %e, "could not resolve new commit sha after write");
-                    String::new()
-                });
+            let new_sha = report.commit_sha.unwrap_or_default();
             announce_branch_move(
+                &mut ref_order,
                 &state,
                 &owner,
                 &repo,
-                hook_repo_path,
-                &hook_branch,
+                repo_path,
+                &branch,
                 report.tip_before.clone(),
                 &new_sha,
                 user.id,
             );
+            drop(ref_order);
             crate::api::audit::record_write(
                 &state.db,
                 user.id,
@@ -1536,7 +1531,7 @@ pub async fn create_or_update_file(
                 &format!("{owner}/{repo}"),
                 &headers,
                 serde_json::json!({
-                    "branch": hook_branch,
+                    "branch": branch,
                     "path": path,
                     "commit_sha": new_sha,
                     "before": report.tip_before,
@@ -1612,6 +1607,8 @@ pub async fn delete_file(
     let dry_run = dry_run_requested(&headers, params.dry_run);
 
     let (commit_name, commit_email) = rg_core::agent::commit_identity(&user);
+    let repo_path = state.repo_root.join(format!("{owner}/{repo}.git"));
+    let mut ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&repo_path).await;
 
     // Call business logic
     match rg_core::repo::service::delete_file_with(
@@ -1640,27 +1637,19 @@ pub async fn delete_file(
         )
             .into_response(),
         Ok(report) => {
-            // Get the new commit SHA
-            let repo_path = state.repo_root.join(format!("{}/{}.git", owner, repo));
-            let hook_repo_path = repo_path.clone();
-            let hook_branch = branch.clone();
-            let new_sha = run_blocking(move || get_latest_commit_sha(&repo_path, &branch))
-                .await
-                .unwrap_or_else(|e| {
-                    // The commit already landed; do not turn that into a failure.
-                    tracing::warn!(error = %e, "could not resolve new commit sha after write");
-                    String::new()
-                });
+            let new_sha = report.commit_sha.unwrap_or_default();
             announce_branch_move(
+                &mut ref_order,
                 &state,
                 &owner,
                 &repo,
-                hook_repo_path,
-                &hook_branch,
+                repo_path,
+                &branch,
                 report.tip_before.clone(),
                 &new_sha,
                 user.id,
             );
+            drop(ref_order);
             crate::api::audit::record_write(
                 &state.db,
                 user.id,
@@ -1670,7 +1659,7 @@ pub async fn delete_file(
                 &format!("{owner}/{repo}"),
                 &headers,
                 serde_json::json!({
-                    "branch": hook_branch,
+                    "branch": branch,
                     "path": path,
                     "commit_sha": new_sha,
                     "before": report.tip_before,
@@ -1695,19 +1684,4 @@ pub async fn delete_file(
             file_commit_error(e).into_response()
         }
     }
-}
-
-/// Get the latest commit SHA on a branch.
-pub(crate) fn get_latest_commit_sha(
-    repo_path: &std::path::Path,
-    branch: &str,
-) -> CoreResult<String> {
-    let repo = open_repo(repo_path)?;
-
-    let reference = format!("refs/heads/{}", branch);
-    let oid = repo
-        .rev_parse_single(reference.as_str())
-        .map_err(|e| CoreError::internal(format!("failed to resolve branch '{branch}': {e}")))?;
-
-    Ok(oid.to_string())
 }
