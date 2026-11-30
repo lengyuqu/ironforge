@@ -1627,6 +1627,7 @@
     "source_token": "Source access token",
     "target_repo_placeholder": "Derived from source URL",
     "token_placeholder": "Optional for private repositories",
+    "cnb_token_placeholder": "CNB token or leave blank to use saved credentials",
     "content": "Content",
     "content_repo": "Repository",
     "content_issues": "Issues",
@@ -1638,6 +1639,27 @@
     "starting": "Starting...",
     "start": "Start import",
     "queued": "Import queued",
+    "partial": "Partial import",
+    "retry": "Retry failed items",
+    "retry_queued": "Import retry queued",
+    "retry_failed": "Could not retry the import",
+    "failure_count": "Import diagnostics ({count})",
+    "failure_object": {
+      "label": "Labels",
+      "issue": "Issue",
+      "pull_request": "Pull request"
+    },
+    "failure_reason": {
+      "fetch_list": "could not read the source list",
+      "fetch_body": "could not read the body",
+      "fetch_comments": "could not read the comments",
+      "fetch_reviews": "could not read the reviews",
+      "check_target": "could not verify the target is writable",
+      "write": "could not save the object",
+      "invalid_number": "source returned an invalid number",
+      "missing_from_source": "source list no longer includes this item",
+      "deferred": "remaining items from this number will be processed on retry"
+    },
     "col": {
       "source": "Source",
       "target": "Target",

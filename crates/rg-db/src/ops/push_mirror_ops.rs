@@ -1,6 +1,8 @@
 //! Database operations for push mirrors.
 
 use anyhow::{Context, Result};
+use chrono::Utc;
+use sea_orm::sea_query::Expr;
 use sea_orm::*;
 
 use crate::entities::push_mirror::{self, ActiveModel, Entity as PushMirrorEntity, Model};
@@ -30,6 +32,39 @@ pub async fn find_by_repo_id(db: &DatabaseConnection, repo_id: i64) -> Result<Op
 /// Update a push mirror record.
 pub async fn update(db: &DatabaseConnection, model: ActiveModel) -> Result<Model> {
     model.update(db).await.context("db: update push mirror")
+}
+
+/// A remote response must not revert a setting changed while Git was running.
+pub async fn record_result(
+    db: &DatabaseConnection,
+    mirror: &Model,
+    error: Option<String>,
+) -> Result<()> {
+    let now = Utc::now();
+    let success = error.is_none();
+    let status = if success {
+        push_mirror::STATUS_ACTIVE
+    } else {
+        push_mirror::STATUS_ERROR
+    };
+    let mut update = PushMirrorEntity::update_many()
+        .col_expr(push_mirror::Column::Status, Expr::value(status))
+        .col_expr(push_mirror::Column::LastPushError, Expr::value(error))
+        .col_expr(push_mirror::Column::UpdatedAt, Expr::value(now))
+        .filter(push_mirror::Column::Id.eq(mirror.id))
+        .filter(push_mirror::Column::UpdatedAt.eq(mirror.updated_at))
+        .filter(push_mirror::Column::Status.eq(&mirror.status))
+        .filter(push_mirror::Column::Url.eq(&mirror.url))
+        .filter(push_mirror::Column::PushTags.eq(mirror.push_tags))
+        .filter(push_mirror::Column::TriggerMode.eq(&mirror.trigger_mode));
+    if success {
+        update = update.col_expr(push_mirror::Column::LastPushAt, Expr::value(now));
+    }
+    update
+        .exec(db)
+        .await
+        .context("db: record push mirror result")?;
+    Ok(())
 }
 
 /// Delete a push mirror by ID.

@@ -15,8 +15,12 @@ vi.mock('$lib/i18n', () => ({
 }));
 
 const importsRemove = vi.fn();
+const importsRetry = vi.fn();
 vi.mock('$lib/api/client.svelte', () => ({
-  imports: { remove: (...a: unknown[]) => importsRemove(...a) },
+  imports: {
+    remove: (...a: unknown[]) => importsRemove(...a),
+    retry: (...a: unknown[]) => importsRetry(...a),
+  },
 }));
 
 const toastSuccess = vi.fn();
@@ -52,6 +56,7 @@ describe('ImportTaskTable.svelte', () => {
     confirmMock = vi.fn(() => true);
     vi.stubGlobal('confirm', confirmMock);
     importsRemove.mockReset();
+    importsRetry.mockReset();
     toastSuccess.mockClear();
     toastError.mockClear();
   });
@@ -96,6 +101,31 @@ describe('ImportTaskTable.svelte', () => {
     });
 
     expect(screen.getByText('rate limited')).toBeInTheDocument();
+  });
+
+  it('shows an incomplete item and queues a retry for that task', async () => {
+    const pending = { ...task, status: 'pending', progress: 0 };
+    importsRetry.mockResolvedValue(pending);
+    const onRetried = vi.fn();
+    render(ImportTaskTable, {
+      tasks: [{
+        ...task,
+        platform: 'cnb',
+        status: 'partial',
+        stats: JSON.stringify({
+          failures: [{ object: 'issue', source_number: 8, reason: 'fetch_comments' }],
+        }),
+      }],
+      onDeleted: () => {},
+      onRetried,
+    });
+
+    expect(screen.getByText('imports.partial')).toBeInTheDocument();
+    expect(screen.getByText(/issue\s+#8/)).toBeInTheDocument();
+    expect(screen.getByText(/fetch_comments/)).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'imports.retry' }));
+    await waitFor(() => expect(importsRetry).toHaveBeenCalledWith(3));
+    await waitFor(() => expect(onRetried).toHaveBeenCalledWith(pending));
   });
 
   it('deletes a task after confirmation and reports the id', async () => {

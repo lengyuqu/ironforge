@@ -24,15 +24,16 @@ pub struct Model {
     pub target_owner: String,
     /// Target repository name
     pub target_name: String,
-    /// Encrypted API access token
+    /// Encrypted API access token, excluded from serialized task responses.
+    #[serde(skip_serializing)]
     pub auth_token_encrypted: Option<String>,
-    /// Import status: "pending" | "cloning" | "importing" | "completed" | "failed"
+    /// Import status: "pending" | "cloning" | "importing" | "completed" | "partial" | "failed"
     pub status: String,
     /// Progress percentage (0-100)
     pub progress: i32,
     /// Current stage description (e.g., "Importing issues (15/42)")
     pub stage: Option<String>,
-    /// Error message if status is "failed"
+    /// Error message for a failed import or retry, when available
     pub error: Option<String>,
     /// JSON mapping of external user logins to local user IDs
     pub user_mapping: Option<String>,

@@ -1627,6 +1627,7 @@
     "source_token": "源访问令牌",
     "target_repo_placeholder": "默认取自源 URL",
     "token_placeholder": "私有仓库时填写",
+    "cnb_token_placeholder": "填写 CNB 令牌，或留空使用已保存的凭据",
     "content": "导入内容",
     "content_repo": "仓库",
     "content_issues": "议题",
@@ -1638,6 +1639,27 @@
     "starting": "启动中...",
     "start": "开始导入",
     "queued": "导入已加入队列",
+    "partial": "部分完成",
+    "retry": "补导失败项",
+    "retry_queued": "补导已加入队列",
+    "retry_failed": "无法重试导入",
+    "failure_count": "导入明细（{count} 条）",
+    "failure_object": {
+      "label": "标签",
+      "issue": "议题",
+      "pull_request": "合并请求"
+    },
+    "failure_reason": {
+      "fetch_list": "无法读取源列表",
+      "fetch_body": "无法读取正文",
+      "fetch_comments": "无法读取评论",
+      "fetch_reviews": "无法读取评审",
+      "check_target": "无法确认目标仓库可写",
+      "write": "无法保存对象",
+      "invalid_number": "来源返回了无效编号",
+      "missing_from_source": "该对象已不在源列表中",
+      "deferred": "从此编号起的剩余对象将在补导时处理"
+    },
     "col": {
       "source": "来源",
       "target": "目标",

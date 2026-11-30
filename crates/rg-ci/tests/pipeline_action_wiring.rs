@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rg_ci::{trigger_pipeline, TriggerPipelineParams};
+use rg_core::error::CoreError;
 use rg_db::ops::pipeline_ops as pipelines;
 use rg_db::sea_orm::{NotSet, Set};
 
@@ -213,6 +214,143 @@ async fn invalid_stage_layout_cannot_create_a_green_empty_pipeline() {
             .unwrap()
             .is_empty());
     }
+}
+
+#[tokio::test]
+async fn gitea_push_with_a_null_filter_creates_a_pipeline_in_dependency_order() {
+    let root = tempfile::tempdir().unwrap();
+    let (repo, sha) = seed_repository(
+        root.path(),
+        &[
+            (
+                ".gitea/workflows/ci.yml",
+                r#"on:
+  push:
+  pull_request:
+jobs:
+  build:
+    steps: [{run: echo build}]
+  inspect:
+    needs: build
+    steps: [{run: echo inspect}]
+  verify:
+    needs: [build, inspect]
+    steps: [{run: echo verify}]
+"#,
+            ),
+            (
+                ".gitea/workflows/only-pr.yml",
+                "on:\n  pull_request:\njobs:\n  inspect:\n    needs: missing\n",
+            ),
+        ],
+    );
+    let db = database(root.path()).await;
+    let repo_id = create_repo_row(&db, root.path()).await;
+    let id = trigger(&db, repo_id, &repo, &sha).await.unwrap();
+    let stages = pipelines::list_stages_by_pipeline(&db, id).await.unwrap();
+    assert_eq!(stages.len(), 3);
+
+    let jobs = pipelines::list_jobs_by_pipeline(&db, id).await.unwrap();
+    assert_eq!(jobs.len(), 3);
+    for (stage, name) in stages.iter().zip(["ci/build", "ci/inspect", "ci/verify"]) {
+        let job = jobs.iter().find(|job| job.name == name).unwrap();
+        assert_eq!(job.stage_id, stage.id, "job {name}");
+    }
+    let next = pipelines::find_pending_job(&db).await.unwrap().unwrap();
+    assert_eq!(next.name, "ci/build");
+}
+
+#[tokio::test]
+async fn invalid_gitea_needs_cannot_create_a_pipeline_or_queue_jobs() {
+    let valid_shared_job = "  build:\n    steps: [{run: echo build}]\n";
+    let db_root = tempfile::tempdir().unwrap();
+    let db = database(db_root.path()).await;
+    let repo_id = create_repo_row(&db, db_root.path()).await;
+    for (jobs, shared, expected) in [
+        (
+            "  verify:\n    needs: missing\n    steps: [{run: echo verify}]\n",
+            valid_shared_job,
+            "job 'verify' has unknown needs dependency 'missing'",
+        ),
+        (
+            "  verify:\n    needs: [verify]\n    steps: [{run: echo verify}]\n",
+            valid_shared_job,
+            "job 'verify' cannot depend on itself",
+        ),
+        (
+            r#"  build:
+    needs: verify
+    steps: [{run: echo build}]
+  verify:
+    needs: build
+    steps: [{run: echo verify}]
+"#,
+            valid_shared_job,
+            "cyclic needs dependencies block jobs: build, verify",
+        ),
+        (
+            "  shared:\n    uses: ./.gitea/workflows/shared.yml\n",
+            "  child:\n    needs: missing\n    steps: [{run: echo child}]\n",
+            "reusable workflow 'shared.yml' called by job 'shared': job 'child' has unknown needs dependency 'missing'",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, sha) = seed_repository(
+            root.path(),
+            &[
+                (".gitea/workflows/ci.yml", &format!("on: push\njobs:\n{jobs}")),
+                (
+                    ".gitea/workflows/shared.yml",
+                    &format!("on: workflow_call\njobs:\n{shared}"),
+                ),
+                (".ironforge-ci.yml", "native:\n  script: [echo native]\n"),
+            ],
+        );
+        let error = trigger(&db, repo_id, &repo, &sha).await.unwrap_err();
+        let Some(CoreError::InvalidInput(message)) = error.downcast_ref::<CoreError>() else {
+            panic!("expected a CI configuration error, got {error:#}");
+        };
+        assert!(message.contains(".gitea/workflows/ci.yml"), "{message}");
+        assert!(message.contains(expected), "{message}");
+        assert!(pipelines::list_by_repo_and_commit(&db, repo_id, &sha, 10)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(pipelines::find_pending_job(&db).await.unwrap().is_none());
+    }
+}
+
+#[tokio::test]
+async fn http_pipeline_trigger_reports_invalid_gitea_needs_as_a_bad_request() {
+    let root = tempfile::tempdir().unwrap();
+    let (_, sha) = seed_repository(
+        root.path(),
+        &[(
+            ".gitea/workflows/ci.yml",
+            "on: [push, manual]\njobs:\n  verify:\n    needs: missing\n    steps: [{run: echo verify}]\n",
+        )],
+    );
+    let db = database(root.path()).await;
+    let repo_id = create_repo_row(&db, root.path()).await;
+    let (base, token) = api(&db, root.path(), true).await;
+    let response = reqwest::Client::new()
+        .post(format!("{base}/api/v1/repos/owner/ci/pipelines"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 400);
+    let body: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(body["error"]["code"], "BAD_REQUEST");
+    assert_eq!(
+        body["error"]["message"],
+        "invalid workflow .gitea/workflows/ci.yml: job 'verify' has unknown needs dependency 'missing'"
+    );
+    assert!(pipelines::list_by_repo_and_commit(&db, repo_id, &sha, 10)
+        .await
+        .unwrap()
+        .is_empty());
 }
 
 #[cfg(unix)]

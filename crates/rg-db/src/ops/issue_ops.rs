@@ -123,7 +123,7 @@ pub async fn next_number(db: &DatabaseConnection, repo_id: i64) -> Result<i64> {
 }
 
 /// Create a new issue.
-pub async fn create(db: &DatabaseConnection, model: ActiveModel) -> Result<Issue> {
+pub async fn create<C: ConnectionTrait>(db: &C, model: ActiveModel) -> Result<Issue> {
     model.insert(db).await.context("db: create issue")
 }
 

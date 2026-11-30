@@ -14,9 +14,7 @@
     onStarted: () => void | Promise<void>;
   } = $props();
 
-  type ImportPlatform = 'github' | 'gitlab' | 'gitea' | 'git';
-
-  let platform = $state<ImportPlatform>('github');
+  let platform = $state<StartImportPayload['platform']>('github');
   let sourceUrl = $state('');
   let targetOwner = $derived(initialOwner);
   let targetName = $state('');
@@ -30,9 +28,8 @@
   let importMilestones = $state(true);
   let submitting = $state(false);
 
-  function supportsMetadataImport(value = platform): boolean {
-    return value === 'github' || value === 'gitlab';
-  }
+  const supportsExtendedMetadata = $derived(platform === 'github' || platform === 'gitlab');
+  const supportsMetadata = $derived(supportsExtendedMetadata || platform === 'cnb');
 
   function sourcePlaceholder(): string {
     switch (platform) {
@@ -40,6 +37,8 @@
         return 'https://gitlab.com/example/project';
       case 'gitea':
         return 'https://gitea.example.com/example/project.git';
+      case 'cnb':
+        return 'https://cnb.cool/example/project';
       case 'git':
         return 'https://git.example.com/example/project.git';
       default:
@@ -48,12 +47,14 @@
   }
 
   $effect(() => {
-    if (!supportsMetadataImport(platform)) {
+    if (!supportsMetadata) {
       importIssues = false;
       importPullRequests = false;
+      importLabels = false;
+    }
+    if (!supportsExtendedMetadata) {
       importWiki = false;
       importReleases = false;
-      importLabels = false;
       importMilestones = false;
     }
   });
@@ -96,10 +97,14 @@
 <form class="import-form" onsubmit={startImport}>
   <label>
     {t('imports.platform')}
-    <select bind:value={platform}>
+    <select
+      value={platform}
+      onchange={(event) => { platform = event.currentTarget.value as StartImportPayload['platform']; }}
+    >
       <option value="github">GitHub</option>
       <option value="gitlab">GitLab</option>
       <option value="gitea">Gitea</option>
+      <option value="cnb">CNB</option>
       <option value="git">Git</option>
     </select>
   </label>
@@ -121,18 +126,18 @@
 
   <label class="wide">
     {t('imports.source_token')}
-    <input type="password" bind:value={authToken} autocomplete="off" placeholder={t('imports.token_placeholder')} />
+    <input type="password" bind:value={authToken} autocomplete="off" placeholder={platform === 'cnb' ? t('imports.cnb_token_placeholder') : t('imports.token_placeholder')} />
   </label>
 
   <fieldset class="wide options">
     <legend>{t('imports.content')}</legend>
     <label><input type="checkbox" bind:checked={importRepo} /> {t('imports.content_repo')}</label>
-    <label><input type="checkbox" bind:checked={importIssues} disabled={!supportsMetadataImport()} /> {t('imports.content_issues')}</label>
-    <label><input type="checkbox" bind:checked={importPullRequests} disabled={!supportsMetadataImport()} /> {t('imports.content_pulls')}</label>
-    <label><input type="checkbox" bind:checked={importWiki} disabled={!supportsMetadataImport()} /> {t('imports.content_wiki')}</label>
-    <label><input type="checkbox" bind:checked={importReleases} disabled={!supportsMetadataImport()} /> {t('imports.content_releases')}</label>
-    <label><input type="checkbox" bind:checked={importLabels} disabled={!supportsMetadataImport()} /> {t('imports.content_labels')}</label>
-    <label><input type="checkbox" bind:checked={importMilestones} disabled={!supportsMetadataImport()} /> {t('imports.content_milestones')}</label>
+    <label><input type="checkbox" bind:checked={importIssues} disabled={!supportsMetadata} /> {t('imports.content_issues')}</label>
+    <label><input type="checkbox" bind:checked={importPullRequests} disabled={!supportsMetadata} /> {t('imports.content_pulls')}</label>
+    <label><input type="checkbox" bind:checked={importWiki} disabled={!supportsExtendedMetadata} /> {t('imports.content_wiki')}</label>
+    <label><input type="checkbox" bind:checked={importReleases} disabled={!supportsExtendedMetadata} /> {t('imports.content_releases')}</label>
+    <label><input type="checkbox" bind:checked={importLabels} disabled={!supportsMetadata} /> {t('imports.content_labels')}</label>
+    <label><input type="checkbox" bind:checked={importMilestones} disabled={!supportsExtendedMetadata} /> {t('imports.content_milestones')}</label>
   </fieldset>
 
   <div class="actions wide">

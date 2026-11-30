@@ -7,6 +7,7 @@
 
 - `.ironforge-ci.yml` 使用 `script` 字符串数组。省略 `stages` 时使用 `default` 阶段，空配置和未知阶段在创建流水线时返回错误。
 - `.gitea/workflows/*.yml`：Gitea Actions 兼容层，使用 `steps`。与 `script` 二选一。
+- Gitea 的 `on` 映射支持空过滤器，例如 `push:`。创建流水线前会校验 `needs` 中引用的作业、自依赖和循环，并在错误中指出工作流和受影响的作业。
 - 支持本地 reusable workflow（展开时校验路径与循环）、Matrix、静态与运行时 `if`、step 输出（`$GITHUB_OUTPUT`）与 job 输出（`needs.<job>.outputs.*`）。
 - 不支持或无法安全执行的能力在**创建 Pipeline 时**拒绝，不静默忽略。
 

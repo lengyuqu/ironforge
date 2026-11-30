@@ -11,7 +11,7 @@ use rg_db::entities::import_task::Model as ImportTask;
 use rg_db::ops::{
     import_task_ops, issue_comment_ops, label_ops, org_ops, pull_request_ops, repo_ops,
 };
-use sea_orm::ConnectionTrait;
+use sea_orm::{ActiveValue::Set, ConnectionTrait};
 use serde_json::{json, Value};
 use tokio::sync::Notify;
 
@@ -44,7 +44,9 @@ async fn accepted(response: reqwest::Response) -> ImportTask {
     let status = response.status();
     let body = response.text().await.unwrap();
     assert_eq!(status, 201, "{body}");
-    serde_json::from_str(&body).unwrap()
+    let value: Value = serde_json::from_str(&body).unwrap();
+    assert!(value.get("auth_token_encrypted").is_none());
+    serde_json::from_value(value).unwrap()
 }
 
 async fn finished(db: &rg_db::DatabaseConnection, task_id: i64) -> ImportTask {
@@ -54,7 +56,7 @@ async fn finished(db: &rg_db::DatabaseConnection, task_id: i64) -> ImportTask {
                 .await
                 .unwrap()
                 .unwrap();
-            if matches!(task.status.as_str(), "completed" | "failed") {
+            if matches!(task.status.as_str(), "completed" | "partial" | "failed") {
                 return task;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -62,6 +64,62 @@ async fn finished(db: &rg_db::DatabaseConnection, task_id: i64) -> ImportTask {
     })
     .await
     .expect("import did not finish")
+}
+
+#[tokio::test]
+async fn partial_import_retry_is_scoped_to_the_requester_and_hides_stored_credentials() {
+    let (base, db) = spawn_test_app_with_db().await;
+    let (owner, _) = register_full(&base, "retry-owner", "retry-owner@example.test").await;
+    let (other, _) = register_full(&base, "retry-other", "retry-other@example.test").await;
+    let mut input = request("retry-owner", "target", None);
+    input["auth_token"] = json!("fixture-initial");
+    let task = accepted(post(&base, "imports", &owner, input).await).await;
+    let first = finished(&db, task.id).await;
+    assert_eq!(first.status, "completed");
+
+    // Match a pre-encryption row and use an invalid source URL to exercise a
+    // failed retry without contacting any external service.
+    let mut legacy: rg_db::entities::import_task::ActiveModel = first.into();
+    legacy.platform = Set("cnb".into());
+    legacy.source_url = Set("invalid-source".into());
+    legacy.auth_token_encrypted = Set(Some("fixture-legacy".into()));
+    import_task_ops::update(&db, legacy).await.unwrap();
+    let stats = json!({
+        "issues_imported": 1,
+        "failures": [{"object":"issue","source_number":8,"reason":"fetch_comments"}],
+    })
+    .to_string();
+    import_task_ops::finish(&db, task.id, &stats, true, None)
+        .await
+        .unwrap();
+
+    let details = format!("imports/{}", task.id);
+    let retry = format!("{details}/retry");
+    let response = post(&base, &retry, &other, json!({})).await;
+    assert_eq!(response.status(), 404);
+    let http = reqwest::Client::new();
+    let response = http
+        .get(format!("{base}/api/v1/{details}"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let body: Value = response.json().await.unwrap();
+    assert!(body.get("auth_token_encrypted").is_none());
+    assert_eq!(body["status"], "partial");
+    assert_eq!(body["stats"], stats);
+
+    for _ in 0..2 {
+        let response = post(&base, &retry, &owner, json!({})).await;
+        assert_eq!(response.status(), 202);
+        let body: Value = response.json().await.unwrap();
+        assert!(body.get("auth_token_encrypted").is_none());
+        assert_eq!(body["status"], "pending");
+        let result = finished(&db, task.id).await;
+        assert_eq!(result.status, "partial");
+        assert_eq!(result.stats.as_deref(), Some(stats.as_str()));
+    }
 }
 
 async fn pr_reviews(base: &str, token: &str, repo_path: &str, number: i64) -> Value {

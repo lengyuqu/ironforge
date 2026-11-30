@@ -3,6 +3,7 @@
 //! POST   /api/v1/imports       — start a new import
 //! GET    /api/v1/imports/{id}   — check import status
 //! GET    /api/v1/imports        — list user's imports
+//! POST   /api/v1/imports/{id}/retry — retry failed parts of a partial CNB import
 //! DELETE /api/v1/imports/{id}   — cancel/delete an import
 
 use axum::{
@@ -204,6 +205,40 @@ pub async fn list_imports(State(state): State<AppState>, headers: HeaderMap) -> 
 
     match rg_db::ops::import_task_ops::find_by_user(&state.db, user_id, 20).await {
         Ok(tasks) => (StatusCode::OK, Json(serde_json::json!(tasks))).into_response(),
+        Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+/// Retry only unfinished parts of a partial CNB import.
+#[utoipa::path(
+    post,
+    path = "/imports/{id}/retry",
+    tag = "Imports",
+    params(("id" = i64, Path, description = "Import task ID")),
+    responses(
+        (status = 202, description = "Retry queued", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Import target is not writable", body = serde_json::Value),
+        (status = 404, description = "Import task not found", body = serde_json::Value),
+        (status = 409, description = "Import has no retryable partial result", body = serde_json::Value),
+    ),
+)]
+pub async fn retry_import(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(id): Path<i64>,
+) -> impl IntoResponse {
+    let Some(claims) = extract_claims(&headers, &state.jwt_secret) else {
+        return AppError::unauthorized("authentication required").into_response();
+    };
+    let Ok(user_id) = claims.sub.parse() else {
+        return AppError::unauthorized("invalid token subject").into_response();
+    };
+    let enc_key = rg_core::auth::encryption::derive_key(&state.jwt_secret);
+    match rg_core::import::service::retry_import(&state.db, user_id, id, &state.repo_root, &enc_key)
+        .await
+    {
+        Ok(task) => (StatusCode::ACCEPTED, Json(serde_json::json!(task))).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
 }

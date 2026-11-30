@@ -7,9 +7,11 @@ const root = process.cwd();
 const backendPath = path.join(root, 'crates/rg-http/src/api/imports.rs');
 const entityPath = path.join(root, 'crates/rg-db/src/entities/import_task.rs');
 const routerPath = path.join(root, 'crates/rg-http/src/lib.rs');
-const clientPath = path.join(root, 'web/src/lib/api/client.svelte.ts');
+const clientPath = path.join(root, 'web/src/lib/api/imports.ts');
 const navbarPath = path.join(root, 'web/src/lib/components/Navbar.svelte');
 const pagePath = path.join(root, 'web/src/routes/imports/+page.svelte');
+const formPath = path.join(root, 'web/src/lib/components/imports/ImportForm.svelte');
+const tablePath = path.join(root, 'web/src/lib/components/imports/ImportTaskTable.svelte');
 
 const backend = readFileSync(backendPath, 'utf8');
 const entity = readFileSync(entityPath, 'utf8');
@@ -17,15 +19,19 @@ const router = readFileSync(routerPath, 'utf8');
 const client = readFileSync(clientPath, 'utf8');
 const navbar = readFileSync(navbarPath, 'utf8');
 const page = readFileSync(pagePath, 'utf8');
+const form = readFileSync(formPath, 'utf8');
+const table = readFileSync(tablePath, 'utf8');
 const failures = [];
 
 for (const [method, route] of [
   ['post', '/imports'],
   ['get', '/imports'],
   ['get', '/imports/{id}'],
+  ['post', '/imports/{id}/retry'],
   ['delete', '/imports/{id}'],
 ]) {
-  const pattern = new RegExp(`${method},[\\s\\S]*path\\s*=\\s*"${route.replaceAll('/', '\\/')}"`);
+  const escapedRoute = route.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+  const pattern = new RegExp(`${method},\\s*path\\s*=\\s*"${escapedRoute}"`);
   if (!pattern.test(backend)) {
     failures.push(`Backend import ${method.toUpperCase()} ${route} annotation is missing or changed`);
   }
@@ -37,6 +43,10 @@ if (!/route\(\s*"\/imports"[\s\S]*post\(api::imports::start_import\)\.get\(api::
 
 if (!/route\(\s*"\/imports\/\{id\}"[\s\S]*get\(api::imports::get_import_status\)\.delete\(api::imports::delete_import\)/.test(router)) {
   failures.push('HTTP router must register GET/DELETE /imports/{id}');
+}
+
+if (!/route\(\s*"\/imports\/\{id\}\/retry",\s*post\(api::imports::retry_import\),?\s*\)/.test(router)) {
+  failures.push('HTTP router must register POST /imports/{id}/retry');
 }
 
 if (!/pub async fn get_import_status\([\s\S]*headers: HeaderMap,[\s\S]*extract_claims\(&headers, &state\.jwt_secret\)[\s\S]*task\.user_id == user_id/.test(backend)) {
@@ -51,6 +61,7 @@ for (const [name, pattern] of [
   ['list', /list:\s*\(\)\s*=>\s*\n\s*request<ImportTask\[]>\('\/imports'\)/],
   ['start', /start:\s*\(payload:[\s\S]*request<ImportTask>\('\/imports'[\s\S]*method:\s*'POST'/],
   ['get', /get:\s*\(id: number\)\s*=>\s*\n\s*request<ImportTask>\(`\/imports\/\$\{id\}`\)/],
+  ['retry', /retry:\s*\(id: number\)\s*=>\s*request<ImportTask>\(`\/imports\/\$\{id\}\/retry`,\s*\{\s*method:\s*'POST'\s*\}\)/],
   ['remove', /remove:\s*\(id: number\)\s*=>\s*\n\s*request<void>\(`\/imports\/\$\{id\}`,\s*\{\s*method:\s*'DELETE'\s*\}\)/],
 ]) {
   if (!pattern.test(client)) {
@@ -72,7 +83,7 @@ for (const field of [
   'import_labels',
   'import_milestones',
 ]) {
-  if (!client.includes(field) || !page.includes(field)) {
+  if (!client.includes(field) || !form.includes(field)) {
     failures.push(`Import frontend must preserve backend field ${field}`);
   }
 }
@@ -83,13 +94,13 @@ for (const field of ['repo_id', 'stage', 'error', 'stats']) {
   }
 }
 
-for (const field of ['task.error', 'task.stage']) {
-  if (!page.includes(field)) {
-    failures.push(`Imports page must render ${field}`);
+for (const field of ['task.error', 'task.stage', 'task.stats']) {
+  if (!table.includes(field)) {
+    failures.push(`Import task table must use ${field}`);
   }
 }
 
-if (client.includes('error_message') || page.includes('error_message')) {
+if (client.includes('error_message') || table.includes('error_message')) {
   failures.push('Import frontend must render backend ImportTask.error, not non-existent error_message');
 }
 
@@ -103,9 +114,14 @@ if (!navbar.includes('href="/imports"')) {
   failures.push('Authenticated navbar must expose the imports page');
 }
 
-for (const call of ['imports.list(', 'imports.start(', 'imports.remove(']) {
-  if (!page.includes(call)) {
-    failures.push(`Imports page must call ${call}`);
+for (const [source, call] of [
+  [page, 'imports.list('],
+  [form, 'imports.start('],
+  [table, 'imports.retry('],
+  [table, 'imports.remove('],
+]) {
+  if (!source.includes(call)) {
+    failures.push(`Import frontend must call ${call}`);
   }
 }
 

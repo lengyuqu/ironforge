@@ -57,6 +57,7 @@ git -c credential.helper= -c credential.helper='!cnb git-credential' push cnb vX
 
 - 两端 live ref 等于本地 SHA。
 - GitHub Regression 的 `Docs consistency`、测试 job 与 Docker Image 都要绿。
+- Docker Image 会分别启动两个架构的产物，检查能力 API 的 `build_commit` 等于发布提交 SHA 且 `build_dirty` 为 `false`。两个架构都通过后才发布多架构标签。
 - 汇报分层：本机命令、CI run id 与提交 SHA、远端 ref。推送成功不等于 CI 通过。
 
 ## 完成定义（DoD）

@@ -1,6 +1,7 @@
 <script lang="ts">
   import { confirmDialog } from '$lib/components/confirm.svelte';
   import { imports, type ImportTask } from '$lib/api/client.svelte';
+  import { importFailures } from '$lib/api/imports';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createT, formatDateTime } from '$lib/i18n';
@@ -10,12 +11,15 @@
   let {
     tasks,
     onDeleted,
+    onRetried,
   }: {
     tasks: ImportTask[];
     onDeleted: (id: number) => void;
+    onRetried?: (task: ImportTask) => void;
   } = $props();
 
   let deletingId = $state<number | null>(null);
+  let retryingId = $state<number | null>(null);
 
   function taskHref(task: ImportTask): string {
     return `/${encodeURIComponent(task.target_owner)}/${encodeURIComponent(task.target_name)}`;
@@ -34,6 +38,19 @@
       deletingId = null;
     }
   }
+
+  async function retryImport(task: ImportTask) {
+    retryingId = task.id;
+    try {
+      const updated = await imports.retry(task.id);
+      onRetried?.(updated);
+      toast.success(t('imports.retry_queued'));
+    } catch (e) {
+      toast.error(toErrorMessage(e, t('imports.retry_failed')));
+    } finally {
+      retryingId = null;
+    }
+  }
 </script>
 
 <div class="table-wrap">
@@ -49,7 +66,8 @@
       </tr>
     </thead>
     <tbody>
-      {#each tasks as task}
+      {#each tasks as task (task.id)}
+        {@const failures = task.status === 'partial' ? importFailures(task.stats) : []}
         <tr>
           <td>
             <div class="source">
@@ -59,9 +77,23 @@
             {#if task.error}
               <div class="task-error">{task.error}</div>
             {/if}
+            {#if failures.length}
+              <details class="import-failures">
+                <summary>{t('imports.failure_count', { count: failures.length })}</summary>
+                <ul>
+                  {#each failures as failure}
+                    <li>
+                      {t(`imports.failure_object.${failure.object}`, failure.object)}
+                      {#if failure.source_number !== null}#{failure.source_number}{/if}
+                      <span>· {t(`imports.failure_reason.${failure.reason}`, failure.reason)}</span>
+                    </li>
+                  {/each}
+                </ul>
+              </details>
+            {/if}
           </td>
           <td><a href={taskHref(task)}>{task.target_owner}/{task.target_name}</a></td>
-          <td><span class="status">{task.status}</span></td>
+          <td><span class="status">{task.status === 'partial' ? t('imports.partial') : task.status}</span></td>
           <td>
             {task.progress}%
             {#if task.stage}
@@ -70,7 +102,10 @@
           </td>
           <td>{formatDateTime(task.updated_at || task.created_at)}</td>
           <td class="row-actions">
-            <button class="btn-danger" type="button" disabled={deletingId === task.id} onclick={() => deleteImport(task)}>{t('common.delete')}</button>
+            {#if task.platform === 'cnb' && failures.some((failure) => failure.reason !== 'invalid_number')}
+              <button class="btn-secondary" type="button" disabled={retryingId !== null || deletingId === task.id} onclick={() => retryImport(task)}>{t('imports.retry')}</button>
+            {/if}
+            <button class="btn-danger" type="button" disabled={deletingId === task.id || retryingId === task.id} onclick={() => deleteImport(task)}>{t('common.delete')}</button>
           </td>
         </tr>
       {/each}
@@ -122,6 +157,15 @@
   .task-error {
     margin-top: 6px;
     color: var(--red);
+  }
+
+  .import-failures {
+    margin-top: 6px;
+  }
+
+  .import-failures ul {
+    max-height: 180px;
+    overflow-y: auto;
   }
 
   .muted {

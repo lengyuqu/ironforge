@@ -2263,8 +2263,10 @@ async fn main() -> anyhow::Result<()> {
                         let stage = current.stage.as_deref().unwrap_or("...");
                         println!("  [{}%] {}", current.progress, stage);
                     }
-                    "completed" => {
-                        println!("\n✅ Import completed successfully!");
+                    "completed" | "partial" => {
+                        if current.status == "completed" {
+                            println!("\n✅ Import completed successfully!");
+                        }
                         if let Some(ref stats) = current.stats {
                             if let Ok(s) = serde_json::from_str::<serde_json::Value>(stats) {
                                 println!(
@@ -2272,6 +2274,9 @@ async fn main() -> anyhow::Result<()> {
                                     serde_json::to_string_pretty(&s).unwrap_or_default()
                                 );
                             }
+                        }
+                        if current.status == "partial" {
+                            anyhow::bail!("Import task {} did not complete all objects", task.id);
                         }
                         break;
                     }

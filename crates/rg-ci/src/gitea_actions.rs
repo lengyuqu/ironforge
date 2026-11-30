@@ -20,7 +20,7 @@
 use anyhow::{Context, Result};
 use rg_core::yaml::Value as YamlValue;
 use serde::Deserialize;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 
 use crate::action_fetch::{
     is_builtin_action, ActionError, ActionErrorKind, ActionFetcher, ActionFileSource,
@@ -55,7 +55,7 @@ pub struct GiteaWorkflow {
 pub enum WorkflowTriggers {
     /// Simple trigger: `on: push`
     Simple(String),
-    /// Single event with config: `on: { push: { branches: [main] } }`
+    /// Events with optional filters: `on: { push: { branches: [main] }, pull_request: }`
     Single(Box<WorkflowTriggerSingle>),
     /// Array of event names: `on: [push, pull_request]`
     Array(Vec<String>),
@@ -63,7 +63,9 @@ pub enum WorkflowTriggers {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct WorkflowTriggerSingle {
+    #[serde(default, deserialize_with = "deserialize_event_filter")]
     pub push: Option<EventFilter>,
+    #[serde(default, deserialize_with = "deserialize_event_filter")]
     pub pull_request: Option<EventFilter>,
     #[serde(rename = "pull_request_target")]
     pub pull_request_target: Option<EventFilter>,
@@ -74,7 +76,7 @@ pub struct WorkflowTriggerSingle {
 }
 
 /// Event filter with optional branch/tag/path filtering.
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Default, Clone, Deserialize)]
 pub struct EventFilter {
     pub branches: Option<Vec<String>>,
     #[serde(rename = "branches-ignore")]
@@ -349,7 +351,8 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
         }
     }
 
-    /// Check if this workflow should be triggered for the given event and ref. The simple (`on: push`) and array (`on: [push]`) forms compare the event name literally, so any name can match there. Only the single-key form has arms — `push`, `pull_request`, `merge_group`; in that form a bare `push:` (null) is indistinguishable from a missing key, every other trigger type falls to the deny-all arm, and the bare `workflow_dispatch:` / `schedule:` keys are destructured away, so they never match.
+    /// Check if this workflow should run for the given event and ref.
+    /// In the map form, a present key with a null value matches without filters.
     pub fn matches_event(&self, event: &str, ref_name: &str, default_branch: &str) -> bool {
         match &self.on {
             WorkflowTriggers::Simple(name) => name.as_str() == event,
@@ -395,64 +398,13 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
     /// - Extracts `run` commands from steps into `script`
     /// - Maps `runs-on` labels to `tags`
     /// - Translates `container.image` to `image`
-    pub fn to_ci_config(&self, ctx: &WorkflowContext) -> CiConfig {
+    pub fn to_ci_config(&self, ctx: &WorkflowContext) -> Result<CiConfig> {
         let mut job_configs: HashMap<String, JobConfig> = HashMap::new();
-        let mut stages: Vec<String> = Vec::new();
-
-        // Build dependency graph to determine stage ordering
-        let mut job_deps: HashMap<&str, Vec<&str>> = HashMap::new();
-        let mut job_order: Vec<&str> = Vec::new();
-
-        for (name, job) in &self.jobs {
-            job_order.push(name.as_str());
-            if let Some(ref needs) = job.needs {
-                job_deps.insert(name.as_str(), needs.iter().map(|s| s.as_str()).collect());
-            } else {
-                job_deps.insert(name.as_str(), vec![]);
-            }
-        }
-
-        // Topological sort: simple BFS (each job goes to stage = max(deps_stage) + 1)
-        let mut job_stage: HashMap<String, usize> = HashMap::new();
-        let mut max_stage = 0usize;
-
-        // Iterate until all jobs have a stage assigned
-        let mut remaining = job_order.clone();
-        let mut changed = true;
-        while changed && !remaining.is_empty() {
-            changed = false;
-            let mut next_remaining: Vec<&str> = Vec::new();
-            for &name in &remaining {
-                let deps = job_deps.get(name).map(|v| v.as_slice()).unwrap_or(&[]);
-                if deps.is_empty() || deps.iter().all(|d| job_stage.contains_key(*d)) {
-                    let s = if deps.is_empty() {
-                        0
-                    } else {
-                        deps.iter()
-                            .map(|d| job_stage.get(*d).copied().unwrap_or(0))
-                            .max()
-                            .unwrap_or(0)
-                            + 1
-                    };
-                    job_stage.insert(name.to_string(), s);
-                    max_stage = max_stage.max(s);
-                    changed = true;
-                } else {
-                    next_remaining.push(name);
-                }
-            }
-            remaining = next_remaining;
-        }
-
-        // Assign any remaining jobs to stage 0 (circular deps or self-references)
-        for name in remaining {
-            job_stage.entry(name.to_string()).or_insert(0);
-        }
-
-        // Generate stage names
-        for i in 0..=max_stage {
-            stages.push(format!("stage-{}", i));
-        }
+        let job_stages = job_stages(&self.jobs)?;
+        let max_stage = job_stages.values().copied().max().unwrap_or_default();
+        let stages = (0..=max_stage)
+            .map(|stage| format!("stage-{stage}"))
+            .collect();
 
         // Convert each job
         for (name, job) in &self.jobs {
@@ -651,9 +603,7 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
                 _ => None,
             };
 
-            // Determine stage
-            let s = job_stage.get(name).copied().unwrap_or(0);
-            let stage_name = format!("stage-{}", s);
+            let stage_name = format!("stage-{}", job_stages[name.as_str()]);
 
             job_configs.insert(
                 name.clone(),
@@ -697,14 +647,14 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
             );
         }
 
-        CiConfig {
+        Ok(CiConfig {
             stages: Some(stages),
             concurrency: self.concurrency.as_ref().map(|c| ConcurrencyConfig {
                 group: c.group.clone(),
                 cancel_in_progress: c.cancel_in_progress.unwrap_or(false),
             }),
             jobs: job_configs,
-        }
+        })
     }
 }
 
@@ -1089,6 +1039,58 @@ fn environment_name(value: &YamlValue) -> Option<String> {
     }
 }
 
+fn job_stages(jobs: &HashMap<String, GiteaJob>) -> Result<HashMap<&str, usize>> {
+    let mut job_names: Vec<_> = jobs.keys().map(String::as_str).collect();
+    job_names.sort_unstable();
+
+    let mut stages = HashMap::<_, usize>::with_capacity(jobs.len());
+    let mut prerequisites_left = HashMap::with_capacity(jobs.len());
+    let mut dependents = HashMap::<&str, Vec<&str>>::new();
+    let mut ready = VecDeque::new();
+    for &name in &job_names {
+        let needs = jobs[name].needs.as_deref().unwrap_or_default();
+        for dependency in needs {
+            if dependency == name {
+                anyhow::bail!("job '{name}' cannot depend on itself in needs");
+            }
+            if !jobs.contains_key(dependency) {
+                anyhow::bail!("job '{name}' has unknown needs dependency '{dependency}'");
+            }
+            dependents.entry(dependency).or_default().push(name);
+        }
+
+        stages.insert(name, 0);
+        prerequisites_left.insert(name, needs.len());
+        if needs.is_empty() {
+            ready.push_back(name);
+        }
+    }
+
+    // A job reaches the queue when every prerequisite has a stage. Its
+    // own stage follows the latest of those prerequisites.
+    while let Some(name) = ready.pop_front() {
+        let next_stage = stages[name] + 1;
+        for &dependent in dependents.get(name).into_iter().flatten() {
+            let stage = stages.get_mut(dependent).expect("known job");
+            *stage = (*stage).max(next_stage);
+            let count = prerequisites_left.get_mut(dependent).expect("known job");
+            *count -= 1;
+            if *count == 0 {
+                ready.push_back(dependent);
+            }
+        }
+    }
+
+    job_names.retain(|name| prerequisites_left[name] != 0);
+    if !job_names.is_empty() {
+        anyhow::bail!(
+            "cyclic needs dependencies block jobs: {}",
+            job_names.join(", ")
+        );
+    }
+    Ok(stages)
+}
+
 fn expand_reusable_jobs(
     workflow: &GiteaWorkflow,
     sources: &HashMap<String, String>,
@@ -1098,6 +1100,10 @@ fn expand_reusable_jobs(
     if depth > 4 {
         anyhow::bail!("reusable workflow nesting exceeds the maximum depth of 4");
     }
+    // Check references in their source workflow before rewriting them to the
+    // leaf jobs of each invocation.
+    job_stages(&workflow.jobs)?;
+
     let mut jobs = HashMap::new();
     let mut expansion: HashMap<String, Vec<String>> = HashMap::new();
 
@@ -1139,8 +1145,12 @@ fn expand_reusable_jobs(
             anyhow::bail!("workflow {target} is not reusable; declare `on: workflow_call`");
         }
         stack.push(target.to_owned());
-        let called_jobs = expand_reusable_jobs(&called, sources, depth + 1, stack)?;
+        let called_jobs = expand_reusable_jobs(&called, sources, depth + 1, stack)
+            .with_context(|| format!("reusable workflow '{target}' called by job '{name}'"))?;
         stack.pop();
+        if called_jobs.is_empty() {
+            anyhow::bail!("reusable workflow '{target}' called by job '{name}' declares no jobs");
+        }
 
         let depended_on = called_jobs
             .values()
@@ -1226,6 +1236,16 @@ where
     D: serde::Deserializer<'de>,
 {
     YamlValue::deserialize(deserializer).map(Some)
+}
+
+fn deserialize_event_filter<'de, D>(
+    deserializer: D,
+) -> std::result::Result<Option<EventFilter>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let filter = Option::<EventFilter>::deserialize(deserializer)?.unwrap_or_default();
+    Ok(Some(filter))
 }
 
 /// Check if a ref matches an event filter.
@@ -1579,7 +1599,7 @@ jobs:
             repo_owner: "owner".into(),
             repo_name: "repo".into(),
         };
-        let ci_config = wf.to_ci_config(&ctx);
+        let ci_config = wf.to_ci_config(&ctx).unwrap();
         assert_eq!(ci_config.jobs.len(), 1);
 
         let build = ci_config.jobs.get("build").unwrap();
@@ -1644,13 +1664,15 @@ jobs:
         )
         .unwrap();
         wf.validate_supported_actions().unwrap();
-        let ci = wf.to_ci_config(&WorkflowContext {
-            ref_name: "refs/heads/main".into(),
-            sha: "abc".into(),
-            event: "push".into(),
-            repo_owner: "o".into(),
-            repo_name: "r".into(),
-        });
+        let ci = wf
+            .to_ci_config(&WorkflowContext {
+                ref_name: "refs/heads/main".into(),
+                sha: "abc".into(),
+                event: "push".into(),
+                repo_owner: "o".into(),
+                repo_name: "r".into(),
+            })
+            .unwrap();
         let cache = ci.jobs["test"].cache.as_ref().unwrap();
         assert_eq!(cache.key, "build-${CI_SHA}");
         assert_eq!(cache.paths, vec!["target", ".cargo/registry"]);
@@ -1706,13 +1728,15 @@ jobs:
             expanded.jobs["shared/build"].env["INPUT_TARGET"],
             "production"
         );
-        let ci = expanded.to_ci_config(&WorkflowContext {
-            ref_name: "refs/heads/main".into(),
-            sha: "abc".into(),
-            event: "push".into(),
-            repo_owner: "o".into(),
-            repo_name: "r".into(),
-        });
+        let ci = expanded
+            .to_ci_config(&WorkflowContext {
+                ref_name: "refs/heads/main".into(),
+                sha: "abc".into(),
+                event: "push".into(),
+                repo_owner: "o".into(),
+                repo_name: "r".into(),
+            })
+            .unwrap();
         assert!(ci.jobs["shared/build"]
             .script
             .iter()
@@ -1747,13 +1771,15 @@ jobs:
             "on: push\njobs:\n  test:\n    continue-on-error: true\n    timeout-minutes: 3\n    steps:\n      - run: exit 1\n",
         ).unwrap();
         workflow.validate_supported_actions().unwrap();
-        let ci = workflow.to_ci_config(&WorkflowContext {
-            ref_name: "refs/heads/main".into(),
-            sha: "abc".into(),
-            event: "push".into(),
-            repo_owner: "o".into(),
-            repo_name: "r".into(),
-        });
+        let ci = workflow
+            .to_ci_config(&WorkflowContext {
+                ref_name: "refs/heads/main".into(),
+                sha: "abc".into(),
+                event: "push".into(),
+                repo_owner: "o".into(),
+                repo_name: "r".into(),
+            })
+            .unwrap();
         assert_eq!(ci.jobs["test"].allow_failure, Some(true));
         assert_eq!(ci.jobs["test"].timeout_seconds, Some(180));
 
@@ -1761,13 +1787,15 @@ jobs:
             "on: push\njobs:\n  test:\n    if: github.ref == 'refs/heads/main'\n    steps:\n      - if: startsWith(github.ref, 'refs/heads/')\n        run: echo yes\n      - if: github.event_name == 'schedule'\n        run: echo no\n",
         ).unwrap();
         conditional.validate_supported_actions().unwrap();
-        let ci = conditional.to_ci_config(&WorkflowContext {
-            ref_name: "refs/heads/main".into(),
-            sha: "abc".into(),
-            event: "push".into(),
-            repo_owner: "o".into(),
-            repo_name: "r".into(),
-        });
+        let ci = conditional
+            .to_ci_config(&WorkflowContext {
+                ref_name: "refs/heads/main".into(),
+                sha: "abc".into(),
+                event: "push".into(),
+                repo_owner: "o".into(),
+                repo_name: "r".into(),
+            })
+            .unwrap();
         assert_eq!(
             ci.jobs["test"].condition.as_deref(),
             Some("github.ref == 'refs/heads/main'")
@@ -1807,6 +1835,18 @@ jobs:
     }
 
     #[test]
+    fn on_mapping_distinguishes_null_filters_from_missing_events() {
+        let wf = GiteaWorkflow::parse("on:\n  push:\n  pull_request: null\njobs: {}\n").unwrap();
+        assert!(wf.matches_event("push", "refs/heads/topic", "main"));
+        assert!(wf.matches_event("pull_request", "refs/heads/topic", "main"));
+
+        let only_pull = GiteaWorkflow::parse("on:\n  pull_request:\njobs: {}\n").unwrap();
+        assert!(!only_pull.matches_event("push", "refs/heads/topic", "main"));
+        let only_push = GiteaWorkflow::parse("on:\n  push: {}\njobs: {}\n").unwrap();
+        assert!(!only_push.matches_event("pull_request", "refs/heads/topic", "main"));
+    }
+
+    #[test]
     fn test_parse_on_array() {
         let yml = r#"
 on: [push, pull_request]
@@ -1842,7 +1882,7 @@ jobs:
             repo_owner: "o".into(),
             repo_name: "r".into(),
         };
-        let ci = wf.to_ci_config(&ctx);
+        let ci = wf.to_ci_config(&ctx).unwrap();
         let job = ci.jobs.get("build").unwrap();
         assert_eq!(job.image.as_deref(), Some("rust:1.75"));
     }
@@ -1870,7 +1910,7 @@ jobs:
             repo_owner: "o".into(),
             repo_name: "r".into(),
         };
-        let ci = wf.to_ci_config(&ctx);
+        let ci = wf.to_ci_config(&ctx).unwrap();
         let job = ci.jobs.get("build").unwrap();
         let vars = job.variables.as_ref().unwrap();
         assert_eq!(vars.get("GLOBAL_VAR").unwrap(), "global");
@@ -1905,7 +1945,7 @@ jobs:
             repo_owner: "o".into(),
             repo_name: "r".into(),
         };
-        let ci = wf.to_ci_config(&ctx);
+        let ci = wf.to_ci_config(&ctx).unwrap();
         assert_eq!(ci.jobs.len(), 3);
 
         // build should be stage-0, test stage-1, deploy stage-2
@@ -1938,7 +1978,7 @@ jobs:
             repo_owner: "o".into(),
             repo_name: "r".into(),
         };
-        let ci = wf.to_ci_config(&ctx);
+        let ci = wf.to_ci_config(&ctx).unwrap();
         let cc = ci.concurrency.as_ref().unwrap();
         assert_eq!(cc.group, "deploy-group");
         assert!(cc.cancel_in_progress);
@@ -1975,13 +2015,15 @@ jobs:
             "the output declaration must survive parsing verbatim"
         );
 
-        let ci = wf.to_ci_config(&WorkflowContext {
-            ref_name: "refs/heads/main".into(),
-            sha: "abc".into(),
-            event: "push".into(),
-            repo_owner: "o".into(),
-            repo_name: "r".into(),
-        });
+        let ci = wf
+            .to_ci_config(&WorkflowContext {
+                ref_name: "refs/heads/main".into(),
+                sha: "abc".into(),
+                event: "push".into(),
+                repo_owner: "o".into(),
+                repo_name: "r".into(),
+            })
+            .unwrap();
         let config = ci.jobs.get("build").expect("job converted");
         let steps = config.steps.as_ref().expect("declared steps are kept");
         assert_eq!(steps.len(), 3);
@@ -2020,13 +2062,15 @@ jobs:
         run: echo "v=1" >> "$GITHUB_OUTPUT"
 "#;
         let wf = GiteaWorkflow::parse(yml).unwrap();
-        let ci = wf.to_ci_config(&WorkflowContext {
-            ref_name: "refs/heads/main".into(),
-            sha: "abc".into(),
-            event: "push".into(),
-            repo_owner: "o".into(),
-            repo_name: "r".into(),
-        });
+        let ci = wf
+            .to_ci_config(&WorkflowContext {
+                ref_name: "refs/heads/main".into(),
+                sha: "abc".into(),
+                event: "push".into(),
+                repo_owner: "o".into(),
+                repo_name: "r".into(),
+            })
+            .unwrap();
         let joined = ci.jobs["build"].script.join("\n");
         assert_eq!(
             joined.matches("export GITHUB_OUTPUT=").count(),
@@ -2080,13 +2124,15 @@ jobs:
       - run: echo "${{ matrix.os }} ${{ secrets.DEPLOY_TOKEN }}"
 "#;
         let wf = GiteaWorkflow::parse(yml).unwrap();
-        let ci = wf.to_ci_config(&WorkflowContext {
-            ref_name: "refs/heads/main".into(),
-            sha: "abc".into(),
-            event: "push".into(),
-            repo_owner: "o".into(),
-            repo_name: "r".into(),
-        });
+        let ci = wf
+            .to_ci_config(&WorkflowContext {
+                ref_name: "refs/heads/main".into(),
+                sha: "abc".into(),
+                event: "push".into(),
+                repo_owner: "o".into(),
+                repo_name: "r".into(),
+            })
+            .unwrap();
         let job = ci.jobs.get("test").unwrap();
         let matrix = job.matrix.as_ref().unwrap();
         assert_eq!(matrix["os"], vec!["linux", "macos"]);

@@ -50,12 +50,39 @@ jobs:
         with:
           context: .
           platforms: ${{ matrix.platform }}
+          build-args: |
+            IRONFORGE_BUILD_COMMIT=${{ github.sha }}
+            IRONFORGE_BUILD_DIRTY=false
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
           outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
           cache-from: type=gha,scope=${{ matrix.platform }}
           cache-to: type=gha,mode=max,scope=${{ matrix.platform }}
+
+      - name: Verify image build metadata
+        env:
+          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          IRONFORGE_JWT_SECRET=$(openssl rand -hex 32)
+          export IRONFORGE_JWT_SECRET
+          container=$(docker run --detach --rm --publish 127.0.0.1::8080 \
+            --tmpfs /data:rw,exec,mode=1777 --env IRONFORGE_JWT_SECRET "${IMAGE}@${IMAGE_DIGEST}")
+          trap 'docker stop --time 2 "$container" >/dev/null 2>&1 || true' EXIT
+          base_url="http://$(docker port "$container" 8080/tcp)"
+          curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 \
+            --retry-max-time 25 --max-time 3 "$base_url/health" >/dev/null
+
+          registration=$(jq -nc --arg password "Verify-7!$(openssl rand -hex 24)" \
+            '{username:"imagecheck",email:"imagecheck@example.invalid",password:$password}')
+          token=$(curl --fail --silent --show-error --max-time 10 --json @- \
+            "$base_url/api/v1/users/register" <<< "$registration" | jq -er '.token')
+          curl --fail --silent --show-error --max-time 10 --header @- \
+            "$base_url/api/v1/collaboration/capabilities" <<< "Authorization: Bearer $token" |
+            jq -e --arg commit "$GITHUB_SHA" '{build_commit, build_dirty} |
+              if . == {build_commit: $commit, build_dirty: false} then .
+              else error("unexpected build metadata: \(.)") end'
 
       - name: Export digest
         run: |

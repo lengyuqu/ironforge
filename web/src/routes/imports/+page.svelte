@@ -54,6 +54,10 @@
   function handleDeleted(id: number) {
     taskList = taskList.filter((task) => task.id !== id);
   }
+
+  function handleRetried(retried: ImportTask) {
+    taskList = taskList.map((task) => task.id === retried.id ? retried : task);
+  }
 </script>
 
 <svelte:head>
@@ -85,7 +89,7 @@
     {:else if taskList.length === 0}
       <EmptyState title={t('imports.empty')} />
     {:else}
-      <ImportTaskTable tasks={taskList} onDeleted={handleDeleted} />
+      <ImportTaskTable tasks={taskList} onDeleted={handleDeleted} onRetried={handleRetried} />
     {/if}
   </section>
 </div>

@@ -33,7 +33,7 @@ describe('ImportForm.svelte', () => {
     render(ImportForm, { initialOwner: 'alice', onStarted: () => {} });
 
     const platformSelect = document.querySelector('select')!;
-    expect(platformSelect.querySelectorAll('option')).toHaveLength(4);
+    expect(platformSelect.querySelectorAll('option')).toHaveLength(5);
 
     const checkboxes = Array.from(
       document.querySelectorAll<HTMLInputElement>('fieldset input[type="checkbox"]')
@@ -82,6 +82,36 @@ describe('ImportForm.svelte', () => {
     expect(
       (screen.getByLabelText('imports.source_url') as HTMLInputElement).value
     ).toBe('');
+  });
+
+  it('starts a CNB import with supported metadata and saved credentials', async () => {
+    importsStart.mockResolvedValue(undefined);
+    render(ImportForm, { initialOwner: 'alice', onStarted: () => {} });
+
+    await fireEvent.change(screen.getByRole('combobox'), { target: { value: 'cnb' } });
+    const source = screen.getByLabelText('imports.source_url');
+    expect(source).toHaveAttribute('placeholder', 'https://cnb.cool/example/project');
+    await fireEvent.input(source, { target: { value: 'https://cnb.cool/example/project' } });
+    expect(screen.getByRole('checkbox', { name: 'imports.content_issues' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'imports.content_pulls' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'imports.content_labels' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'imports.content_releases' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'imports.content_wiki' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'imports.content_milestones' })).toBeDisabled();
+
+    await fireEvent.click(screen.getByRole('button', { name: 'imports.start' }));
+    await waitFor(() => expect(importsStart).toHaveBeenCalledWith({
+      platform: 'cnb',
+      source_url: 'https://cnb.cool/example/project',
+      target_owner: 'alice',
+      import_repo: true,
+      import_issues: true,
+      import_pull_requests: true,
+      import_wiki: false,
+      import_releases: false,
+      import_labels: true,
+      import_milestones: false,
+    }));
   });
 
   it('toasts when the import cannot be started', async () => {

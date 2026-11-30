@@ -695,10 +695,10 @@ fn read_ci_config(
 /// Everything else is an error: `.gitea/workflows` existing but not being a
 /// tree, the default branch failing to resolve, a reusable-workflow or composite
 /// expansion failure (including a cycle or the depth limit), an unsupported
-/// action, or a bad condition. A file that cannot be read or parsed is skipped
-/// with a `debug` log, so a directory in which every file is broken looks like
-/// "no workflow matches"; tightening that is a follow-up recorded in
-/// `docs/design/ci.md` §3.
+/// action, an invalid job dependency, or a bad condition. A file that cannot
+/// be read or parsed is skipped with a `debug` log, so a directory in which
+/// every file is broken looks like "no workflow matches"; tightening that is
+/// a follow-up recorded in `docs/design/ci.md` §3.
 fn try_read_gitea_workflows(
     repo: &gix::Repository,
     commit_sha: &str,
@@ -780,9 +780,14 @@ fn try_read_gitea_workflows(
         if !workflow.matches_event(event, ref_name, &default_branch) {
             continue;
         }
+        let invalid_workflow = |error| {
+            invalid_config(format!(
+                "invalid workflow .gitea/workflows/{name}: {error:#}"
+            ))
+        };
         let mut workflow = workflow
             .expand_local_reusable_workflows(&workflow_sources)
-            .with_context(|| format!("failed to expand .gitea/workflows/{name}"))?;
+            .map_err(invalid_workflow)?;
         workflow
             .expand_composite_actions(&actions)
             .with_context(|| format!("failed to expand .gitea/workflows/{name}"))?;
@@ -800,7 +805,7 @@ fn try_read_gitea_workflows(
             repo_name: String::new(),
         };
 
-        let mut wf_config = workflow.to_ci_config(&ctx);
+        let mut wf_config = workflow.to_ci_config(&ctx).map_err(invalid_workflow)?;
 
         // Prefix job names with workflow filename to avoid collisions
         let wf_prefix = name.trim_end_matches(".yml").trim_end_matches(".yaml");

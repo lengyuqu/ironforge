@@ -9,9 +9,8 @@
 //!   timeout, and missing git
 //! - **Tracing** — every invocation is wrapped in a `tracing::span`
 //! - **Convenience** — automatic `-C <repo_path>` when a repo path is given
-//! - **Async pipe support** — `spawn_async()`，但**当前全仓无调用方**：出站走 gix 原生
-//!   `ops::*` 的 `iter_from_counts`，入站走 `ops::index_pack_bytes`，都不经 CLI 网关。
-//!   别据这条模块文档就以为异步流式调用在用。
+//! - **Async pipe support** — push mirrors wait for the outbound Git process
+//!   without blocking a runtime worker. Inbound Git traffic uses gix.
 
 use std::path::Path;
 use std::process::{Command, Output, Stdio};
@@ -253,32 +252,42 @@ impl GitCommandGateway {
     }
 
     /// Spawn an async git command with piped stdin/stdout/stderr.
-    ///
-    /// **Currently unused**: 全 workspace 只有这一处**定义** `spawn_async`（文件头
-    /// `//!` 模块文档另有一处提及），没有调用方也没有测试。原先这里写「used for pack-objects,
-    /// index-pack」，gix 化之后已不成立——出站是 `pack_for_wants*` / `iter_from_counts`，
-    /// 入站只有 `index_pack_bytes`，两者都不经网关。删掉比留着更干净。
-    /// Callers should use `tokio::time::timeout()` around the I/O loop.
     pub async fn spawn_async(
         &self,
         args: &[&str],
         repo_path: Option<&Path>,
     ) -> Result<tokio::process::Child> {
-        let full_cmd = self.build_command_line(args, repo_path);
-        let command_str = full_cmd.join(" ");
+        self.spawn_async_with_env(args, repo_path, &[])
+    }
 
+    /// The working directory is resolved as part of spawning the child.
+    /// Apply [`Self::timeout`] to the I/O wait. Dropping the child kills it.
+    pub fn spawn_async_with_env(
+        &self,
+        args: &[&str],
+        repo_path: Option<&Path>,
+        env: &[(&str, &str)],
+    ) -> Result<tokio::process::Child> {
+        let command_str = self.build_command_line(args, repo_path).join(" ");
         let _span = tracing::debug_span!("git_cli_async", cmd = %command_str).entered();
-
-        let child = tokio::process::Command::new("git")
-            .args(&full_cmd)
+        let mut command = tokio::process::Command::new("git");
+        if let Some(path) = repo_path {
+            command.current_dir(path);
+        }
+        command
+            .args(args)
+            .envs(env.iter().copied())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true)
             .spawn()
-            .map_err(|e| GitCliError::NotFound(format!("{command_str}: {e}")))?;
+            .map_err(|e| GitCliError::NotFound(format!("{command_str}: {e}")).into())
+    }
 
-        Ok(child)
+    /// Configured deadline for independently awaiting an async child.
+    pub fn timeout(&self) -> Duration {
+        self.timeout
     }
 
     /// Build the full argument list (including optional `-C <repo_path>`).

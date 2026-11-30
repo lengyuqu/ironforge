@@ -95,20 +95,72 @@ pub async fn mark_failed(db: &DatabaseConnection, id: i64, error: &str) -> Resul
     update(db, model).await
 }
 
-/// Mark import as completed with final stats.
-pub async fn mark_completed(db: &DatabaseConnection, id: i64, stats_json: &str) -> Result<Model> {
+/// Store the terminal status and its stats together.
+pub async fn finish(
+    db: &DatabaseConnection,
+    id: i64,
+    stats_json: &str,
+    partial: bool,
+    error: Option<&str>,
+) -> Result<Model> {
     let task = find_by_id(db, id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("import task not found: {id}"))?;
 
     let mut model: ActiveModel = task.into();
-    model.status = Set("completed".to_string());
+    model.status = Set(if partial { "partial" } else { "completed" }.to_string());
     model.progress = Set(100);
-    model.stage = Set(Some("Import completed".to_string()));
+    model.stage = Set(Some(if partial {
+        "Import finished with errors".to_string()
+    } else {
+        "Import completed".to_string()
+    }));
+    model.error = Set(error.map(str::to_owned));
     model.stats = Set(Some(stats_json.to_string()));
     model.updated_at = Set(Utc::now());
 
     update(db, model).await
+}
+
+/// Claim one retry for the original requester. A second request joins no work.
+pub async fn requeue_partial(
+    db: &DatabaseConnection,
+    id: i64,
+    user_id: i64,
+    previous_stats: &str,
+) -> Result<Option<Model>> {
+    let result = ImportTaskEntity::update_many()
+        .filter(import_task::Column::Id.eq(id))
+        .filter(import_task::Column::UserId.eq(user_id))
+        .filter(import_task::Column::Status.eq("partial"))
+        .filter(import_task::Column::Stats.eq(previous_stats))
+        .col_expr(
+            import_task::Column::Status,
+            sea_orm::sea_query::Expr::value("pending"),
+        )
+        .col_expr(
+            import_task::Column::Progress,
+            sea_orm::sea_query::Expr::value(0),
+        )
+        .col_expr(
+            import_task::Column::Stage,
+            sea_orm::sea_query::Expr::value("Retry queued"),
+        )
+        .col_expr(
+            import_task::Column::Error,
+            sea_orm::sea_query::Expr::value(None::<String>),
+        )
+        .col_expr(
+            import_task::Column::UpdatedAt,
+            sea_orm::sea_query::Expr::value(Utc::now()),
+        )
+        .exec(db)
+        .await
+        .context("db: requeue partial import")?;
+    if result.rows_affected == 0 {
+        return Ok(None);
+    }
+    find_by_id(db, id).await
 }
 
 /// Set repo_id after repository is created.

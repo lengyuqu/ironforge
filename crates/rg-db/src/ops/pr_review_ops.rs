@@ -113,7 +113,7 @@ pub async fn current_human_approver_ids(
 }
 
 /// Create a new review.
-pub async fn create(db: &DatabaseConnection, model: ActiveModel) -> Result<PrReview> {
+pub async fn create<C: ConnectionTrait>(db: &C, model: ActiveModel) -> Result<PrReview> {
     model.insert(db).await.context("db: create PR review")
 }
 

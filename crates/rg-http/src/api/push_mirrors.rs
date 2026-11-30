@@ -274,6 +274,7 @@ pub async fn delete_push_mirror(
         (status = 200, description = "Refs pushed", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
         (status = 404, description = "No push mirror configured", body = serde_json::Value),
+        (status = 409, description = "Repository or mirror settings changed before the push", body = serde_json::Value),
         (status = 502, description = "The target rejected the push", body = serde_json::Value),
     ),
 )]
@@ -286,18 +287,8 @@ pub async fn trigger_push_sync(
         Ok(repo) => repo,
         Err(e) => return e.into_response(),
     };
-    let push_mirror = match push_service::get_push_mirror(&state.db, repo.id).await {
-        Ok(Some(model)) => model,
-        Ok(None) => {
-            return AppError::not_found("no push mirror configured for this repository")
-                .into_response()
-        }
-        Err(e) => return AppError::from(e).into_response(),
-    };
-
     let repo_path = push_service::repo_path_for(&state.repo_root, &owner, &name);
-    match push_service::run_push(&state.db, &push_mirror, &repo, &repo_path, &enc_key(&state)).await
-    {
+    match push_service::run_push(&state.db, &repo, &repo_path, &enc_key(&state)).await {
         Ok(true) => (
             StatusCode::OK,
             Json(serde_json::json!({"status": "pushed"})),

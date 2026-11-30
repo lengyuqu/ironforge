@@ -26,7 +26,7 @@ pub async fn list_by_issue(db: &DatabaseConnection, issue_id: i64) -> Result<Vec
 }
 
 /// Create a new comment.
-pub async fn create(db: &DatabaseConnection, model: ActiveModel) -> Result<Comment> {
+pub async fn create<C: ConnectionTrait>(db: &C, model: ActiveModel) -> Result<Comment> {
     model.insert(db).await.context("db: create issue comment")
 }
 

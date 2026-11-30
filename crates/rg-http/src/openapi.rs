@@ -406,6 +406,7 @@ pub struct PaginatedRepoResponse {
         crate::api::imports::start_import,
         crate::api::imports::list_imports,
         crate::api::imports::get_import_status,
+        crate::api::imports::retry_import,
         crate::api::imports::delete_import,
         // Runners
         crate::api::runners::register,

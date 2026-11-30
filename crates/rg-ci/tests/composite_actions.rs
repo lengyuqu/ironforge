@@ -82,7 +82,7 @@ jobs:
 
     // The flattened script the current executor runs keeps that order.
     wf.validate_supported_actions().unwrap();
-    let ci = wf.to_ci_config(&context());
+    let ci = wf.to_ci_config(&context()).unwrap();
     let script = ci.jobs["build"].script.join("\n");
     let first = script.find("echo first").expect("first step");
     let second = script.find("echo second").expect("second step");
@@ -312,7 +312,7 @@ jobs:
     assert_eq!(wf.jobs["test"].steps.len(), 3, "nothing was expanded");
     wf.validate_supported_actions().unwrap();
 
-    let ci = wf.to_ci_config(&context());
+    let ci = wf.to_ci_config(&context()).unwrap();
     let config = &ci.jobs["test"];
     let cache_config = config.cache.as_ref().expect("cache is mapped natively");
     assert_eq!(cache_config.key, "build-${CI_SHA}");
@@ -358,7 +358,7 @@ jobs:
         "the inner step is at index 0: {publisher}"
     );
 
-    let ci = wf.to_ci_config(&context());
+    let ci = wf.to_ci_config(&context()).unwrap();
     // The publisher keeps the caller's id, so it receives the output file.
     let script = ci.jobs["build"].script.join("\n");
     assert!(
@@ -498,7 +498,7 @@ fn a_local_composite_is_expanded_from_the_workflow_commit() {
     assert_eq!(steps.len(), 1);
     assert_eq!(steps[0].run.as_deref(), Some("echo \"hi pipeline\""));
 
-    let ci = wf.to_ci_config(&context());
+    let ci = wf.to_ci_config(&context()).unwrap();
     let script = ci.jobs["build"].script.join("\n");
     assert!(script.contains("echo \"hi pipeline\""), "{script}");
     // Printed so the report can quote a real converted job.

@@ -15,6 +15,8 @@ use std::time::Duration;
 
 use reqwest::Client;
 use serde_json::{json, Value};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
 const PASSWORD: &str = "Qz7$wRtm";
@@ -238,6 +240,148 @@ async fn git_and_rest_hooks_follow_ref_update_order() {
     assert_eq!(pr["head_sha"], second);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_mirror_and_smtp_do_not_block_ci_or_ordered_push_events() {
+    // Leave both local endpoints unresponsive until the later push reaches CI.
+    let smtp = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mirror = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let app = spawn_app_with_smtp(
+        RecordingCi::default(),
+        Some(rg_core::email::SmtpConfig::new(
+            "127.0.0.1",
+            smtp.local_addr().unwrap().port(),
+            "test",
+            "",
+            "ci@example.test",
+        )),
+    )
+    .await;
+    let owner = common::register_user(
+        &app.base,
+        "mirror_owner",
+        "mirror_owner@example.com",
+        PASSWORD,
+    )
+    .await;
+    let repo = app
+        .send(
+            reqwest::Method::POST,
+            "/repos",
+            &owner,
+            json!({"name": "wired", "auto_init": true, "is_private": true}),
+        )
+        .await;
+    let repo_id = repo["id"].as_i64().unwrap();
+    app.send(
+        reqwest::Method::POST,
+        "/repos/mirror_owner/wired/push-mirror",
+        &owner,
+        json!({"url": format!("http://{}/target.git", mirror.local_addr().unwrap())}),
+    )
+    .await;
+
+    let commit = |file: &'static str| {
+        let app = &app;
+        let owner = &owner;
+        async move {
+            let response = app
+                .send(
+                    reqwest::Method::POST,
+                    &format!("/repos/mirror_owner/wired/contents/{file}"),
+                    owner,
+                    json!({"branch":"main", "message":file, "content":"content\n"}),
+                )
+                .await;
+            response["commit_sha"].as_str().unwrap().to_string()
+        }
+    };
+
+    let first = commit("first.md").await;
+    let deadline = Duration::from_secs(5);
+    let (mut upstream, _) = tokio::time::timeout(deadline, mirror.accept())
+        .await
+        .expect("SMTP blocked the first push hook")
+        .unwrap();
+    assert_eq!(app.next_call_after(0).await.commit_sha, first);
+
+    let second = commit("second.md").await;
+    assert_eq!(app.next_call_after(1).await.commit_sha, second);
+    let events = tokio::time::timeout(deadline, async {
+        loop {
+            let events = rg_db::ops::repo_event_ops::list_after(
+                &app.db,
+                repo_id,
+                0,
+                &["push".to_string()],
+                10,
+            )
+            .await
+            .unwrap();
+            if events.len() >= 2 {
+                break events;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the remote mirror blocked the next push event");
+    assert_eq!(events.len(), 2);
+    for (event, sha) in events.iter().zip([&first, &second]) {
+        let payload: Value = serde_json::from_str(event.payload.as_deref().unwrap()).unwrap();
+        assert_eq!(payload["data"]["after"].as_str(), Some(sha.as_str()));
+    }
+
+    // The test router has no worker, so we can inspect the durable email jobs
+    // while the remote mirror is still waiting.
+    let queued = rg_db::ops::background_job_ops::list_pending_due(&app.db, 10)
+        .await
+        .unwrap();
+    assert_eq!(queued.len(), 2);
+    for (job, sha) in queued.iter().zip([&first, &second]) {
+        assert_eq!(job.task_type, "ci.triggered_email");
+        let payload: Value = serde_json::from_str(&job.payload).unwrap();
+        assert_eq!(payload["repo_id"].as_i64(), Some(repo_id));
+        assert!(payload["body"].as_str().unwrap().contains(sha));
+    }
+
+    upstream
+        .write_all(
+            b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+        )
+        .await
+        .unwrap();
+    drop(upstream);
+    let failed = tokio::time::timeout(deadline, async {
+        loop {
+            let mirror = rg_core::mirror::push_service::get_push_mirror(&app.db, repo_id)
+                .await
+                .unwrap()
+                .unwrap();
+            if mirror.status == "error" {
+                break mirror;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the mirror failure was not recorded");
+
+    let paused = rg_core::mirror::push_service::set_status(&app.db, repo_id, "paused")
+        .await
+        .unwrap();
+    rg_db::ops::push_mirror_ops::record_result(&app.db, &failed, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        rg_core::mirror::push_service::get_push_mirror(&app.db, repo_id)
+            .await
+            .unwrap()
+            .unwrap(),
+        paused,
+        "a completion based on the previous configuration must preserve the pause"
+    );
+}
+
 struct App {
     base: String,
     client: Client,
@@ -247,11 +391,19 @@ struct App {
 }
 
 async fn spawn_app_with(engine: RecordingCi) -> App {
+    spawn_app_with_smtp(engine, None).await
+}
+
+async fn spawn_app_with_smtp(
+    engine: RecordingCi,
+    smtp_config: Option<rg_core::email::SmtpConfig>,
+) -> App {
     let (db, dir) = common::setup_test_db().await;
     let repo_root = dir.path().join("repos");
     std::fs::create_dir_all(&repo_root).ok();
     let mut state = common::build_test_app_state(db.clone(), repo_root);
     state.ci_engine = Arc::new(engine.clone());
+    state.smtp_config = smtp_config;
     let app = rg_http::create_router_for_test(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());

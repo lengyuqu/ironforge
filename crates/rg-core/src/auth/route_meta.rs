@@ -392,6 +392,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/orgs/{name}/remote-credentials/{id}"),
     repo("/imports"),
     repo("/imports/{id}"),
+    repo("/imports/{id}/retry"),
     repo("/repos/{owner}/{name}/boards"),
     repo("/repos/{owner}/{name}/boards/{id}"),
     repo("/repos/{owner}/{name}/boards/{id}/columns"),

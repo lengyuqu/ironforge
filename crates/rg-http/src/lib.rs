@@ -1539,6 +1539,7 @@ fn build_routes(
             "/imports/{id}",
             get(api::imports::get_import_status).delete(api::imports::delete_import),
         )
+        .route("/imports/{id}/retry", post(api::imports::retry_import))
         // Project Boards
         .route(
             "/repos/{owner}/{name}/boards",
@@ -3564,6 +3565,16 @@ struct PostPushParams<'a> {
     secret_scan_events: &'a [rg_git::secret_scan::AuditEvent],
 }
 
+const TASK_CI_TRIGGERED_EMAIL: &str = "ci.triggered_email";
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct CiTriggeredEmail {
+    recipient_id: i64,
+    repo_id: i64,
+    subject: String,
+    body: String,
+}
+
 fn tag_protection_rejected_refs(
     protections: Vec<rg_db::entities::protected_tag::Model>,
     actor_id: Option<i64>,
@@ -3799,70 +3810,33 @@ async fn post_push_hooks(
                             }),
                         );
 
-                        // Send the CI email through the notification exit (#19
-                        // step 5). Email only: this path never wrote an in-app
-                        // notification, so routing it through `dispatch` would
-                        // add a bell row per pipeline — a behaviour change.
-                        // The recipient's `ci_triggered` / `email` preference
-                        // now decides whether the mail goes out.
-                        if let Some(smtp) = smtp_config {
-                            let owner_user = rg_db::ops::user_ops::find_by_id(*db, repo_owner_id)
-                                .await
-                                .ok()
-                                .flatten();
+                        // SMTP delivery and retries run independently of the
+                        // ordered push hooks. The worker rechecks preferences.
+                        if smtp_config.is_some() {
                             let subject = format!(
                                 "[IronForge] CI pipeline #{} triggered for {}/{}",
                                 pipeline_id, owner, repo_name
                             );
-                            // The shared notification template escapes its body,
-                            // so inline `<br/>` would be printed literally;
-                            // newlines carry the same words.
                             let body = format!(
                                 "A CI pipeline has been triggered for repository {}/{} on branch {}.\n\nCommit: {}\nPipeline ID: {}",
                                 owner, repo_name, update.refname, update.new_sha, pipeline_id
                             );
-                            let outcome = rg_core::notification::dispatch::dispatch_email_only(
-                                db,
-                                Some(smtp),
-                                rg_core::notification::dispatch::NotifyRequest {
-                                    recipients: vec![repo_owner_id],
-                                    event_type: "ci_triggered".to_string(),
-                                    repo_id: Some(repo_id),
-                                    title: subject.clone(),
-                                    body: Some(body.clone()),
-                                    action_url: None,
-                                },
-                            )
-                            .await;
-                            if outcome.failed > 0 {
-                                tracing::warn!(
-                                    failed = outcome.failed,
-                                    "Failed to send CI notification email"
+                            let payload = serde_json::json!(CiTriggeredEmail {
+                                recipient_id: repo_owner_id,
+                                repo_id,
+                                subject,
+                                body,
+                            });
+                            let queue =
+                                rg_core::background_jobs::BackgroundJobQueue::new((*db).clone());
+                            if let Err(error) =
+                                queue.enqueue(TASK_CI_TRIGGERED_EMAIL, &payload).await
+                            {
+                                tracing::error!(
+                                    pipeline_id,
+                                    %error,
+                                    "failed to enqueue CI notification email"
                                 );
-                                // QUEUE-001: durable retry instead of dropping the email.
-                                if let Some(owner_user) = owner_user {
-                                    let queue = rg_core::background_jobs::BackgroundJobQueue::new(
-                                        (*db).clone(),
-                                    );
-                                    let payload = serde_json::json!({
-                                        "to": owner_user.email,
-                                        "subject": subject,
-                                        "message": body,
-                                        "action_url": null,
-                                    });
-                                    if let Err(retry_err) = queue
-                                        .enqueue(
-                                            rg_core::background_jobs::TASK_EMAIL_SEND,
-                                            &payload,
-                                        )
-                                        .await
-                                    {
-                                        tracing::error!(
-                                            error = %retry_err,
-                                            "failed to enqueue CI notification email retry"
-                                        );
-                                    }
-                                }
                             }
                         }
                     }
@@ -3976,22 +3950,24 @@ async fn post_push_hooks(
         }
     }
 
-    // Push mirror: forward the refs that just moved to the configured external
-    // remote. Last, so a slow or failing external push cannot delay webhooks,
-    // CI or notifications. Best-effort by contract — the push this responds to
-    // has already been acknowledged, and a mirror failure must not undo it.
+    // Schedule the outgoing mirror separately. The ordered hook can finish
+    // while the mirror reads and sends refs, so a later push can reach CI.
     let accepted = ref_updates.iter().any(|update| update.status == "ok");
     if accepted {
         let enc_key = rg_core::auth::encryption::derive_key(jwt_secret);
-        if let Err(e) =
-            rg_core::mirror::push_service::push_after_receive(db, &repo_model, repo_path, &enc_key)
-                .await
+        if let Err(e) = rg_core::mirror::push_service::schedule_push_after_receive(
+            db,
+            &repo_model,
+            repo_path,
+            &enc_key,
+        )
+        .await
         {
             tracing::warn!(
                 owner = %owner,
                 repo = %repo_name,
                 error = %e,
-                "push mirror failed after receive-pack"
+                "failed to schedule push mirror"
             );
         }
     }
@@ -4055,7 +4031,8 @@ async fn recover_orphaned_jobs(db: &DatabaseConnection) {
 /// Build and spawn the QUEUE-001 background job worker with the server's
 /// handlers: `webhook.deliver` (transport-failure retries recorded in
 /// `webhook_deliveries`), `email.send` (SMTP retry; skipped silently when
-/// SMTP is not configured, mirroring the direct-send semantics) and a
+/// SMTP is not configured, mirroring the direct-send semantics), CI notice
+/// delivery with preference checks for each attempt, and a
 /// periodic mirror-sync tick driving `sync_due_mirrors` (each mirror keeps
 /// its own `next_sync_at` cadence).
 fn spawn_background_job_worker(state: AppState) {
@@ -4086,6 +4063,34 @@ fn spawn_background_job_worker(state: AppState) {
             rg_core::email::send_html_notification(&smtp, to, subject, message, action_url)
                 .await
                 .map_err(|e| anyhow::anyhow!("{e}"))
+        })
+    });
+
+    let ci_email_db = state.db.clone();
+    let ci_email_smtp = state.smtp_config.clone();
+    let ci_email_handler: JobHandler = Arc::new(move |payload| {
+        let db = ci_email_db.clone();
+        let smtp = ci_email_smtp.clone();
+        Box::pin(async move {
+            let Some(smtp) = smtp else {
+                return Ok(());
+            };
+            let mail: CiTriggeredEmail = serde_json::from_value(payload)?;
+            let outcome = rg_core::notification::dispatch::dispatch_email_only(
+                &db,
+                Some(&smtp),
+                rg_core::notification::dispatch::NotifyRequest {
+                    recipients: vec![mail.recipient_id],
+                    event_type: "ci_triggered".to_string(),
+                    repo_id: Some(mail.repo_id),
+                    title: mail.subject,
+                    body: Some(mail.body),
+                    action_url: None,
+                },
+            )
+            .await;
+            anyhow::ensure!(outcome.failed == 0, "CI notification email failed");
+            Ok(())
         })
     });
 
@@ -4231,6 +4236,7 @@ fn spawn_background_job_worker(state: AppState) {
 
     let worker = BackgroundJobWorker::new(BackgroundJobQueue::new(worker_db))
         .register_handler(TASK_EMAIL_SEND, email_handler)
+        .register_handler(TASK_CI_TRIGGERED_EMAIL, ci_email_handler)
         .register_handler(TASK_WEBHOOK_DELIVER, webhook_handler)
         .register_periodic(
             "mirror.sync_due",

@@ -33,16 +33,18 @@ use crate::remote_credential::service as credential_service;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use rg_db::entities::push_mirror::{
-    ActiveModel, Model as PushMirror, STATUS_ACTIVE, STATUS_ERROR, STATUS_PAUSED, TRIGGER_MANUAL,
-    TRIGGER_ON_PUSH,
+    ActiveModel, Model as PushMirror, STATUS_ACTIVE, STATUS_PAUSED, TRIGGER_MANUAL, TRIGGER_ON_PUSH,
 };
 use rg_db::entities::repository;
 use rg_git::cli_gateway::global_gateway;
 use sea_orm::ActiveValue::Set;
 use sea_orm::{DatabaseConnection, EntityTrait};
-use std::collections::HashSet;
-use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::collections::HashMap;
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, OnceLock, Weak};
+use std::time::Duration;
+use tokio::sync::Semaphore;
 
 use super::service::GIT_TRANSPORT_LOCKDOWN;
 
@@ -50,6 +52,11 @@ use super::service::GIT_TRANSPORT_LOCKDOWN;
 const REFSPEC_HEADS: &str = "+refs/heads/*:refs/heads/*";
 /// Tags follow the same rule when enabled.
 const REFSPEC_TAGS: &str = "+refs/tags/*:refs/tags/*";
+
+// Keep a burst across many repositories from starting a Git process for each.
+static PUSH_PROCESSES: LazyLock<Semaphore> = LazyLock::new(|| {
+    Semaphore::new(std::thread::available_parallelism().map_or(1, |parallelism| parallelism.get()))
+});
 
 /// Fields accepted when configuring (or reconfiguring) the push target.
 #[derive(Debug, Default)]
@@ -184,12 +191,36 @@ pub async fn delete_push_mirror(db: &DatabaseConnection, repo_id: i64) -> CoreRe
     Ok(rg_db::ops::push_mirror_ops::delete_by_id(db, existing.id).await?)
 }
 
-/// Run one push, recording the outcome on the row.
+/// Run a manual push, recording the outcome on the row.
 ///
 /// Returns `Ok(true)` when the push succeeded, `Ok(false)` when it ran and
 /// failed (the error is stored), and an `Err` only for the cases where nothing
 /// could be attempted (repository or configuration missing).
 pub async fn run_push(
+    db: &DatabaseConnection,
+    repo: &repository::Model,
+    repo_path: &Path,
+    enc_key: &[u8; 32],
+) -> CoreResult<bool> {
+    let db = db.clone();
+    let repo = repo.clone();
+    let repo_path = repo_path.to_path_buf();
+    let enc_key = *enc_key;
+    // Keep the shared execution lock even if the caller disconnects while
+    // the Git child is still sending refs.
+    tokio::spawn(async move {
+        let pushes = pushes_for(&repo_path, repo.id)?;
+        let _in_flight = pushes.execution.lock().await;
+        let mirror = get_push_mirror(&db, repo.id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("no push mirror configured for this repository"))?;
+        push_once(&db, &mirror, &repo, &repo_path, &enc_key).await
+    })
+    .await
+    .context("join manual push mirror task")?
+}
+
+async fn push_once(
     db: &DatabaseConnection,
     push_mirror: &PushMirror,
     repo: &repository::Model,
@@ -227,34 +258,49 @@ pub async fn run_push(
         .iter()
         .map(|(key, value)| (key.as_str(), value.as_str()))
         .collect();
-
-    let mut specs: Vec<&str> = vec![REFSPEC_HEADS];
+    let mut specs = vec![REFSPEC_HEADS];
     if push_mirror.push_tags {
         specs.push(REFSPEC_TAGS);
     }
 
-    let outcome = run_git_push(
-        &push_mirror.url,
-        &specs,
-        repo_path,
-        &env_refs,
-        &GIT_TRANSPORT_LOCKDOWN,
-    );
+    let _permit = PUSH_PROCESSES
+        .acquire()
+        .await
+        .context("wait for a mirror push slot")?;
+    let child = {
+        // A queued request might outlive a transfer or a delete followed by a
+        // new repository at the same path. Check the source while lifecycle
+        // changes are excluded and let the child enter that directory before
+        // releasing the guard. The remote wait happens outside the lock.
+        let _lifecycle = crate::repo::service::lifecycle_lock().lock().await;
+        verify_source(db, repo, repo_path).await?;
+        if get_push_mirror(db, repo.id).await?.as_ref() != Some(push_mirror) {
+            return Err(CoreError::conflict(
+                "push mirror configuration changed before launch",
+            ));
+        }
+        spawn_git_push(
+            &push_mirror.url,
+            &specs,
+            repo_path,
+            &env_refs,
+            &GIT_TRANSPORT_LOCKDOWN,
+        )
+    };
+    let outcome = match child {
+        Ok((child, timeout)) => wait_for_git_push(child, timeout).await,
+        Err(error) => Err(error),
+    };
 
     match outcome {
-        Ok(output) if output.success() => {
-            let mut model: ActiveModel = push_mirror.clone().into();
-            model.last_push_at = Set(Some(Utc::now()));
-            model.last_push_error = Set(None);
-            model.status = Set(STATUS_ACTIVE.to_string());
-            model.updated_at = Set(Utc::now());
-            rg_db::ops::push_mirror_ops::update(db, model).await?;
+        Ok(output) if output.status.success() => {
+            rg_db::ops::push_mirror_ops::record_result(db, push_mirror, None).await?;
             Ok(true)
         }
         Ok(output) => {
             // stderr is the only place git explains a rejected ref; the URL is
             // credential-free, so this text is safe to show the owner.
-            let detail = output.stderr_str().trim().to_string();
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
             record_failure(
                 db,
                 push_mirror,
@@ -278,21 +324,63 @@ pub async fn run_push(
 ///
 /// The lockdown is a parameter so tests can drive the same code against a local
 /// target (production always passes [`GIT_TRANSPORT_LOCKDOWN`]).
-fn run_git_push(
+fn spawn_git_push(
     url: &str,
     specs: &[&str],
     repo_path: &Path,
     env: &[(&str, &str)],
     lockdown: &[&str],
-) -> Result<rg_git::cli_gateway::GitOutput> {
+) -> Result<(tokio::process::Child, Duration)> {
     let git = global_gateway()
         .as_ref()
         .map_err(|e| anyhow::anyhow!("git gateway unavailable: {e}"))?;
     let mut args: Vec<&str> = lockdown.to_vec();
     args.extend(["push", "--porcelain", url]);
     args.extend(specs);
-    git.run_with_env(&args, Some(repo_path), env)
-        .context("git push (mirror)")
+    let child = git
+        .spawn_async_with_env(&args, Some(repo_path), env)
+        .context("git push (mirror)")?;
+    Ok((child, git.timeout()))
+}
+
+async fn wait_for_git_push(
+    child: tokio::process::Child,
+    timeout: Duration,
+) -> Result<std::process::Output> {
+    tokio::time::timeout(timeout, child.wait_with_output())
+        .await
+        .context("git push (mirror) timed out")?
+        .context("wait for git push (mirror)")
+}
+
+fn storage_root(repo_path: &Path) -> CoreResult<&Path> {
+    repo_path
+        .parent()
+        .and_then(Path::parent)
+        .ok_or_else(|| CoreError::internal("invalid mirror source path"))
+}
+
+async fn verify_source(
+    db: &DatabaseConnection,
+    expected: &repository::Model,
+    repo_path: &Path,
+) -> CoreResult<()> {
+    let repo = rg_db::ops::repo_ops::find_by_id(db, expected.id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("mirror source repository no longer exists"))?;
+    let namespace = crate::repo::service::repo_namespace(db, &repo).await?;
+    let live_path = repo_path_for(storage_root(repo_path)?, &namespace, &repo.name);
+    let matches_path = live_path == repo_path
+        || matches!(
+            (live_path.canonicalize(), repo_path.canonicalize()),
+            (Ok(live), Ok(requested)) if live == requested
+        );
+    if repo.owner_id != expected.owner_id || repo.org_id != expected.org_id || !matches_path {
+        return Err(CoreError::conflict(
+            "mirror source repository moved before launch",
+        ));
+    }
+    Ok(())
 }
 
 async fn record_failure(
@@ -306,84 +394,146 @@ async fn record_failure(
         error = %message,
         "push mirror failed"
     );
-    let mut model: ActiveModel = push_mirror.clone().into();
-    model.status = Set(STATUS_ERROR.to_string());
-    model.last_push_error = Set(Some(message));
-    model.updated_at = Set(Utc::now());
-    rg_db::ops::push_mirror_ops::update(db, model).await?;
+    rg_db::ops::push_mirror_ops::record_result(db, push_mirror, Some(message)).await?;
     Ok(())
 }
 
 /// Everything the post-push hook needs, resolved once.
-pub fn repo_path_for(repo_root: &Path, owner: &str, repo_name: &str) -> std::path::PathBuf {
+pub fn repo_path_for(repo_root: &Path, owner: &str, repo_name: &str) -> PathBuf {
     repo_root.join(format!("{owner}/{repo_name}.git"))
 }
 
-// ── In-flight de-duplication ────────────────────────────────────────────
+// ── Automatic push scheduling ────────────────────────────────────────────
 
-/// Repositories with a push currently running.
-///
-/// A burst of pushes (a force-push of ten branches, a scripted `git push
-/// --all`) would otherwise start one external push per receive-pack call, all
-/// racing to update the same refs on the target. Only the newest one matters —
-/// the refspec reads whatever is in the repository when git starts — so the
-/// later triggers are skipped rather than queued.
-fn inflight() -> &'static Mutex<HashSet<i64>> {
-    static INFLIGHT: OnceLock<Mutex<HashSet<i64>>> = OnceLock::new();
-    INFLIGHT.get_or_init(|| Mutex::new(HashSet::new()))
+struct RepositoryPushes<Source> {
+    execution: tokio::sync::Mutex<()>,
+    automatic: Mutex<AutomaticPush<Source>>,
 }
 
-/// Marks one repository as having a push in flight; dropping it clears the mark.
-struct PushInFlight {
-    repo_id: i64,
+enum AutomaticPush<Source> {
+    Idle,
+    Pending(Source),
+    Running,
 }
 
-impl Drop for PushInFlight {
-    fn drop(&mut self) {
-        let mut set = inflight()
+impl<Source> RepositoryPushes<Source> {
+    fn new() -> Self {
+        Self {
+            execution: tokio::sync::Mutex::new(()),
+            automatic: Mutex::new(AutomaticPush::Idle),
+        }
+    }
+
+    /// Mark the repository dirty. A running worker will read its latest refs
+    /// again, so a burst requires only one follow-up push.
+    fn schedule(&self, source: Source) -> bool {
+        let mut automatic = self
+            .automatic
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        set.remove(&self.repo_id);
+        let start_worker = matches!(*automatic, AutomaticPush::Idle);
+        *automatic = AutomaticPush::Pending(source);
+        start_worker
+    }
+
+    async fn drain<F>(&self, mut push: impl FnMut(Source) -> F)
+    where
+        F: Future<Output = ()> + Send,
+    {
+        loop {
+            let _in_flight = self.execution.lock().await;
+            let source = {
+                let mut automatic = self
+                    .automatic
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                match std::mem::replace(&mut *automatic, AutomaticPush::Running) {
+                    AutomaticPush::Pending(source) => source,
+                    AutomaticPush::Idle | AutomaticPush::Running => {
+                        *automatic = AutomaticPush::Idle;
+                        return;
+                    }
+                }
+            };
+            push(source).await;
+        }
     }
 }
 
-/// Claim the right to push this repository, or `None` if one is already running.
-fn try_begin_push(repo_id: i64) -> Option<PushInFlight> {
-    let mut set = inflight()
+struct PushSource {
+    repo: repository::Model,
+    path: PathBuf,
+}
+
+fn pushes_for(repo_path: &Path, repo_id: i64) -> CoreResult<Arc<RepositoryPushes<PushSource>>> {
+    type PushRegistry = Mutex<HashMap<(PathBuf, i64), Weak<RepositoryPushes<PushSource>>>>;
+    static PUSHES: OnceLock<PushRegistry> = OnceLock::new();
+    let root = storage_root(repo_path)?;
+    let root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let key = (root, repo_id);
+    let mut pushes = PUSHES
+        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    if !set.insert(repo_id) {
-        return None;
+    pushes.retain(|_, entry| entry.strong_count() != 0);
+    if let Some(existing) = pushes.get(&key).and_then(Weak::upgrade) {
+        return Ok(existing);
     }
-    Some(PushInFlight { repo_id })
+    let repository = Arc::new(RepositoryPushes::new());
+    pushes.insert(key, Arc::downgrade(&repository));
+    Ok(repository)
 }
 
-/// Event-driven entry point, called from the post-push hook.
-///
-/// Best-effort by contract: a push mirror that fails must never fail the push
-/// that triggered it. Returns `Ok(true)` when a push ran and succeeded,
-/// `Ok(false)` when nothing was attempted or the push failed (the row carries
-/// the reason).
-pub async fn push_after_receive(
+async fn active_automatic_mirror(
+    db: &DatabaseConnection,
+    repo_id: i64,
+) -> CoreResult<Option<PushMirror>> {
+    Ok(get_push_mirror(db, repo_id)
+        .await?
+        .filter(|mirror| mirror.status == STATUS_ACTIVE && mirror.trigger_mode == TRIGGER_ON_PUSH))
+}
+
+/// Schedule an automatic mirror push without waiting for the remote.
+pub async fn schedule_push_after_receive(
     db: &DatabaseConnection,
     repo: &repository::Model,
     repo_path: &Path,
     enc_key: &[u8; 32],
-) -> CoreResult<bool> {
-    let Some(push_mirror) = rg_db::ops::push_mirror_ops::find_by_repo_id(db, repo.id).await? else {
-        return Ok(false);
-    };
-    if push_mirror.status != STATUS_ACTIVE || push_mirror.trigger_mode != TRIGGER_ON_PUSH {
-        return Ok(false);
+) -> CoreResult<()> {
+    if active_automatic_mirror(db, repo.id).await?.is_none() {
+        return Ok(());
     }
-    let Some(_guard) = try_begin_push(repo.id) else {
-        tracing::debug!(
-            repo_id = repo.id,
-            "push mirror already in flight; skipping this trigger"
-        );
-        return Ok(false);
-    };
-    run_push(db, &push_mirror, repo, repo_path, enc_key).await
+    let pushes = pushes_for(repo_path, repo.id)?;
+    if pushes.schedule(PushSource {
+        repo: repo.clone(),
+        path: repo_path.to_path_buf(),
+    }) {
+        let db = db.clone();
+        let enc_key = *enc_key;
+        tokio::spawn(async move {
+            pushes
+                .drain(|source: PushSource| {
+                    let db = &db;
+                    let enc_key = &enc_key;
+                    async move {
+                        // Re-read configuration to respect a pause, deletion, or
+                        // an earlier mirror failure before the next attempt.
+                        let result = async {
+                            if let Some(mirror) = active_automatic_mirror(db, source.repo.id).await? {
+                                push_once(db, &mirror, &source.repo, &source.path, enc_key).await?;
+                            }
+                            Ok::<_, CoreError>(())
+                        }
+                        .await;
+                        if let Err(error) = result {
+                            tracing::warn!(repo_id = source.repo.id, %error, "automatic push mirror failed");
+                        }
+                    }
+                })
+                .await;
+        });
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -454,28 +604,66 @@ mod tests {
         }
     }
 
-    #[test]
-    fn only_one_push_runs_per_repository_at_a_time() {
-        // The guard is process-wide; use an unlikely id so other tests cannot
-        // interfere.
-        let repo_id = 9_876_543;
-        let first = try_begin_push(repo_id);
-        assert!(first.is_some(), "first claim must succeed");
+    #[tokio::test]
+    async fn pushes_during_a_mirror_send_coalesce_into_one_follow_up() {
+        use tokio::sync::{mpsc, Notify};
+        use tokio::time::timeout;
+
+        let pushes = Arc::new(RepositoryPushes::new());
+        let release = Arc::new(Notify::new());
+        let (started, mut sends) = mpsc::channel(2);
+        assert!(pushes.schedule(0));
+        let worker = {
+            let pushes = Arc::clone(&pushes);
+            let release = Arc::clone(&release);
+            tokio::spawn(async move {
+                pushes
+                    .drain(|request| {
+                        let started = &started;
+                        let release = &release;
+                        async move {
+                            started.send(request).await.unwrap();
+                            release.notified().await;
+                        }
+                    })
+                    .await;
+            })
+        };
+        let deadline = Duration::from_secs(5);
+        assert_eq!(timeout(deadline, sends.recv()).await.unwrap(), Some(0));
+        for newest in 1..=10 {
+            assert!(
+                !pushes.schedule(newest),
+                "the running worker owns the follow-up"
+            );
+        }
+        assert!(sends.try_recv().is_err(), "only one send can run at a time");
         assert!(
-            try_begin_push(repo_id).is_none(),
-            "a second concurrent claim must be refused"
+            pushes.execution.try_lock().is_err(),
+            "a manual send waits too"
         );
-        drop(first);
-        assert!(
-            try_begin_push(repo_id).is_some(),
-            "the claim must be released when the guard drops"
-        );
+        release.notify_one();
+        assert_eq!(timeout(deadline, sends.recv()).await.unwrap(), Some(10));
+        release.notify_one();
+        timeout(deadline, worker).await.unwrap().unwrap();
+        assert_eq!(sends.recv().await, None, "only one follow-up was needed");
+        assert!(pushes.schedule(11), "the idle worker slot can be reused");
     }
 
     #[test]
     fn a_repo_path_is_owner_name_git() {
         let path = repo_path_for(Path::new("/srv/repos"), "acme", "demo");
         assert_eq!(path, Path::new("/srv/repos/acme/demo.git"));
+    }
+
+    async fn run_local_git_push(url: &str, specs: &[&str], repo_path: &Path) {
+        let (child, timeout) = spawn_git_push(url, specs, repo_path, &[], &[]).unwrap();
+        let output = wait_for_git_push(child, timeout).await.unwrap();
+        assert!(
+            output.status.success(),
+            "push failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
     }
 
     /// Run git in `cwd` with no lockdown, for building fixtures.
@@ -531,9 +719,7 @@ mod tests {
         );
 
         // First push: branches and tags land.
-        let outcome =
-            run_git_push(&target_str, &refspecs(true), &source, &[], &[]).expect("git push runs");
-        assert!(outcome.success(), "push failed: {}", outcome.stderr_str());
+        run_local_git_push(&target_str, &refspecs(true), &source).await;
 
         let after = refs(&target);
         assert!(after.contains(&"refs/heads/main".to_string()));
@@ -548,9 +734,7 @@ mod tests {
             Some(&target),
         );
 
-        let outcome = run_git_push(&target_str, &refspecs(true), &source, &[], &[])
-            .expect("second push runs");
-        assert!(outcome.success(), "push failed: {}", outcome.stderr_str());
+        run_local_git_push(&target_str, &refspecs(true), &source).await;
         let after = refs(&target);
         assert!(
             after.contains(&"refs/heads/target-only".to_string()),
@@ -571,13 +755,7 @@ mod tests {
             Some(&work),
         );
 
-        let outcome = run_git_push(&target_str, &refspecs(true), &source, &[], &[])
-            .expect("second push runs");
-        assert!(
-            outcome.success(),
-            "a rewritten history must be forced through: {}",
-            outcome.stderr_str()
-        );
+        run_local_git_push(&target_str, &refspecs(true), &source).await;
         let rewritten = git(&["rev-parse", "refs/heads/main"], Some(&target));
         assert_eq!(
             rewritten,
@@ -599,9 +777,7 @@ mod tests {
             None,
         );
 
-        let outcome =
-            run_git_push(&target_str, &refspecs(false), &source, &[], &[]).expect("git push runs");
-        assert!(outcome.success(), "push failed: {}", outcome.stderr_str());
+        run_local_git_push(&target_str, &refspecs(false), &source).await;
 
         let after = refs(&target);
         assert!(after.contains(&"refs/heads/main".to_string()));

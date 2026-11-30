@@ -14,8 +14,10 @@
 
 use anyhow::Result;
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, ActiveValue::Set, DatabaseConnection, TransactionTrait};
-use std::collections::HashMap;
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ConnectionTrait, DatabaseConnection, TransactionTrait,
+};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use rg_db::entities::import_task::{self, Model as ImportTask};
@@ -27,8 +29,8 @@ use rg_db::ops::{
 
 use crate::error::{CoreError, CoreResult};
 use crate::import::cnb_client::{
-    parse_cnb_url, CnbClient, CnbComment, CnbIssue, CnbLabel, CnbPull, CnbPullRef, CnbReview,
-    CnbUser,
+    parse_cnb_url, CnbClient, CnbComment, CnbIssue, CnbLabel, CnbPull, CnbPullRef, CnbRepo,
+    CnbReview, CnbUser,
 };
 use crate::import::github_client::{
     GitHubClient, GitHubComment, GitHubIssue, GitHubLabel, GitHubMilestone, GitHubPR, GitHubRef,
@@ -40,7 +42,8 @@ use crate::import::gitlab_client::{
 use crate::import::target::{self, ImportTarget};
 
 /// Statistics collected during import.
-#[derive(Debug, Default, serde::Serialize)]
+#[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ImportStats {
     pub repo_cloned: bool,
     pub labels_imported: usize,
@@ -52,6 +55,59 @@ pub struct ImportStats {
     pub prs_skipped_unmapped_source: usize,
     pub releases_imported: usize,
     pub wiki_pages_imported: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<ImportFailure>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportObject {
+    Label,
+    Issue,
+    PullRequest,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportFailureReason {
+    FetchList,
+    FetchBody,
+    FetchComments,
+    FetchReviews,
+    CheckTarget,
+    Write,
+    InvalidNumber,
+    MissingFromSource,
+    Deferred,
+}
+
+/// A user-facing diagnostic. Do not add upstream response text or SQL errors.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ImportFailure {
+    pub object: ImportObject,
+    pub source_number: Option<i64>,
+    pub reason: ImportFailureReason,
+}
+
+impl ImportStats {
+    fn record_failure(
+        &mut self,
+        object: ImportObject,
+        source_number: Option<i64>,
+        reason: ImportFailureReason,
+    ) {
+        tracing::warn!(
+            ?object,
+            ?source_number,
+            ?reason,
+            "repository import item incomplete"
+        );
+        self.failures.push(ImportFailure {
+            object,
+            source_number,
+            reason,
+        });
+    }
 }
 
 /// Credentials for the source repository, resolved once per import run.
@@ -145,6 +201,16 @@ pub async fn run_import(
     repo_root: &Path,
     enc_key: &[u8; 32],
 ) -> Result<ImportStats> {
+    run_import_attempt(db, task, repo_root, enc_key, None).await
+}
+
+async fn run_import_attempt(
+    db: &DatabaseConnection,
+    task: &ImportTask,
+    repo_root: &Path,
+    enc_key: &[u8; 32],
+    previous: Option<ImportStats>,
+) -> Result<ImportStats> {
     // Always use the persisted principal and repository binding, including when
     // a caller retries using a stale task snapshot.
     let task = import_task_ops::find_by_id(db, task.id)
@@ -159,7 +225,9 @@ pub async fn run_import(
         task.repo_id,
     )
     .await?;
-    let mut stats = ImportStats::default();
+    let resuming = previous.is_some();
+    let mut stats = previous.unwrap_or_default();
+    let retry = resuming.then(|| std::mem::take(&mut stats.failures));
     let auth = resolve_source_auth(db, task, enc_key).await?;
 
     match task.platform.as_str() {
@@ -182,7 +250,17 @@ pub async fn run_import(
             )
             .await?
         }
-        "cnb" => run_cnb_import(db, task, repo_root, auth.as_ref(), &mut stats).await?,
+        "cnb" => {
+            run_cnb_import(
+                db,
+                task,
+                repo_root,
+                auth.as_ref(),
+                &mut stats,
+                retry.as_deref(),
+            )
+            .await?
+        }
         "git" => run_git_import(db, task, repo_root, auth.as_ref(), &mut stats).await?,
         other => {
             return Err(CoreError::invalid_input(format!("unsupported platform: {other}")).into())
@@ -292,7 +370,11 @@ async fn run_github_import(
         update_stage(db, task.id, "importing", 15, "Importing labels...").await?;
         let labels = client.list_labels(&gh_owner, &gh_repo).await?;
         target.check_write(db, task).await?;
-        stats.labels_imported = import_github_labels(db, repo_id, &labels).await?;
+        let (count, incomplete) = import_github_labels(db, repo_id, &labels).await?;
+        if incomplete {
+            anyhow::bail!("failed to import one or more labels");
+        }
+        stats.labels_imported = count;
         update_stage(
             db,
             task.id,
@@ -331,17 +413,7 @@ async fn run_github_import(
                 .list_issue_comments(&gh_owner, &gh_repo, issue.number)
                 .await?;
             target.check_write(db, task).await?;
-            import_github_issue(
-                db,
-                repo_id,
-                &task.target_owner,
-                &task.target_name,
-                issue,
-                &comments,
-                &user_map,
-                &milestone_map,
-            )
-            .await?;
+            import_github_issue(db, repo_id, issue, &comments, &user_map, &milestone_map).await?;
             stats.issues_imported += 1;
             stats.issue_comments_imported += comments.len();
 
@@ -961,7 +1033,7 @@ async fn build_github_user_map(
         }
     }
 
-    map_users(task, &logins)
+    Ok(map_users(task, &logins))
 }
 
 async fn build_gitlab_user_map(
@@ -987,20 +1059,16 @@ async fn build_gitlab_user_map(
         }
     }
 
-    map_users(task, &usernames)
+    Ok(map_users(task, &usernames))
 }
 
 /// Map external user logins/usernames to local IronForge user IDs.
 /// Falls back to the importing user if no match is found.
-fn map_users(
-    task: &ImportTask,
-    external_users: &std::collections::HashSet<String>,
-) -> Result<HashMap<String, i64>> {
-    let mut mapping = HashMap::new();
-    for user in external_users {
-        mapping.entry(user.clone()).or_insert(task.user_id);
-    }
-    Ok(mapping)
+fn map_users(task: &ImportTask, external_users: &HashSet<String>) -> HashMap<String, i64> {
+    external_users
+        .iter()
+        .map(|user| (user.clone(), task.user_id))
+        .collect()
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1030,10 +1098,11 @@ async fn import_label_names(
     db: &DatabaseConnection,
     repo_id: i64,
     names: &[String],
-) -> Result<usize> {
+) -> Result<(usize, bool)> {
     let existing = label_ops::list_by_repo(db, repo_id).await?;
     let now = Utc::now();
     let mut count = 0;
+    let mut incomplete = false;
     for name in names {
         if existing.iter().any(|label| &label.name == name) {
             continue;
@@ -1049,20 +1118,24 @@ async fn import_label_names(
         };
         match label_ops::create(db, model).await {
             Ok(_) => count += 1,
-            Err(error) => tracing::warn!(%error, name = %name, "failed to create label"),
+            Err(error) => {
+                tracing::warn!(%error, name = %name, "failed to create label");
+                incomplete = true;
+            }
         }
     }
-    Ok(count)
+    Ok((count, incomplete))
 }
 
 async fn import_github_labels(
     db: &DatabaseConnection,
     repo_id: i64,
     labels: &[GitHubLabel],
-) -> Result<usize> {
+) -> Result<(usize, bool)> {
     let existing = label_ops::list_by_repo(db, repo_id).await?;
     let now = Utc::now();
     let mut count = 0;
+    let mut incomplete = false;
 
     for gl in labels {
         // Skip if label with same name already exists
@@ -1088,12 +1161,13 @@ async fn import_github_labels(
 
         if let Err(e) = label_ops::create(db, model).await {
             tracing::warn!("Failed to create label '{}': {e}", gl.name);
+            incomplete = true;
         } else {
             count += 1;
         }
     }
 
-    Ok(count)
+    Ok((count, incomplete))
 }
 
 async fn import_github_milestones(
@@ -1145,12 +1219,9 @@ async fn import_github_milestones(
     Ok(count)
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn import_github_issue(
     db: &DatabaseConnection,
     repo_id: i64,
-    _target_owner: &str,
-    _target_name: &str,
     issue: &GitHubIssue,
     comments: &[GitHubComment],
     user_map: &HashMap<String, i64>,
@@ -1210,7 +1281,10 @@ async fn import_github_issue(
         deleted_at: Set(None),
     };
 
-    let saved = issue_ops::create(db, model).await?;
+    // A failed child write must leave no parent row that would prevent an
+    // idempotent retry of this source number.
+    let txn = db.begin().await?;
+    let saved = issue_ops::create(&txn, model).await?;
 
     // Import comments
     for comment in comments {
@@ -1230,18 +1304,17 @@ async fn import_github_issue(
             updated_at: Set(parse_datetime_or_now(&comment.updated_at)),
         };
 
-        if let Err(e) = issue_comment_ops::create(db, cm).await {
-            tracing::warn!("Failed to import comment on issue #{}: {e}", issue.number);
-        }
+        issue_comment_ops::create(&txn, cm).await?;
     }
 
+    txn.commit().await?;
     Ok(())
 }
 
 /// Whether the importer mapped a review's author onto an agent account.
 /// Failures are logged and answered with `false`: an unreadable user row must
 /// not abort an import.
-async fn reviewer_is_agent(db: &DatabaseConnection, user_id: i64) -> bool {
+async fn reviewer_is_agent(db: &impl ConnectionTrait, user_id: i64) -> bool {
     match rg_db::ops::user_ops::find_by_id(db, user_id).await {
         Ok(Some(user)) => crate::agent::is_agent(&user),
         Ok(None) => false,
@@ -1329,7 +1402,8 @@ async fn import_github_pr(
         merged_at: Set(parse_opt_datetime(&pr.merged_at)),
     };
 
-    let saved = pull_request_ops::create(db, model).await?;
+    let txn = db.begin().await?;
+    let saved = pull_request_ops::create(&txn, model).await?;
 
     // General discussion and formal reviews both belong to this PR's timeline.
     for review in reviews {
@@ -1347,7 +1421,7 @@ async fn import_github_pr(
             "DISMISSED" => "dismiss",
             _ => "comment",
         };
-        if action == "approve" && reviewer_is_agent(db, reviewer_id).await {
+        if action == "approve" && reviewer_is_agent(&txn, reviewer_id).await {
             // The approval count only counts people, so this row would sit in
             // the timeline and change nothing. Say so instead of letting it
             // look like it counted.
@@ -1371,11 +1445,10 @@ async fn import_github_pr(
             )),
         };
 
-        if let Err(e) = pr_review_ops::create(db, rv).await {
-            tracing::warn!("Failed to import review on PR #{}: {e}", pr.number);
-        }
+        pr_review_ops::create(&txn, rv).await?;
     }
 
+    txn.commit().await?;
     Ok(())
 }
 
@@ -1445,6 +1518,7 @@ async fn run_cnb_import(
     repo_root: &Path,
     auth: Option<&SourceAuth>,
     stats: &mut ImportStats,
+    retry: Option<&[ImportFailure]>,
 ) -> Result<()> {
     let token = auth.map(|auth| auth.token.as_str()).unwrap_or("");
     if token.is_empty() {
@@ -1454,228 +1528,419 @@ async fn run_cnb_import(
         .into());
     }
     let client = CnbClient::new(token.to_string());
-    let source = parse_cnb_url(&task.source_url)?;
+    run_cnb_import_with_client(db, task, repo_root, auth, &client, stats, retry).await
+}
 
-    // CNB serves git from the web host, not the API host.
-    let clone_url = format!("https://cnb.cool/{}/{}.git", source.owner, source.name);
+async fn run_cnb_import_with_client(
+    db: &DatabaseConnection,
+    task: &ImportTask,
+    repo_root: &Path,
+    auth: Option<&SourceAuth>,
+    client: &CnbClient,
+    stats: &mut ImportStats,
+    retry: Option<&[ImportFailure]>,
+) -> Result<()> {
+    let source = parse_cnb_url(&task.source_url)?;
     let source_is_public = client.is_public(&source).await.unwrap_or(false);
     let target = ImportTarget::prepare(db, task, repo_root, source_is_public).await?;
-    let repo_id = target.repo_id;
 
-    // Step 1: clone
-    if task.import_repo {
+    if task.import_repo && retry.is_none() {
+        let clone_url = format!("https://cnb.cool/{}/{}.git", source.owner, source.name);
         update_stage(db, task.id, "cloning", 0, "Cloning repository...").await?;
         clone_into_target(db, task, &target, repo_root, &clone_url, auth).await?;
         stats.repo_cloned = true;
-        update_stage(db, task.id, "importing", 20, "Repository cloned").await?;
     }
+    update_stage(db, task.id, "importing", 30, "Importing CNB metadata...").await?;
 
-    // Step 2: issues (and the labels they carry)
-    if task.import_issues || task.import_labels {
-        update_stage(db, task.id, "importing", 30, "Fetching issues...").await?;
-        let issues = client.list_issues(&source).await?;
-
-        if task.import_labels {
-            // `/-/labels` is the repository's own label set: it includes labels
-            // no issue currently uses, and carries the colour and description.
-            // Deriving labels from the issues alone loses both. The endpoint is
-            // not critical — an instance that lacks it still gets the labels
-            // that are actually in use.
-            let mut labels = match client.list_labels(&source).await {
-                Ok(labels) => labels,
-                Err(error) => {
-                    tracing::warn!(%error, "CNB: failed to list repository labels");
-                    Vec::new()
+    let importer = CnbImporter {
+        db,
+        client,
+        source,
+        target,
+        task,
+    };
+    let wants = |object| retry.is_none_or(|entries| entries.iter().any(|e| e.object == object));
+    let issues_enabled = task.import_issues && wants(ImportObject::Issue);
+    let labels_enabled = task.import_labels && wants(ImportObject::Label);
+    let issues = if issues_enabled || labels_enabled {
+        match client.list_issues(&importer.source).await {
+            Ok(issues) => Some(issues),
+            Err(_) => {
+                if issues_enabled {
+                    record_cnb_list_failure(stats, retry, ImportObject::Issue);
                 }
-            };
-            for issue in &issues {
-                labels.extend(issue.label_objects());
-            }
-            let labels = dedupe_labels(labels);
-            // Object-shaped labels carry a colour and description; bare-string
-            // ones can only contribute a name. Importing them through the
-            // matching helper preserves both instead of flattening every label
-            // to the same grey.
-            let (described, bare): (Vec<&CnbLabel>, Vec<&CnbLabel>) = labels
-                .iter()
-                .partition(|label| label.color.is_some() || label.description.is_some());
-            let github_labels: Vec<GitHubLabel> = described
-                .iter()
-                .filter_map(|label| cnb_label_to_github(label))
-                .collect();
-            target.check_write(db, task).await?;
-            let mut count = import_github_labels(db, repo_id, &github_labels).await?;
-            let bare_names: Vec<String> =
-                bare.iter().filter_map(|label| label.name.clone()).collect();
-            count += import_label_names(db, repo_id, &bare_names).await?;
-            stats.labels_imported = count;
-        }
-
-        if task.import_issues {
-            let total = issues.len();
-            for (index, issue) in issues.iter().enumerate() {
-                let percent = 30 + ((index + 1) * 50 / total.max(1)) as i32;
-                update_stage(
-                    db,
-                    task.id,
-                    "importing",
-                    percent.min(80),
-                    &format!("Importing issues ({}/{})", index + 1, total),
-                )
-                .await?;
-
-                // The list endpoint omits `body`; the text only exists on the
-                // single-issue endpoint. An empty string counts as missing too:
-                // the pull-request list uses `""` rather than omitting the key,
-                // so "Some" alone is not a reliable test.
-                let detail = match issue.body.as_deref().map(str::is_empty) {
-                    Some(false) => issue.clone(),
-                    _ => match client.get_issue(&source, &issue.number).await {
-                        Ok(detail) => detail,
-                        Err(error) => {
-                            tracing::warn!(number = %issue.number, %error, "CNB: failed to fetch issue body");
-                            issue.clone()
-                        }
-                    },
-                };
-                let comments = match client.list_issue_comments(&source, &issue.number).await {
-                    Ok(comments) => comments,
-                    Err(error) => {
-                        // Explicit: `unwrap_or_default` here meant a rate-limited
-                        // page became "this issue has no comments", and the task
-                        // still finished as `completed`.
-                        tracing::warn!(number = %issue.number, %error, "CNB: failed to fetch issue comments");
-                        Vec::new()
-                    }
-                };
-
-                let converted = cnb_issue_to_github(&detail);
-                let converted_comments: Vec<GitHubComment> =
-                    comments.iter().map(cnb_comment_to_github).collect();
-                // The other importers attribute source users to the importing
-                // user (see `map_users`). An empty map made every author fall
-                // back to user id 1, which is the first account on the instance
-                // — not necessarily the person who ran the migration (measured:
-                // importing as user 2 still wrote author_id 1 everywhere).
-                let mut author_names = std::collections::HashSet::new();
-                if let Some(author) = &detail.author {
-                    author_names.insert(author.username.clone());
-                }
-                for comment in &comments {
-                    if let Some(author) = &comment.author {
-                        author_names.insert(author.username.clone());
-                    }
-                }
-                let user_map = map_users(task, &author_names)?;
-                let empty_milestone_map = HashMap::new();
-                target.check_write(db, task).await?;
-                if let Err(error) = import_github_issue(
-                    db,
-                    repo_id,
-                    &task.target_owner,
-                    &task.target_name,
-                    &converted,
-                    &converted_comments,
-                    &user_map,
-                    &empty_milestone_map,
-                )
-                .await
-                {
-                    tracing::warn!(number = %issue.number, %error, "CNB: failed to import issue");
-                } else {
-                    stats.issues_imported += 1;
-                    stats.issue_comments_imported += converted_comments.len();
-                }
+                None
             }
         }
+    } else {
+        None
+    };
+
+    if labels_enabled {
+        importer
+            .labels(issues.as_deref().unwrap_or_default(), stats)
+            .await;
     }
-
-    // Step 3: pull requests
-    if task.import_pull_requests {
-        update_stage(db, task.id, "importing", 82, "Fetching pull requests...").await?;
-        let pulls = client.list_pulls(&source).await?;
-        let total = pulls.len();
-        for (index, pull) in pulls.iter().enumerate() {
-            update_stage(
-                db,
-                task.id,
-                "importing",
-                (82 + ((index + 1) * 15 / total.max(1)) as i32).min(97),
-                &format!("Importing PRs ({}/{})", index + 1, total),
-            )
-            .await?;
-
-            // The list endpoint sends `"body": ""` for every pull request; the
-            // text only exists on the single-pull endpoint. Unlike the issue
-            // detail payload, this one has no `created_at`/`updated_at`, so the
-            // list row is kept and only the body is taken from the detail.
-            let mut pull = pull.clone();
-            if pull.body.as_deref().unwrap_or("").is_empty() {
-                match client.get_pull(&source, &pull.number).await {
-                    Ok(detail) => pull.body = detail.body,
-                    Err(error) => {
-                        tracing::warn!(number = %pull.number, %error, "CNB: failed to fetch pull request body");
-                    }
-                }
-            }
-            let comments = match client.list_pull_comments(&source, &pull.number).await {
-                Ok(comments) => comments,
-                Err(error) => {
-                    tracing::warn!(number = %pull.number, %error, "CNB: failed to fetch pull request comments");
-                    Vec::new()
-                }
-            };
-            // Map general discussion to comment entries in the PR timeline.
-            let mut reviews: Vec<GitHubReview> =
-                comments.iter().map(cnb_comment_to_review).collect();
-            // The verdicts are a separate endpoint; without this call every
-            // approval on every migrated pull was silently absent (the old
-            // comment claimed the endpoint did not exist).
-            let verdicts = match client.list_pull_reviews(&source, &pull.number).await {
-                Ok(verdicts) => verdicts,
-                Err(error) => {
-                    tracing::warn!(number = %pull.number, %error, "CNB: failed to fetch pull request reviews");
-                    Vec::new()
-                }
-            };
-            reviews.extend(verdicts.iter().map(cnb_review_to_github));
-            let converted = cnb_pull_to_github(&pull);
-            let mut author_names = std::collections::HashSet::new();
-            if let Some(author) = &pull.author {
-                author_names.insert(author.username.clone());
-            }
-            for comment in &comments {
-                if let Some(author) = &comment.author {
-                    author_names.insert(author.username.clone());
-                }
-            }
-            for verdict in &verdicts {
-                if let Some(author) = &verdict.author {
-                    author_names.insert(author.username.clone());
-                }
-            }
-            let user_map = map_users(task, &author_names)?;
-            target.check_write(db, task).await?;
-            let empty_milestone_map = HashMap::new();
-            if let Err(error) = import_github_pr(
-                db,
-                repo_id,
-                &converted,
-                &reviews,
-                &user_map,
-                &empty_milestone_map,
-            )
-            .await
+    if let Some(issues) = issues.filter(|_| issues_enabled) {
+        let selected = cnb_objects(
+            &issues,
+            |issue| &issue.number,
+            retry,
+            ImportObject::Issue,
+            stats,
+        );
+        let total = selected.len();
+        for (index, entry) in selected.into_iter().enumerate() {
+            let number = entry.number;
+            if !entry.previously_failed
+                && defer_cnb_object_if_full(stats, ImportObject::Issue, number)
             {
-                tracing::warn!(number = %pull.number, %error, "CNB: failed to import pull request");
-            } else {
-                stats.prs_imported += 1;
-                stats.pr_reviews_imported += reviews.len();
+                break;
             }
+            importer
+                .report_progress(
+                    30 + ((index + 1) * 50 / total) as i32,
+                    "issues",
+                    index + 1,
+                    total,
+                )
+                .await;
+            match importer.issue(entry.value, number).await {
+                Ok(count) => {
+                    stats.issues_imported += 1;
+                    stats.issue_comments_imported += count;
+                }
+                Err(reason) => stats.record_failure(ImportObject::Issue, Some(number), reason),
+            }
+        }
+    }
+    if task.import_pull_requests && wants(ImportObject::PullRequest) {
+        match client.list_pulls(&importer.source).await {
+            Ok(pulls) => {
+                let selected = cnb_objects(
+                    &pulls,
+                    |pull| &pull.number,
+                    retry,
+                    ImportObject::PullRequest,
+                    stats,
+                );
+                let total = selected.len();
+                for (index, entry) in selected.into_iter().enumerate() {
+                    let number = entry.number;
+                    if !entry.previously_failed
+                        && defer_cnb_object_if_full(stats, ImportObject::PullRequest, number)
+                    {
+                        break;
+                    }
+                    importer
+                        .report_progress(
+                            82 + ((index + 1) * 15 / total) as i32,
+                            "PRs",
+                            index + 1,
+                            total,
+                        )
+                        .await;
+                    match importer.pull(entry.value, number).await {
+                        Ok(count) => {
+                            stats.prs_imported += 1;
+                            stats.pr_reviews_imported += count;
+                        }
+                        Err(reason) => {
+                            stats.record_failure(ImportObject::PullRequest, Some(number), reason)
+                        }
+                    }
+                }
+            }
+            Err(_) => record_cnb_list_failure(stats, retry, ImportObject::PullRequest),
         }
     }
 
     Ok(())
+}
+
+// Import stats are stored in a MySQL TEXT column (64 KiB). With at most this
+// many numbered failures for each of issues and PRs, the report remains
+// bounded even when every request in a large source repository fails.
+const MAX_CNB_FAILURES_PER_OBJECT: usize = 200;
+
+fn defer_cnb_object_if_full(stats: &mut ImportStats, object: ImportObject, number: i64) -> bool {
+    let count = stats
+        .failures
+        .iter()
+        .filter(|failure| failure.object == object && failure.source_number.is_some())
+        .count();
+    if count < MAX_CNB_FAILURES_PER_OBJECT {
+        return false;
+    }
+    stats.record_failure(object, Some(number), ImportFailureReason::Deferred);
+    true
+}
+
+fn record_cnb_list_failure(
+    stats: &mut ImportStats,
+    retry: Option<&[ImportFailure]>,
+    object: ImportObject,
+) {
+    if let Some(retry) = retry {
+        for failure in retry.iter().filter(|failure| failure.object == object) {
+            // Keep retry coverage and earlier diagnostics when a collection
+            // cannot be read. In particular a Deferred entry is a cursor,
+            // not an individual source ID.
+            stats.failures.push(*failure);
+        }
+    } else {
+        stats.record_failure(object, None, ImportFailureReason::FetchList);
+    }
+}
+
+struct CnbObject<'a, T> {
+    value: &'a T,
+    number: i64,
+    previously_failed: bool,
+}
+
+/// Retry known failures first, then continue any deferred range in source
+/// number order. The range contains only objects we never attempted to write.
+fn cnb_objects<'a, T>(
+    items: &'a [T],
+    number_of: impl Fn(&T) -> &str,
+    retry: Option<&[ImportFailure]>,
+    object: ImportObject,
+    stats: &mut ImportStats,
+) -> Vec<CnbObject<'a, T>> {
+    let failures = retry
+        .unwrap_or_default()
+        .iter()
+        .filter(|entry| entry.object == object);
+    let all = retry.is_none()
+        || failures.clone().any(|entry| {
+            entry.source_number.is_none() && entry.reason == ImportFailureReason::FetchList
+        });
+    let start_at = if all {
+        Some(1)
+    } else {
+        failures
+            .clone()
+            .find(|entry| entry.reason == ImportFailureReason::Deferred)
+            .and_then(|entry| entry.source_number)
+    };
+    let mut requested: BTreeSet<i64> = failures
+        .clone()
+        .filter(|entry| entry.reason != ImportFailureReason::Deferred)
+        .filter_map(|entry| entry.source_number)
+        .collect();
+    let previous_invalid = failures
+        .clone()
+        .any(|entry| entry.reason == ImportFailureReason::InvalidNumber);
+
+    let mut selected = Vec::new();
+    let mut seen = HashSet::new();
+    let mut invalid_number = false;
+    for item in items {
+        let Some(number) = number_of(item)
+            .trim()
+            .parse::<i64>()
+            .ok()
+            .filter(|number| *number > 0)
+        else {
+            invalid_number = true;
+            continue;
+        };
+        if !seen.insert(number) {
+            continue;
+        }
+        let previously_failed = requested.remove(&number);
+        if previously_failed || start_at.is_some_and(|start_at| number >= start_at) {
+            selected.push(CnbObject {
+                value: item,
+                number,
+                previously_failed,
+            });
+        }
+    }
+    for number in requested {
+        stats.record_failure(object, Some(number), ImportFailureReason::MissingFromSource);
+    }
+    if previous_invalid || (start_at.is_some() && invalid_number) {
+        stats.record_failure(object, None, ImportFailureReason::InvalidNumber);
+    }
+    selected.sort_unstable_by_key(|entry| (!entry.previously_failed, entry.number));
+    selected
+}
+
+struct CnbImporter<'a> {
+    db: &'a DatabaseConnection,
+    client: &'a CnbClient,
+    source: CnbRepo,
+    target: ImportTarget,
+    task: &'a ImportTask,
+}
+
+impl CnbImporter<'_> {
+    async fn report_progress(&self, percent: i32, kind: &str, index: usize, total: usize) {
+        // Progress is advisory. A failed progress write must not discard the
+        // report for previously committed objects.
+        if let Err(error) = update_stage(
+            self.db,
+            self.task.id,
+            "importing",
+            percent,
+            &format!("Importing {kind} ({index}/{total})"),
+        )
+        .await
+        {
+            tracing::warn!(task_id = self.task.id, %error, "could not report import progress");
+        }
+    }
+
+    async fn labels(&self, issues: &[CnbIssue], stats: &mut ImportStats) {
+        let mut labels = match self.client.list_labels(&self.source).await {
+            Ok(labels) => labels,
+            Err(_) => {
+                stats.record_failure(ImportObject::Label, None, ImportFailureReason::FetchList);
+                return;
+            }
+        };
+        // The repository catalog supplies descriptions and colours. Supplement
+        // it with issue labels after the catalog succeeds, so failed fetches
+        // cannot leave placeholder labels that a later retry would skip.
+        for issue in issues {
+            labels.extend(issue.label_objects());
+        }
+
+        let labels = dedupe_labels(labels);
+        let (described, bare): (Vec<_>, Vec<_>) = labels
+            .iter()
+            .partition(|label| label.color.is_some() || label.description.is_some());
+        let github_labels: Vec<_> = described
+            .into_iter()
+            .filter_map(cnb_label_to_github)
+            .collect();
+        let bare_names: Vec<_> = bare
+            .into_iter()
+            .filter_map(|label| label.name.clone())
+            .collect();
+
+        if self.target.check_write(self.db, self.task).await.is_err() {
+            stats.record_failure(ImportObject::Label, None, ImportFailureReason::CheckTarget);
+            return;
+        }
+        let mut failed = false;
+        for result in [
+            import_github_labels(self.db, self.target.repo_id, &github_labels).await,
+            import_label_names(self.db, self.target.repo_id, &bare_names).await,
+        ] {
+            match result {
+                Ok((count, had_failures)) => {
+                    stats.labels_imported += count;
+                    failed |= had_failures;
+                }
+                Err(_) => failed = true,
+            }
+        }
+        if failed {
+            stats.record_failure(ImportObject::Label, None, ImportFailureReason::Write);
+        }
+    }
+
+    async fn issue(&self, issue: &CnbIssue, number: i64) -> Result<usize, ImportFailureReason> {
+        let source_number = number.to_string();
+        // CNB collection responses can omit the body or send an empty string.
+        let detail;
+        let issue = if issue.body.as_deref().is_none_or(str::is_empty) {
+            detail = self
+                .client
+                .get_issue(&self.source, &source_number)
+                .await
+                .map_err(|_| ImportFailureReason::FetchBody)?;
+            &detail
+        } else {
+            issue
+        };
+        let converted = cnb_issue_to_github(issue, number);
+        let comments: Vec<_> = self
+            .client
+            .list_issue_comments(&self.source, &source_number)
+            .await
+            .map_err(|_| ImportFailureReason::FetchComments)?
+            .iter()
+            .map(cnb_comment_to_github)
+            .collect();
+        let authors = converted
+            .user
+            .iter()
+            .chain(comments.iter().filter_map(|comment| comment.user.as_ref()));
+        let user_map = self.user_map(authors);
+        self.target
+            .check_write(self.db, self.task)
+            .await
+            .map_err(|_| ImportFailureReason::CheckTarget)?;
+        import_github_issue(
+            self.db,
+            self.target.repo_id,
+            &converted,
+            &comments,
+            &user_map,
+            &HashMap::new(),
+        )
+        .await
+        .map_err(|_| ImportFailureReason::Write)?;
+        Ok(comments.len())
+    }
+
+    async fn pull(&self, pull: &CnbPull, number: i64) -> Result<usize, ImportFailureReason> {
+        let source_number = number.to_string();
+        let mut converted = cnb_pull_to_github(pull, number);
+        if pull.body.as_deref().is_none_or(str::is_empty) {
+            converted.body = self
+                .client
+                .get_pull(&self.source, &source_number)
+                .await
+                .map_err(|_| ImportFailureReason::FetchBody)?
+                .body;
+        }
+        let mut reviews: Vec<_> = self
+            .client
+            .list_pull_comments(&self.source, &source_number)
+            .await
+            .map_err(|_| ImportFailureReason::FetchComments)?
+            .iter()
+            .map(cnb_comment_to_review)
+            .collect();
+        let verdicts = self
+            .client
+            .list_pull_reviews(&self.source, &source_number)
+            .await
+            .map_err(|_| ImportFailureReason::FetchReviews)?;
+        reviews.extend(verdicts.iter().map(cnb_review_to_github));
+        let authors = converted
+            .user
+            .iter()
+            .chain(reviews.iter().filter_map(|review| review.user.as_ref()));
+        let user_map = self.user_map(authors);
+        self.target
+            .check_write(self.db, self.task)
+            .await
+            .map_err(|_| ImportFailureReason::CheckTarget)?;
+        import_github_pr(
+            self.db,
+            self.target.repo_id,
+            &converted,
+            &reviews,
+            &user_map,
+            &HashMap::new(),
+        )
+        .await
+        .map_err(|_| ImportFailureReason::Write)?;
+        Ok(reviews.len())
+    }
+
+    fn user_map<'a>(&self, authors: impl Iterator<Item = &'a GitHubUser>) -> HashMap<String, i64> {
+        map_users(
+            self.task,
+            &authors.map(|user| user.login.to_owned()).collect(),
+        )
+    }
 }
 
 fn cnb_user(user: Option<&CnbUser>) -> Option<GitHubUser> {
@@ -1767,9 +2032,9 @@ fn cnb_review_to_github(review: &CnbReview) -> GitHubReview {
 ///
 /// CNB has no milestone, so `milestone` stays `None`; labels are synthesised
 /// because only their names are available.
-fn cnb_issue_to_github(issue: &CnbIssue) -> GitHubIssue {
+fn cnb_issue_to_github(issue: &CnbIssue, number: i64) -> GitHubIssue {
     GitHubIssue {
-        number: issue.number_as_i64(),
+        number,
         title: issue.title.clone(),
         body: issue.body.clone(),
         state: issue.state.clone(),
@@ -1795,9 +2060,9 @@ fn cnb_issue_to_github(issue: &CnbIssue) -> GitHubIssue {
 /// CNB keeps merging out of `state` (`state: closed` + `is_merged: true`), calls
 /// a draft "wip", and sends full refs. Each of those is translated here so the
 /// shared importer sees what it expects.
-fn cnb_pull_to_github(pull: &CnbPull) -> GitHubPR {
+fn cnb_pull_to_github(pull: &CnbPull, number: i64) -> GitHubPR {
     GitHubPR {
-        number: pull.number_as_i64(),
+        number,
         title: pull.title.clone(),
         body: pull.body.clone().filter(|body| !body.is_empty()),
         state: pull.state.clone(),
@@ -2283,30 +2548,94 @@ pub async fn start_import(
     };
 
     let task = import_task_ops::create(db, model).await?;
-    let task_clone = task.clone();
+    spawn_import(db, task.clone(), repo_root, enc_key, None);
+    Ok(task)
+}
 
-    // Spawn background task
+/// Requeue the unsuccessful parts of a CNB import for the original requester.
+pub async fn retry_import(
+    db: &DatabaseConnection,
+    user_id: i64,
+    task_id: i64,
+    repo_root: &Path,
+    enc_key: &[u8; 32],
+) -> CoreResult<ImportTask> {
+    let task = import_task_ops::find_by_id(db, task_id)
+        .await?
+        .filter(|task| task.user_id == user_id)
+        .ok_or_else(|| CoreError::not_found("import task not found"))?;
+    if task.platform != "cnb" || task.status != "partial" {
+        return Err(CoreError::conflict(
+            "the import task has no retryable partial result",
+        ));
+    }
+    let raw_stats = task
+        .stats
+        .as_deref()
+        .ok_or_else(|| CoreError::conflict("the import task has no retryable partial result"))?;
+    let stats = serde_json::from_str::<ImportStats>(raw_stats)
+        .ok()
+        .filter(|stats| {
+            stats
+                .failures
+                .iter()
+                .any(|failure| failure.reason != ImportFailureReason::InvalidNumber)
+        })
+        .ok_or_else(|| CoreError::conflict("the import task has no retryable partial result"))?;
+
+    target::authorize(
+        db,
+        user_id,
+        &task.target_owner,
+        &task.target_name,
+        task.repo_id,
+    )
+    .await?;
+    let queued = import_task_ops::requeue_partial(db, task.id, user_id, raw_stats)
+        .await?
+        .ok_or_else(|| CoreError::conflict("the import task has already changed"))?;
+    spawn_import(db, queued.clone(), repo_root, enc_key, Some(stats));
+    Ok(queued)
+}
+
+fn spawn_import(
+    db: &DatabaseConnection,
+    task: ImportTask,
+    repo_root: &Path,
+    enc_key: &[u8; 32],
+    retry: Option<ImportStats>,
+) {
     let db_clone = db.clone();
     let repo_root_clone = repo_root.to_path_buf();
     let key = *enc_key;
+    let previous = retry.as_ref().and(task.stats.as_deref()).map(str::to_owned);
     tokio::spawn(async move {
-        match run_import(&db_clone, &task_clone, &repo_root_clone, &key).await {
-            Ok(stats) => {
-                let stats_json = serde_json::to_string(&stats).unwrap_or_default();
-                let _ =
-                    import_task_ops::mark_completed(&db_clone, task_clone.id, &stats_json).await;
-            }
+        let result = match run_import_attempt(&db_clone, &task, &repo_root_clone, &key, retry).await
+        {
+            Ok(stats) => persist_import_stats(&db_clone, task.id, &stats).await,
             Err(e) => {
                 let message = user_visible_failure(&e);
-                let _ = import_task_ops::mark_failed(&db_clone, task_clone.id, &message).await;
+                if let Some(previous) = previous {
+                    import_task_ops::finish(&db_clone, task.id, &previous, true, Some(&message))
+                        .await
+                } else {
+                    import_task_ops::mark_failed(&db_clone, task.id, &message).await
+                }
             }
+        };
+        if let Err(error) = result {
+            tracing::warn!(task_id = task.id, %error, "could not record import result");
         }
     });
+}
 
-    // Re-fetch to get the persisted record
-    import_task_ops::find_by_id(db, task.id)
-        .await?
-        .ok_or_else(|| CoreError::internal("import task not found after creation"))
+async fn persist_import_stats(
+    db: &DatabaseConnection,
+    task_id: i64,
+    stats: &ImportStats,
+) -> Result<ImportTask> {
+    let stats_json = serde_json::to_string(stats)?;
+    import_task_ops::finish(db, task_id, &stats_json, !stats.failures.is_empty(), None).await
 }
 
 /// Text stored in the import task's `error` field, which the owner can read
@@ -2330,6 +2659,238 @@ fn user_visible_failure(error: &anyhow::Error) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_large_failure_report_stays_bounded_and_retains_deferred_work() {
+        let mut stats = ImportStats::default();
+        for object in [ImportObject::Issue, ImportObject::PullRequest] {
+            for offset in 0..MAX_CNB_FAILURES_PER_OBJECT {
+                stats.failures.push(ImportFailure {
+                    object,
+                    source_number: Some(i64::MAX - offset as i64),
+                    reason: ImportFailureReason::MissingFromSource,
+                });
+            }
+            assert!(defer_cnb_object_if_full(&mut stats, object, 500));
+        }
+        assert!(serde_json::to_vec(&stats).unwrap().len() < 65_535);
+
+        let retry = [
+            ImportFailure {
+                object: ImportObject::Issue,
+                source_number: Some(2),
+                reason: ImportFailureReason::FetchComments,
+            },
+            ImportFailure {
+                object: ImportObject::Issue,
+                source_number: Some(5),
+                reason: ImportFailureReason::Deferred,
+            },
+        ];
+        let mut next = ImportStats::default();
+        record_cnb_list_failure(&mut next, Some(&retry), ImportObject::Issue);
+        assert_eq!(next.failures, retry);
+        let objects = cnb_objects(
+            &["7", "5", "4", "3", "2", "1"],
+            |number| number,
+            Some(&retry),
+            ImportObject::Issue,
+            &mut ImportStats::default(),
+        );
+        assert_eq!(
+            objects
+                .into_iter()
+                .map(|entry| (entry.number, entry.previously_failed))
+                .collect::<Vec<_>>(),
+            [(2, true), (5, false), (7, false)]
+        );
+    }
+
+    #[tokio::test]
+    async fn cnb_retries_keep_successful_objects_and_rollback_failed_children() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = CnbClient::with_base(
+            "fixture".into(),
+            format!("http://{}", listener.local_addr().unwrap()),
+        );
+        let server = tokio::spawn(async move {
+            let mut comments_attempts = 0;
+            while let Ok((stream, _)) = listener.accept().await {
+                let mut stream = tokio::io::BufReader::new(stream);
+                let mut first = String::new();
+                stream.read_line(&mut first).await.unwrap();
+                let url = first.split_whitespace().nth(1).unwrap_or("");
+                loop {
+                    let mut header = String::new();
+                    if stream.read_line(&mut header).await.unwrap() == 0 || header == "\r\n" {
+                        break;
+                    }
+                }
+                let (status, body) = match url.split('?').next().unwrap() {
+                    "/upstream/project" => ("200 OK", r#"{"visibility_level":"Private"}"#),
+                    "/upstream/project/-/issues" if url.contains("state=open") => (
+                        "200 OK",
+                        r#"[{"number":"1","title":"first","body":"saved","state":"open"},
+                            {"number":"2","title":"second","body":"after retry","state":"open"}]"#,
+                    ),
+                    "/upstream/project/-/issues" => ("200 OK", "[]"),
+                    "/upstream/project/-/issues/1/comments" => {
+                        ("200 OK", r#"[{"body":"existing comment"}]"#)
+                    }
+                    "/upstream/project/-/issues/2/comments" => {
+                        comments_attempts += 1;
+                        if comments_attempts <= 2 {
+                            (
+                                "403 Forbidden",
+                                r#"{"error":"fixture upstream diagnostic"}"#,
+                            )
+                        } else {
+                            ("200 OK", r#"[{"body":"new comment"}]"#)
+                        }
+                    }
+                    _ => ("404 Not Found", "{}"),
+                };
+                let response = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                stream
+                    .get_mut()
+                    .write_all(response.as_bytes())
+                    .await
+                    .unwrap();
+            }
+        });
+
+        let root = tempfile::tempdir().unwrap();
+        let db = rg_db::connect("sqlite::memory:").await.unwrap();
+        rg_db::run_migrations(&db).await.unwrap();
+        let owner = rg_db::ops::user_ops::create_user(
+            &db,
+            "import-owner",
+            "import-owner@example.test",
+            "",
+            "Import Owner",
+        )
+        .await
+        .unwrap();
+        let task = import_task_ops::create(
+            &db,
+            import_task::ActiveModel {
+                user_id: Set(owner.id),
+                platform: Set("cnb".into()),
+                source_url: Set("https://cnb.cool/upstream/project".into()),
+                target_owner: Set(owner.username),
+                target_name: Set("imported".into()),
+                import_repo: Set(false),
+                import_labels: Set(false),
+                import_pull_requests: Set(false),
+                created_at: Set(Utc::now()),
+                updated_at: Set(Utc::now()),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let mut stats = ImportStats::default();
+        run_cnb_import_with_client(&db, &task, root.path(), None, &client, &mut stats, None)
+            .await
+            .unwrap();
+        let mut task = persist_import_stats(&db, task.id, &stats).await.unwrap();
+        let repo_id = task.repo_id.unwrap();
+        db.execute_unprepared(
+            "CREATE TRIGGER reject_import_comment BEFORE INSERT ON issue_comments \
+             WHEN NEW.body = 'new comment' BEGIN SELECT RAISE(ABORT, 'fixture failure'); END",
+        )
+        .await
+        .unwrap();
+
+        for expected in [
+            ImportFailureReason::FetchComments,
+            ImportFailureReason::FetchComments,
+            ImportFailureReason::Write,
+        ] {
+            assert_eq!(task.status, "partial");
+            assert_eq!(stats.issues_imported, 1);
+            assert_eq!(stats.issue_comments_imported, 1);
+            assert_eq!(
+                stats.failures,
+                [ImportFailure {
+                    object: ImportObject::Issue,
+                    source_number: Some(2),
+                    reason: expected,
+                }]
+            );
+            assert!(issue_ops::find_by_repo_and_number(&db, repo_id, 2)
+                .await
+                .unwrap()
+                .is_none());
+            let first = issue_ops::find_by_repo_and_number(&db, repo_id, 1)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                issue_comment_ops::list_by_issue(&db, first.id)
+                    .await
+                    .unwrap()
+                    .len(),
+                1
+            );
+            if expected == ImportFailureReason::Write {
+                db.execute_unprepared("DROP TRIGGER reject_import_comment")
+                    .await
+                    .unwrap();
+            }
+
+            let raw = task.stats.as_deref().unwrap();
+            assert!(!raw.contains("fixture upstream diagnostic"));
+            assert!(
+                import_task_ops::requeue_partial(&db, task.id, owner.id, "{}")
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let queued = import_task_ops::requeue_partial(&db, task.id, owner.id, raw)
+                .await
+                .unwrap()
+                .unwrap();
+            assert!(
+                import_task_ops::requeue_partial(&db, task.id, owner.id, raw)
+                    .await
+                    .unwrap()
+                    .is_none()
+            );
+            let failures = std::mem::take(&mut stats.failures);
+            run_cnb_import_with_client(
+                &db,
+                &queued,
+                root.path(),
+                None,
+                &client,
+                &mut stats,
+                Some(&failures),
+            )
+            .await
+            .unwrap();
+            task = persist_import_stats(&db, task.id, &stats).await.unwrap();
+        }
+        assert_eq!(task.status, "completed");
+        assert_eq!(stats.issues_imported, 2);
+        assert_eq!(stats.issue_comments_imported, 2);
+        assert!(stats.failures.is_empty());
+        let second = issue_ops::find_by_repo_and_number(&db, repo_id, 2)
+            .await
+            .unwrap()
+            .unwrap();
+        let comments = issue_comment_ops::list_by_issue(&db, second.id)
+            .await
+            .unwrap();
+        assert_eq!(comments.len(), 1);
+        assert_eq!(comments[0].body, "new comment");
+        server.abort();
+    }
 
     /// Self-hosted GitLab is the common case; a client pointed at gitlab.com
     /// reports "project not found" for a project that exists.
