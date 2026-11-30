@@ -1,6 +1,6 @@
 # 同账号多 Agent 协作
 
-> 状态：已实现（0.5.2）。事实来源：`crates/rg-core/src/collaboration/`、`crates/rg-http/src/api/collab*.rs`、`crates/rg-db/src/entities/collab_*.rs`。
+> 状态：已实现（0.5.3）。事实来源：`crates/rg-core/src/collaboration/`、`crates/rg-http/src/api/collab*.rs`、`crates/rg-db/src/entities/collab_*.rs`。
 > 本文只写仍然成立的语义；实现细节以代码为准，设计过程见 git 历史。
 
 ## 1. 范围与身份

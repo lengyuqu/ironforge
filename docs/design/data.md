@@ -1,6 +1,6 @@
 # 数据、存储与附件
 
-> 状态（0.5.2）：全部为已实现行为。事实来源：`crates/rg-db/`、`crates/rg-core/src/blob_storage/`、`crates/rg-core/src/repo/`、`crates/rg-http/src/api/`。
+> 状态（0.5.3）：全部为已实现行为。事实来源：`crates/rg-db/`、`crates/rg-core/src/blob_storage/`、`crates/rg-core/src/repo/`、`crates/rg-http/src/api/`。
 > 设计过程见 git 历史；这里只写当前契约。
 
 ## 1. 数据库后端

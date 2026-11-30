@@ -1,6 +1,6 @@
 # CI：配置、执行与安全边界
 
-> 状态（0.5.2）：本文描述已实现的行为。事实来源：`crates/rg-ci/`、`crates/rg-runner/`、`crates/rg-ci-isolation/`、`.github/workflows/regression.yml`。
+> 状态（0.5.3）：本文描述已实现的行为。事实来源：`crates/rg-ci/`、`crates/rg-runner/`、`crates/rg-ci-isolation/`、`.github/workflows/regression.yml`。
 > 第三方 Action 的信任边界由 [ADR-0001](adr-0001-third-party-actions.md) 冻结。
 
 ## 1. 配置来源

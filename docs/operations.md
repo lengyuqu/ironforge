@@ -1,6 +1,6 @@
 # 运维：支持边界、备份恢复与升级
 
-> 状态（0.5.2）：单实例部署是唯一支持的形态；多实例与滚动升级**不支持**。本文是 ADR-0003 的当前版本，实测记录见 git 历史。
+> 状态（0.5.3）：单实例部署是唯一支持的形态；多实例与滚动升级**不支持**。本文是 ADR-0003 的当前版本，实测记录见 git 历史。
 > 事实来源：`deploy/docker-compose.yml`、`crates/rg-db/src/lib.rs`、`crates/rg-cli/src/main.rs`、`crates/rg-core/src/background_jobs/`。
 
 ## 1. 承诺等级

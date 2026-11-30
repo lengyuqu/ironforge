@@ -1,6 +1,6 @@
 # 大仓库性能：基线、阈值与已修问题
 
-> 状态（0.5.2）：基线测试与两处传输优化已实现。事实来源：`crates/rg-git/tests/perf_baseline.rs`、`perf_fixture.rs`、`crates/rg-git/src/ops.rs`。
+> 状态（0.5.3）：基线测试与两处传输优化已实现。事实来源：`crates/rg-git/tests/perf_baseline.rs`、`perf_fixture.rs`、`crates/rg-git/src/ops.rs`。
 > 数字只在本机、dev profile 下可比；换机器要重新标定。
 
 ## 1. 怎么跑

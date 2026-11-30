@@ -247,7 +247,7 @@ ironforge/
 
 ## Status and limitations
 
-Current release: **0.5.2**. See [CHANGELOG.md](CHANGELOG.md) for the version history.
+Current release: **0.5.3**. See [CHANGELOG.md](CHANGELOG.md) for the version history.
 
 - **Single instance only.** Multi-instance deployment and rolling upgrades are not supported: the database, repository storage, startup migrations and periodic jobs are not externalised. See [docs/operations.md](docs/operations.md).
 - **Repository permissions are still three-tier** (read / write / admin). Unit-level permissions are designed but not implemented (see [docs/design/authorization.md](docs/design/authorization.md) §9).

@@ -1,6 +1,6 @@
 # Agent 主体身份
 
-> 状态（0.5.2）：已实现。事实来源：`crates/rg-core/src/agent.rs`、`crates/rg-db/src/entities/user.rs`、`crates/rg-http/src/api/audit.rs`。
+> 状态（0.5.3）：已实现。事实来源：`crates/rg-core/src/agent.rs`、`crates/rg-db/src/entities/user.rs`、`crates/rg-http/src/api/audit.rs`。
 > 协作会话是另一层概念（见 [agent-collaboration.md](agent-collaboration.md)）：账号负责授权，会话只标记来源。
 
 ## 1. 什么是 Agent

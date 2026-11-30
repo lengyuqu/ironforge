@@ -1,6 +1,6 @@
 # 代码智能：仓库地图与符号索引
 
-> 状态（0.5.2）：已实现。事实来源：`crates/rg-core/src/search/`、`crates/rg-http/src/api/ai.rs`、`crates/rg-db/src/entities/symbol_*.rs`。
+> 状态（0.5.3）：已实现。事实来源：`crates/rg-core/src/search/`、`crates/rg-http/src/api/ai.rs`、`crates/rg-db/src/entities/symbol_*.rs`。
 > 设计结论见 git 历史中的符号图设计文档；这里只写当前行为。
 
 ## 1. 提供的接口
