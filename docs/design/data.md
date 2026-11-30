@@ -1,6 +1,6 @@
 # 数据、存储与附件
 
-> 状态（0.5.1）：全部为已实现行为。事实来源：`crates/rg-db/`、`crates/rg-core/src/blob_storage/`、`crates/rg-core/src/repo/`、`crates/rg-http/src/api/`。
+> 状态（0.5.2）：全部为已实现行为。事实来源：`crates/rg-db/`、`crates/rg-core/src/blob_storage/`、`crates/rg-core/src/repo/`、`crates/rg-http/src/api/`。
 > 设计过程见 git 历史；这里只写当前契约。
 
 ## 1. 数据库后端
@@ -71,3 +71,9 @@ YAML Issue Form、模板继承、实例级默认模板、非默认分支模板�
 2. 所有 key 经校验与编码；删除只接受已验证 key 或受 root 保护的 legacy 路径。
 3. Blob 与 DB 之间用补偿而非分布式事务；失败要留下可发现、可修复的差集。
 4. 附件与模板的跨仓库探测统一 404，不泄露存在性。
+
+## 7. 外部仓库导入
+
+- 导入排队前校验目标仓库的写入权限或目标命名空间的建仓权限。后台写入前重新校验目标身份、权限和可见性。私有来源或可见性未知的来源默认建为私有仓库，已有公开仓库拒绝此类导入。
+- 新克隆的默认分支随来源 HEAD 设置，已有非空目标保留自己的默认分支。
+- GitHub 和 Gitea 的 PR 通用评论进入对应 PR。GitLab MR 只引用已映射的来源仓库，无法映射的 fork MR 计入 `prs_skipped_unmapped_source`。

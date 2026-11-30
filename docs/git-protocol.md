@@ -313,6 +313,11 @@ lookup 补全（等价 `--fix-thin`），pack + idx 落盘 `objects/pack` 后移
 >
 > 可靠的分界在**选项层**，但两边的「点」不是同一类：**IronForge 侧没有读取点**——`allow_thin_pack` 全仓只出现一次，是 `ops.rs:833` 的**写点**（值写死 `false`，不读环境也不读参数）。它唯一的**读取点**在 gix：`data/output/entry/iter_from_counts.rs:189` 的 `allow_thin_pack.then_some(...)`，决定要不要构造 OID 解析闭包。`pack_offset_to_oid`（`data/output/entry/mod.rs:65`）就是那个闭包的形参名，语义是 OID 解析器，不是「允许 delta」的开关。入站那侧根本不读这个选项。
 
+### 引用更新与后台钩子
+
+`receive-pack` 在引用锁内核对客户端提供的旧 SHA。引用已前进或并发建分支时，该引用的更新返回 `ng`。
+HTTP、SSH 和 REST 文件提交按仓库共享同一个队列。引用写入和钩子入队在同一临界区完成，PR head 同步和 CI 触发按写入顺序执行。后续引用写入可以在钩子运行期间继续。
+
 ### Report-Status 响应格式（关键！）
 
 这是最容易出错的地方。**经过 `GIT_TRACE_PACKET=1` 对真实 git-receive-pack 抓包验证**的正确格式：

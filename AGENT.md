@@ -1,7 +1,7 @@
 # IronForge — AI Agent 协作指南
 
 > 轻量统一入口。大多数 AI 工具会优先读取本文件；深度上下文在 [CLAUDE.md](CLAUDE.md)。
-> 最后更新：2026-11-26（0.5.1）
+> 最后更新：2026-11-30（0.5.2）
 
 ## 30 秒了解项目
 
@@ -9,7 +9,7 @@
 
 - 阶段：Phase 1~21 全部完成
 - 技术栈：Rust（Axum / SeaORM）+ SvelteKit 5，SQLite / PostgreSQL / MySQL，gix + 仅测试/mirror 使用的 git CLI 网关
-- 当前版本：0.5.1
+- 当前版本：0.5.2
 
 ## 关键文件
 

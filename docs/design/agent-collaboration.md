@@ -1,6 +1,6 @@
 # 同账号多 Agent 协作
 
-> 状态：已实现（0.5.1）。事实来源：`crates/rg-core/src/collaboration/`、`crates/rg-http/src/api/collab*.rs`、`crates/rg-db/src/entities/collab_*.rs`。
+> 状态：已实现（0.5.2）。事实来源：`crates/rg-core/src/collaboration/`、`crates/rg-http/src/api/collab*.rs`、`crates/rg-db/src/entities/collab_*.rs`。
 > 本文只写仍然成立的语义；实现细节以代码为准，设计过程见 git 历史。
 
 ## 1. 范围与身份
@@ -44,11 +44,13 @@
 - **已读**是每会话、每任务的单调水位 `last_read_seq`，只能前进，不能超过已提交的最大 `seq`。
 - **交接**状态 `pending` / `accepted` / `cancelled`：创建者只能取消，目标会话只能接受，均需会话凭据与 `expected_version`；交接内容是声明，不是验证。
 - **收件箱**是从任务归属、定向消息、待接受交接、未答问题等记录算出的投影，不另存权威状态；会话与用户各有已读位置，不提供跨任务全局未读数，也不承诺实时推送。
+- 收件箱先按 `since` 过滤并排序，再应用 `limit`。MCP 消息分页返回完整条目，以本页最后一条消息的 `seq` 作为续读游标。
 
 ## 5. 问答、工作包、接手、声明
 
 - **问题**状态 `open` / `answered` / `cancelled`，接收者可以是会话、用户或仓库写者；每题最多一个有效答复，答复只追加并记录当时的上下文哈希。
 - **工作包**是不可变版本（`(task_id, revision)` 唯一），包含目标、范围、制品、commit、已完成项、未决项、下一步与证据引用。同仓的 pipeline/job 引用会被服务端独立解析成 `verified_reference`；解析不了就是 `unavailable`，自报测试不算验证。
+- 已创建的提问与工作包，在重新鉴权后可用原请求和幂等键重试。回放按原请求上下文校验，即使任务版本已前进也返回原结果。
 - **接手（takeover）** 不可变：记录从哪个会话、到哪个会话、原任务版本与原因，与任务 owner/version 更新同事务；不关闭待处理交接，也不改写旧会话。
 - **会话声明**（工具、能否跑测试、网络限制）永远是自报，不参与授权。
 
@@ -68,6 +70,7 @@
 
 - **完成条件**是不可变版本集合，类型有 `question_answered`、`work_package_present`、`ci_passed_for_commit`、`manual_confirmation`。评估结果 `satisfied/unsatisfied/stale/unknown` 可存快照；首期只展示，不阻止任务改成 `done`。CI 结果必须绑定实际 SHA，取消/跳过/无权读取都不算通过。
 - **模板**由仓库管理员维护，内容不可变（编辑即新版本）；任务固定模板版本并保留快照。
+- 模板标题最多使用 10 个不同的占位符，同一占位符可以重复。
 - **预算/用量**按「一个单位 + 一个来源」记录，金额是规范化十进制文本；不跨单位求和，缺失不当零，超预算不自动暂停。
 
 ## 9. 草稿分支命名空间

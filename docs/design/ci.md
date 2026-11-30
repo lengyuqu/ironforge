@@ -1,11 +1,11 @@
 # CI：配置、执行与安全边界
 
-> 状态（0.5.1）：本文描述已实现的行为。事实来源：`crates/rg-ci/`、`crates/rg-runner/`、`crates/rg-ci-isolation/`、`.github/workflows/regression.yml`。
+> 状态（0.5.2）：本文描述已实现的行为。事实来源：`crates/rg-ci/`、`crates/rg-runner/`、`crates/rg-ci-isolation/`、`.github/workflows/regression.yml`。
 > 第三方 Action 的信任边界由 [ADR-0001](adr-0001-third-party-actions.md) 冻结。
 
 ## 1. 配置来源
 
-- `.ironforge-ci.yml`：手写配置，使用 `script`（字符串数组），没有 step 概念。
+- `.ironforge-ci.yml` 使用 `script` 字符串数组。省略 `stages` 时使用 `default` 阶段，空配置和未知阶段在创建流水线时返回错误。
 - `.gitea/workflows/*.yml`：Gitea Actions 兼容层，使用 `steps`。与 `script` 二选一。
 - 支持本地 reusable workflow（展开时校验路径与循环）、Matrix、静态与运行时 `if`、step 输出（`$GITHUB_OUTPUT`）与 job 输出（`needs.<job>.outputs.*`）。
 - 不支持或无法安全执行的能力在**创建 Pipeline 时**拒绝，不静默忽略。
@@ -15,6 +15,9 @@
 Pipeline → Job → Step。每个 Job 可以有独立镜像、环境变量、Secret、缓存、矩阵展开与并发组。
 
 - **内置 Runner**（`rg-ci`）与**外部 Runner**（`rg-runner`）走同一套加固策略：`rg-ci-isolation` 负责镜像名校验（防参数注入）、`no-new-privileges`、丢弃全部 capability、内存/CPU/PID 上限，并默认以调用进程的 `uid:gid` 运行，避免宿主工作区出现 root 文件。
+- 上游步骤和作业产生输出后，再用 `steps` 与 `needs` 求值运行时条件。失败后仍可调度符合 `always()` 或 `failure()` 的作业。所有作业进入终态后汇总阶段和流水线状态。
+- 内置 Runner 会接续单作业重跑。整条重试沿用原提交和触发事件，以匹配对应的 Gitea 工作流。
+- 取消会停止内置 Runner 和新版外置 Runner 正在执行的作业。服务端拒绝已取消作业的迟到完成上报。`ironforge runner` 和 `ironforge-runner` 都会读取工作流输出，并把作业变量交给容器内的脚本。
 - 宿主机模式只允许在管理员显式标记的受信 Runner 上运行原生 Job，**不会**因此获得 `actions-v1` 能力。
 - 并发组是 pipeline 序列化语义，不是配额（配额见 §6）。
 

@@ -190,6 +190,8 @@ git clone http://localhost:8080/git/testuser/testrepo /tmp/myrepo-http
 
 两条路径都支持协议 V1/V2、shallow 与 partial clone，以及 receive-pack 推送。真实客户端矩阵见 [docs/git-client-matrix.md](docs/git-client-matrix.md)。
 
+两条路径上的成功推送都按仓库的引用写入顺序安排 PR head 同步和 CI。
+
 ## 开发
 
 ```bash
@@ -245,7 +247,7 @@ ironforge/
 
 ## 状态与边界
 
-当前版本：**0.5.1**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：**0.5.2**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
 - **只支持单实例。** 多实例部署与滚动升级不支持：数据库、仓库存储、启动迁移和周期任务都没有外置。见 [docs/operations.md](docs/operations.md)。
 - **仓库权限仍是三档**（read / write / admin）。Unit 级权限已设计但未实现（见 [docs/design/authorization.md](docs/design/authorization.md) §9）。

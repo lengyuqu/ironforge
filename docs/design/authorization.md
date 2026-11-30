@@ -1,6 +1,6 @@
 # 授权、审批与团队同步
 
-> 状态（0.5.1）：仓库级三档权限、PAT / Agent 令牌限制、路由元数据注册表、通用审批原语（库）、CI 环境审批、LDAP 组→团队同步**已实现**；Unit 级权限**未实现**（ADR-0002 已裁决）。
+> 状态（0.5.2）：仓库级三档权限、PAT / Agent 令牌限制、路由元数据注册表、通用审批原语（库）、CI 环境审批、LDAP 组→团队同步**已实现**；Unit 级权限**未实现**（ADR-0002 已裁决）。
 > 事实来源：`crates/rg-core/src/authorization/`、`crates/rg-core/src/auth/`、`crates/rg-db/src/entities/`。
 
 ## 1. 两层授权

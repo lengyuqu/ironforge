@@ -3,6 +3,24 @@
 本文件记录 IronForge 的版本演进。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)（0.x 阶段以 minor 为 breaking 粒度）。
 
+## [0.5.2] - 2026-11-30
+
+本版修复连续推送、CI 执行与重试、跨平台仓库导入，以及协作和 Web 的交互问题。HTTP 和 SSH 推送共用按引用写入排序的钩子，三个 Runner 入口都能处理工作流步骤输出。
+
+### Security
+
+- 将 OIDC 与 SSH 的 Ed25519 依赖统一到 `ed25519-dalek 3.0.0` 和 `curve25519-dalek 5.1.0`，修复 [RUSTSEC-2026-0620](https://github.com/RustSec/advisory-db/blob/main/crates/curve25519-dalek/RUSTSEC-2026-0620.md)。
+- 仓库导入在排队和写入前检查目标权限。私有来源或可见性未知的来源默认创建私有仓库。
+
+### Fixed
+
+- Git 推送在引用锁内校验旧 SHA，避免并发更新互相覆盖。HTTP、SSH 和 REST 文件提交按写入顺序安排 PR head 同步和 CI。
+- 省略 `stages` 时执行默认阶段。Gitea CI 根据实际步骤和作业输出判断条件，正确执行失败收尾。取消后的迟到结果无法覆盖取消状态。单作业重跑会唤醒内置 Runner，整条重试使用原触发事件。
+- 导入的默认分支随来源 HEAD，GitHub 与 Gitea 的 PR 评论归入对应 PR。无法映射的 GitLab fork MR 计入导入统计。
+- PR 编辑避免覆盖并发合并结果。同一会话负责多个下游任务时，每个任务收到独立的前置完成通知。
+- 收件箱先过滤再分页，MCP 长消息页保留完整条目和续读游标。提问与工作包支持原请求重试，模板在保存时校验占位符数量。
+- Web 修复日志与通知重连、文件编辑和新建的分支与目录、空搜索页加载状态及 Release 正文清空。
+
 ## [0.5.1] - 2026-11-26
 
 0.5.0 的 CI 把两个既有问题照了出来，这个补丁把它们一起收口：`crypto-bigint 0.5.5` 的

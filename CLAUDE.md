@@ -1,7 +1,7 @@
 # IronForge — AI 协作上下文
 
 > 所有 AI 工具的统一深度入口。**当前状态以本文件与 `docs/design/` 为准**；实现细节以代码为准。
-> 状态：维护中 ｜ 最后更新：2026-11-26（0.5.1）｜ 来源：仓库代码 / 运行结果
+> 状态：维护中 ｜ 最后更新：2026-11-30（0.5.2）｜ 来源：仓库代码 / 运行结果
 
 ---
 
@@ -73,16 +73,16 @@ cargo test -p <crate>      # 单 crate
 
 ---
 
-## 当前实现（0.5.1）
+## 当前实现（0.5.2）
 
 | 领域 | 模块 | 说明 |
 |---|---|---|
-| Git 协议 | `rg-git` | V1/V2、pkt-line、sideband、upload-pack、receive-pack；gix 原生 |
+| Git 协议 | `rg-git` | V1/V2、pkt-line、sideband、gix 原生传输，引用 CAS 与按仓库排序的推送钩子 |
 | SSH | `rg-ssh` | russh 0.65，公钥/密码认证、Deploy Key |
 | HTTP | `rg-http` | Axum 0.8，REST + Git Smart HTTP + OCI + WebSocket + OpenAPI + SPA |
 | 业务 | `rg-core` | auth / repo / issue / pr / wiki / lfs / webhook / review / branch_protection / collaborator / org / notification / email / package_registry / mirror / board / time_tracking / import / audit / search / code_indexer / collaboration |
 | 数据库 | `rg-db` | SeaORM 1.1 + SQLite/PostgreSQL/MySQL，启动自动迁移 |
-| CI | `rg-ci` + `rg-runner` + `rg-ci-isolation` | Pipeline、Docker/外部 Runner、composite action、缓存/矩阵/环境/OIDC/保留、容器加固 |
+| CI | `rg-ci` + `rg-runner` + `rg-ci-isolation` | Pipeline、Docker/外部 Runner、运行时条件与输出、取消和重试、composite action、缓存/矩阵/环境/OIDC/保留、容器加固 |
 | 前端 | `web/` | SvelteKit 5 SPA，中英双语（key 一致性由 `scripts/i18n-key-check.mjs` 校验） |
 | MCP | `rg-mcp` | Tools + Resources，stdio 与 streamable HTTP |
 
@@ -144,6 +144,7 @@ cargo test -p <crate>      # 单 crate
 | gix / gix-pack | 0.91 / 0.78 | 子 crate 成组升级 |
 | tokio | 1 | `full` |
 | jsonwebtoken | 12.0.0 | `rust_crypto`；密钥构造返回 `Result`（空密钥被拒） |
+| ed25519-dalek / curve25519-dalek | 3.0.0 / 5.1.0 | OIDC 与 SSH 共用的 Ed25519 依赖链 |
 | argon2 / password-hash | 0.5 / 0.5 | |
 | lettre | 0.11.24 | rustls |
 | utoipa | 5 | Swagger UI 已 vendored |
