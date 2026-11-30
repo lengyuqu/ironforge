@@ -771,7 +771,10 @@ async fn imports_classify_errors_and_hide_internal_details() {
 
     // Failures that happen in the background are stored on the task and shown
     // to its owner. Ones the user can act on keep their reason...
-    let bad_url = start_import(&c, &imports, &owner, "github", "not-a-url", "imp_owner").await;
+    let (status, task) =
+        body_of(send_import(&c, &imports, &owner, "github", "not-a-url", "imp_owner").await).await;
+    assert_eq!(status, 201, "{task}");
+    let bad_url = task["id"].as_i64().unwrap();
     let failed = wait_failed(&c, &imports, &owner, bad_url).await;
     assert!(
         failed["error"]
@@ -780,7 +783,7 @@ async fn imports_classify_errors_and_hide_internal_details() {
             .contains("invalid GitHub URL"),
         "{failed}"
     );
-    let unknown_owner = start_import(
+    let unknown_owner = send_import(
         &c,
         &imports,
         &owner,
@@ -789,28 +792,20 @@ async fn imports_classify_errors_and_hide_internal_details() {
         "no-such-owner",
     )
     .await;
-    let failed = wait_failed(&c, &imports, &owner, unknown_owner).await;
-    assert!(
-        failed["error"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("not found"),
-        "{failed}"
-    );
+    assert_eq!(unknown_owner.status(), 404);
 
     // ...other users cannot see the task at all
     let foreign = c
-        .get(format!("{imports}/{unknown_owner}"))
+        .get(format!("{imports}/{bad_url}"))
         .bearer_auth(&other)
         .send()
         .await
         .unwrap();
     assert_eq!(foreign.status(), 404);
 
-    // ...and a storage failure in the pipeline is reduced to a generic line:
-    // no table names or driver text in the task's `error` field.
+    // ...and a lookup failure in the authorization preflight is a sanitized 500.
     break_table(&db, "organizations").await;
-    let internal = start_import(
+    let internal = send_import(
         &c,
         &imports,
         &owner,
@@ -819,12 +814,8 @@ async fn imports_classify_errors_and_hide_internal_details() {
         "ghost-owner",
     )
     .await;
-    let failed = wait_failed(&c, &imports, &owner, internal).await;
-    let error = failed["error"].as_str().unwrap_or_default().to_string();
-    assert_eq!(
-        error, "import failed due to an internal error; see the server logs",
-        "{failed}"
-    );
+    let (status, body) = body_of(internal).await;
+    assert_sanitised_500(status, &body);
 
     // Creating the task itself failing is a sanitised 500.
     break_table(&db, "import_tasks").await;
@@ -843,16 +834,15 @@ async fn imports_classify_errors_and_hide_internal_details() {
     assert_sanitised_500(status, &body);
 }
 
-async fn start_import(
+async fn send_import(
     c: &reqwest::Client,
     imports: &str,
     token: &str,
     platform: &str,
     source_url: &str,
     target_owner: &str,
-) -> i64 {
-    let resp = c
-        .post(imports)
+) -> reqwest::Response {
+    c.post(imports)
         .bearer_auth(token)
         .json(&json!({
             "platform": platform,
@@ -861,10 +851,7 @@ async fn start_import(
         }))
         .send()
         .await
-        .unwrap();
-    let (status, task) = body_of(resp).await;
-    assert_eq!(status, 201, "{task}");
-    task["id"].as_i64().unwrap()
+        .unwrap()
 }
 
 async fn wait_failed(c: &reqwest::Client, imports: &str, token: &str, id: i64) -> Value {

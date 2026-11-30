@@ -114,6 +114,137 @@ async fn rerun(
 // ── HTTP contract ───────────────────────────────────────────────────────
 
 #[tokio::test]
+async fn cancellation_rejects_late_runner_results_and_releases_the_assignment() {
+    let (base, db) = spawn_test_app_with_db().await;
+    let client = reqwest::Client::new();
+    let (owner_token, _) = register_full(&base, "cancel_owner", "cancel@example.com").await;
+    let repo_id = create_repo(&base, &owner_token, "cancel-repo").await;
+    let seed = seed(&db, repo_id, &[&["running", "assigned"], &["waiting"]]).await;
+    let live = seed.jobs[0][0];
+    let assigned = seed.jobs[0][1];
+    let runner =
+        rg_db::ops::runner_ops::register_runner(&db, "cancel-runner", "[]", None, None, None)
+            .await
+            .unwrap();
+    let runner_url = format!("{base}/api/v1/runners/{}", runner.runner.id);
+    let job_url = format!("{runner_url}/jobs/{live}");
+
+    for expected in [live, assigned] {
+        let job = client
+            .get(format!("{runner_url}/jobs/poll?timeout=1"))
+            .bearer_auth(&runner.token)
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(job["job_id"].as_i64(), Some(expected));
+    }
+    let started = client
+        .post(format!("{job_url}/start"))
+        .bearer_auth(&runner.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(started.status(), 200);
+    let active = client
+        .get(format!("{job_url}/start"))
+        .bearer_auth(&runner.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(active.status(), 204);
+
+    let response = client
+        .post(format!(
+            "{base}/api/v1/repos/cancel_owner/cancel-repo/pipelines/{}/cancel",
+            seed.pipeline_id
+        ))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+
+    let stopped = client
+        .get(format!("{job_url}/start"))
+        .bearer_auth(&runner.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(stopped.status(), 409);
+    let already_assigned = client
+        .post(format!("{runner_url}/jobs/{assigned}/start"))
+        .bearer_auth(&runner.token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(already_assigned.status(), 409);
+    assert_eq!(
+        rerun(
+            &base,
+            Some(&owner_token),
+            "cancel_owner",
+            "cancel-repo",
+            seed.pipeline_id,
+            live
+        )
+        .await
+        .status(),
+        400
+    );
+
+    let late_result = client
+        .post(format!("{job_url}/finish"))
+        .bearer_auth(&runner.token)
+        .json(&serde_json::json!({
+            "status": "success",
+            "exit_code": 0,
+            "outputs": {"step.result": "late"}
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(late_result.status(), 409);
+    let cancel_ack = client
+        .post(format!("{runner_url}/jobs/{assigned}/finish"))
+        .bearer_auth(&runner.token)
+        .json(&serde_json::json!({"status": "canceled", "exit_code": -1}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(cancel_ack.status(), 204);
+
+    let jobs = ops::list_jobs_by_pipeline(&db, seed.pipeline_id)
+        .await
+        .unwrap();
+    assert!(jobs.iter().all(|job| {
+        job.status == "canceled"
+            && job.exit_code.is_none()
+            && job.outputs_json.is_none()
+            && job.runner_id.is_none()
+    }));
+    for stage in seed.stages {
+        assert_eq!(stage_status(&db, stage).await, "canceled");
+    }
+    assert_eq!(pipeline_status(&db, seed.pipeline_id).await, "canceled");
+    assert_eq!(
+        rerun(
+            &base,
+            Some(&owner_token),
+            "cancel_owner",
+            "cancel-repo",
+            seed.pipeline_id,
+            live
+        )
+        .await
+        .status(),
+        200
+    );
+}
+
+#[tokio::test]
 async fn rerun_requires_write_access() {
     let (base, db) = spawn_test_app_with_db().await;
     let (owner, _) = register_full(&base, "rr_owner", "rr_owner@example.com").await;

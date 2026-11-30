@@ -21,8 +21,8 @@ use std::path::Path;
 use rg_db::entities::import_task::{self, Model as ImportTask};
 use rg_db::entities::{label, milestone};
 use rg_db::ops::{
-    import_task_ops, issue_comment_ops, issue_ops, label_ops, milestone_ops, org_ops,
-    pr_review_ops, pull_request_ops, user_ops,
+    import_task_ops, issue_comment_ops, issue_ops, label_ops, milestone_ops, pr_review_ops,
+    pull_request_ops,
 };
 
 use crate::error::{CoreError, CoreResult};
@@ -37,6 +37,7 @@ use crate::import::github_client::{
 use crate::import::gitlab_client::{
     GitLabClient, GitLabIssue, GitLabLabel, GitLabMR, GitLabMilestone, GitLabNote, GitLabRelease,
 };
+use crate::import::target::{self, ImportTarget};
 
 /// Statistics collected during import.
 #[derive(Debug, Default, serde::Serialize)]
@@ -143,6 +144,20 @@ pub async fn run_import(
     repo_root: &Path,
     enc_key: &[u8; 32],
 ) -> Result<ImportStats> {
+    // Always use the persisted principal and repository binding, including when
+    // a caller retries using a stale task snapshot.
+    let task = import_task_ops::find_by_id(db, task.id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("import task not found"))?;
+    let task = &task;
+    target::authorize(
+        db,
+        task.user_id,
+        &task.target_owner,
+        &task.target_name,
+        task.repo_id,
+    )
+    .await?;
     let mut stats = ImportStats::default();
     let auth = resolve_source_auth(db, task, enc_key).await?;
 
@@ -187,19 +202,12 @@ async fn run_git_import(
     auth: Option<&SourceAuth>,
     stats: &mut ImportStats,
 ) -> Result<()> {
-    let repo_id =
-        resolve_or_create_target_repo(db, &task.target_owner, &task.target_name, repo_root).await?;
-    let _ = import_task_ops::set_repo_id(db, task.id, repo_id).await;
+    // A generic URL supplies no trustworthy repository visibility metadata.
+    let target = ImportTarget::prepare(db, task, repo_root, false).await?;
 
     if task.import_repo {
         update_stage(db, task.id, "cloning", 0, "Cloning repository...").await?;
-        clone_repo(
-            &task.source_url,
-            repo_root,
-            &task.target_owner,
-            &task.target_name,
-            auth,
-        )?;
+        clone_into_target(db, task, &target, repo_root, &task.source_url, auth).await?;
         stats.repo_cloned = true;
         update_stage(db, task.id, "importing", 90, "Repository cloned").await?;
     }
@@ -229,28 +237,44 @@ async fn run_github_import(
     api_base: Option<String>,
 ) -> Result<()> {
     let token = auth.map(|auth| auth.token.as_str()).unwrap_or("");
-    let client = GitHubClient::new(token.to_string(), api_base);
+    let client = GitHubClient::new(token.to_string(), api_base.clone());
 
     // Parse owner/repo from source URL (https://github.com/owner/repo)
     let (gh_owner, gh_repo) = parse_github_url(&task.source_url)?;
 
-    // Resolve (or create) the target repo in IronForge DB
-    let repo_id =
-        resolve_or_create_target_repo(db, &task.target_owner, &task.target_name, repo_root).await?;
-
-    // Update task with repo_id
-    let _ = import_task_ops::set_repo_id(db, task.id, repo_id).await;
+    // The built-in GitHub API proves visibility only for its own Git host.
+    let source_is_public = if api_base.is_some()
+        || same_http_repo(
+            &task.source_url,
+            &format!("https://github.com/{gh_owner}/{gh_repo}.git"),
+        ) {
+        client
+            .get_repo(&gh_owner, &gh_repo)
+            .await
+            .is_ok_and(|source| {
+                !source.private
+                    && !source.internal
+                    && (source.visibility.as_deref() == Some("public")
+                        || (task.platform == "gitea" && source.visibility.is_none()))
+                    && same_http_repo(&task.source_url, &source.clone_url)
+            })
+    } else {
+        false
+    };
+    let target = ImportTarget::prepare(db, task, repo_root, source_is_public).await?;
+    let repo_id = target.repo_id;
+    let client = if target.is_private {
+        client
+    } else {
+        // Public destinations must not receive credential-only results (for
+        // example an authenticated GitHub release listing can include drafts).
+        GitHubClient::new(String::new(), api_base)
+    };
 
     // Step 1: Clone repository
     if task.import_repo {
         update_stage(db, task.id, "cloning", 0, "Cloning repository...").await?;
-        clone_repo(
-            &task.source_url,
-            repo_root,
-            &task.target_owner,
-            &task.target_name,
-            auth,
-        )?;
+        clone_into_target(db, task, &target, repo_root, &task.source_url, auth).await?;
         stats.repo_cloned = true;
         update_stage(db, task.id, "importing", 10, "Repository cloned").await?;
     }
@@ -266,6 +290,7 @@ async fn run_github_import(
     if task.import_labels {
         update_stage(db, task.id, "importing", 15, "Importing labels...").await?;
         let labels = client.list_labels(&gh_owner, &gh_repo).await?;
+        target.check_write(db, task).await?;
         stats.labels_imported = import_github_labels(db, repo_id, &labels).await?;
         update_stage(
             db,
@@ -281,6 +306,7 @@ async fn run_github_import(
     if task.import_milestones {
         update_stage(db, task.id, "importing", 25, "Importing milestones...").await?;
         let milestones = client.list_milestones(&gh_owner, &gh_repo).await?;
+        target.check_write(db, task).await?;
         stats.milestones_imported =
             import_github_milestones(db, repo_id, &milestones, &mut milestone_map).await?;
         update_stage(
@@ -303,6 +329,7 @@ async fn run_github_import(
             let comments = client
                 .list_issue_comments(&gh_owner, &gh_repo, issue.number)
                 .await?;
+            target.check_write(db, task).await?;
             import_github_issue(
                 db,
                 repo_id,
@@ -342,6 +369,7 @@ async fn run_github_import(
             let reviews = client
                 .list_pr_reviews(&gh_owner, &gh_repo, pr.number)
                 .await?;
+            target.check_write(db, task).await?;
             import_github_pr(
                 db,
                 repo_id,
@@ -372,6 +400,7 @@ async fn run_github_import(
     if task.import_releases {
         update_stage(db, task.id, "importing", 80, "Importing releases...").await?;
         let releases = client.list_releases(&gh_owner, &gh_repo).await?;
+        target.check_write(db, task).await?;
         stats.releases_imported =
             import_github_releases(db, repo_id, &releases, &user_map, repo_root).await?;
         update_stage(
@@ -402,21 +431,48 @@ async fn run_gitlab_import(
     // Without a base URL the client talks to gitlab.com, so a self-hosted
     // instance is queried at the wrong host entirely — the migration then fails
     // with "project not found" for a project that plainly exists.
-    let client = GitLabClient::new(token.to_string(), Some(gitlab_api_base(&task.source_url)?));
+    let api_base = gitlab_api_base(&task.source_url)?;
+    let client = GitLabClient::new(token.to_string(), Some(api_base.clone()));
 
     // Extract project path from source URL (https://gitlab.com/group/project)
     let project_path = parse_gitlab_url(&task.source_url)?;
 
-    // Resolve (or create) the target repo in IronForge DB
-    let repo_id =
-        resolve_or_create_target_repo(db, &task.target_owner, &task.target_name, repo_root).await?;
-
-    let _ = import_task_ops::set_repo_id(db, task.id, repo_id).await;
+    let project = client.get_project(&project_path).await;
+    let source_is_public = project.as_ref().is_ok_and(|project| {
+        // Individual features can be member-only even in a public project.
+        let feature_is_public = |enabled: bool, level: Option<&str>| {
+            !enabled || matches!(level, Some("enabled" | "disabled"))
+        };
+        project.visibility == "public"
+            && same_http_repo(&task.source_url, &project.http_url_to_repo)
+            && feature_is_public(task.import_repo, project.repository_access_level.as_deref())
+            && feature_is_public(
+                task.import_issues || task.import_labels || task.import_milestones,
+                project.issues_access_level.as_deref(),
+            )
+            && feature_is_public(
+                task.import_pull_requests,
+                project.merge_requests_access_level.as_deref(),
+            )
+            && feature_is_public(task.import_wiki, project.wiki_access_level.as_deref())
+            && feature_is_public(
+                task.import_releases,
+                project.releases_access_level.as_deref(),
+            )
+    });
+    let target = ImportTarget::prepare(db, task, repo_root, source_is_public).await?;
+    let repo_id = target.repo_id;
+    let client = if target.is_private {
+        client
+    } else {
+        // Anonymous responses also exclude individually confidential items.
+        GitLabClient::new(String::new(), Some(api_base))
+    };
 
     // Step 1: Clone repository
     if task.import_repo {
         update_stage(db, task.id, "cloning", 0, "Cloning repository...").await?;
-        let project = client.get_project(&project_path).await?;
+        let project = project?;
         // The token is *not* spliced into the URL any more: gix persists the
         // clone URL as `remote.origin.url`, so `oauth2:<token>@host` would stay
         // readable in the repository config forever. It goes in the header.
@@ -429,13 +485,15 @@ async fn run_gitlab_import(
             username: "oauth2".to_string(),
             token: auth.token.clone(),
         });
-        clone_repo(
-            &project.http_url_to_repo,
+        clone_into_target(
+            db,
+            task,
+            &target,
             repo_root,
-            &task.target_owner,
-            &task.target_name,
+            &project.http_url_to_repo,
             gitlab_auth.as_ref(),
-        )?;
+        )
+        .await?;
         stats.repo_cloned = true;
         update_stage(db, task.id, "importing", 10, "Repository cloned").await?;
     }
@@ -448,6 +506,7 @@ async fn run_gitlab_import(
     if task.import_labels {
         update_stage(db, task.id, "importing", 15, "Importing labels...").await?;
         let labels = client.list_labels(&project_path).await?;
+        target.check_write(db, task).await?;
         stats.labels_imported = import_gitlab_labels(db, repo_id, &labels).await?;
         update_stage(
             db,
@@ -463,6 +522,7 @@ async fn run_gitlab_import(
     if task.import_milestones {
         update_stage(db, task.id, "importing", 25, "Importing milestones...").await?;
         let milestones = client.list_milestones(&project_path).await?;
+        target.check_write(db, task).await?;
         stats.milestones_imported =
             import_gitlab_milestones(db, repo_id, &milestones, &mut milestone_map).await?;
         update_stage(
@@ -486,6 +546,7 @@ async fn run_gitlab_import(
 
         for (i, issue) in issues.iter().enumerate() {
             let notes = client.list_issue_notes(&project_path, issue.iid).await?;
+            target.check_write(db, task).await?;
             import_gitlab_issue(
                 db,
                 repo_id,
@@ -520,6 +581,7 @@ async fn run_gitlab_import(
 
         for (i, mr) in mrs.iter().enumerate() {
             let notes = client.list_mr_notes(&project_path, mr.iid).await?;
+            target.check_write(db, task).await?;
             import_gitlab_mr(db, repo_id, mr, &notes, &user_map, &milestone_map).await?;
             stats.prs_imported += 1;
             stats.issue_comments_imported += notes.len();
@@ -540,6 +602,7 @@ async fn run_gitlab_import(
     if task.import_releases {
         update_stage(db, task.id, "importing", 80, "Importing releases...").await?;
         let releases = client.list_releases(&project_path).await?;
+        target.check_write(db, task).await?;
         stats.releases_imported =
             import_gitlab_releases(db, repo_id, &releases, &user_map, repo_root).await?;
         update_stage(
@@ -553,57 +616,6 @@ async fn run_gitlab_import(
     }
 
     Ok(())
-}
-
-// ═══════════════════════════════════════════════════════════════════════
-// Target repo resolution
-// ═══════════════════════════════════════════════════════════════════════
-
-/// Find the target repo in IronForge DB, or create it if it doesn't exist.
-/// Returns the repo_id for use in all subsequent import operations.
-async fn resolve_or_create_target_repo(
-    db: &DatabaseConnection,
-    target_owner: &str,
-    target_name: &str,
-    repo_root: &Path,
-) -> Result<i64> {
-    // Try to find existing repo via the repo service (handles user+org lookup)
-    if let Some(repo) = crate::repo::service::find_repo_by_owner_name(db, target_owner, target_name)
-        .await
-        .unwrap_or(None)
-    {
-        tracing::info!(repo_id = repo.id, "Found existing target repo");
-        return Ok(repo.id);
-    }
-
-    // Resolve owner: try user first, then org
-    let (owner_id, org_id) =
-        if let Some(user) = user_ops::find_by_username(db, target_owner).await? {
-            (user.id, None)
-        } else if let Some(org) = org_ops::get_org_by_name(db, target_owner).await? {
-            (org.owner_id, Some(org.id))
-        } else {
-            return Err(CoreError::not_found(format!(
-                "target owner '{}' not found (must be an existing IronForge user or organization)",
-                target_owner
-            ))
-            .into());
-        };
-
-    // Create the repo via the repo service
-    let repo = crate::repo::service::create_repo(
-        db,
-        owner_id,
-        target_name,
-        None,  // no description — imported repo
-        false, // public by default
-        repo_root,
-        org_id,
-    )
-    .await?;
-
-    tracing::info!(repo_id = repo.id, "Created target repo for import");
-    Ok(repo.id)
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -643,62 +655,79 @@ fn source_open_options(auth: Option<&SourceAuth>, source_url: &str) -> gix::open
     opts
 }
 
-/// Clone a repository (bare) into the IronForge repo root.
-///
-/// `auth` reaches the remote as an `http.extraHeader` config override, never in
-/// the URL — the URL is persisted as `remote.origin.url` in the new repository's
-/// config, where a token would remain readable.
-/// Does this bare repository contain at least one ref?
-///
-/// Written against the filesystem because the question is asked about a
-/// directory that may be a freshly created empty shell: opening it as a
-/// repository succeeds either way, so it answers nothing.
+/// An initialized bare repository may contain only an unborn HEAD.
 fn repository_has_refs(target_dir: &Path) -> bool {
-    std::fs::read_dir(target_dir.join("refs").join("heads"))
-        .map(|mut entries| entries.next().is_some())
-        .unwrap_or(false)
-        || target_dir.join("packed-refs").exists()
+    let Ok(repo) = gix::open_opts(target_dir, gix::open::Options::isolated()) else {
+        return false;
+    };
+    let Ok(refs) = repo.references() else {
+        return false;
+    };
+    refs.all().is_ok_and(|mut refs| refs.next().is_some())
 }
 
-fn clone_repo(
-    source_url: &str,
+async fn clone_into_target(
+    db: &DatabaseConnection,
+    task: &ImportTask,
+    target: &ImportTarget,
     repo_root: &Path,
-    owner: &str,
-    name: &str,
+    source_url: &str,
     auth: Option<&SourceAuth>,
 ) -> Result<()> {
-    let target_dir = repo_root.join(format!("{}/{}.git", owner, name));
-    // "Has a HEAD file" is not the same as "has been cloned": creating the
-    // target repository writes HEAD before anything is fetched, so using its
-    // presence to skip the clone meant a second attempt never fetched at all —
-    // and the first attempt reported success with an empty repository.
+    target.check_write(db, task).await?;
+    let target_dir = target.disk_path(repo_root);
     if repository_has_refs(&target_dir) {
-        tracing::info!(
-            path = %target_dir.display(),
-            "Repository already exists, skipping clone"
-        );
         return Ok(());
     }
 
     let parent = target_dir
         .parent()
         .ok_or_else(|| anyhow::anyhow!("invalid path: no parent directory"))?;
-    std::fs::create_dir_all(parent)?;
+    let staging = tempfile::Builder::new()
+        .prefix(".import-")
+        .tempdir_in(parent)?;
+    let staged_repo = staging.path().join("clone.git");
+    let source_url = source_url.to_owned();
+    let options = if target.is_private {
+        source_open_options(auth, &source_url)
+    } else {
+        // Public targets also exclude ambient Git credentials and URL rewrites.
+        gix::open::Options::isolated()
+    };
+    let (staging, staged_repo) = tokio::task::spawn_blocking(move || {
+        clone_repo(&source_url, &staged_repo, options)?;
+        Ok::<_, anyhow::Error>((staging, staged_repo))
+    })
+    .await??;
 
-    // The target repository is created (with a `HEAD`) before this runs, so the
-    // directory is non-empty by now and `gix` refuses to initialise into it —
-    // "Refusing to initialize the non-empty directory". Clearing the shell is
-    // what makes the clone possible at all; refs are checked above, so anything
-    // still here is a leftover from a failed attempt, never imported content.
-    if target_dir.exists() {
-        std::fs::remove_dir_all(&target_dir).map_err(|error| {
-            anyhow::anyhow!(
-                "clearing the empty target repository {}: {error}",
-                target_dir.display()
-            )
-        })?;
+    // The fetch can take minutes. Recheck with the lifecycle lock held so a
+    // delete, transfer or competing import cannot replace the destination.
+    let _lifecycle = crate::repo::service::lifecycle_lock().lock().await;
+    target.check_write(db, task).await?;
+    if repository_has_refs(&target_dir) {
+        return Ok(());
     }
 
+    let backup = staging.path().join("original.git");
+    let had_shell = target_dir.exists();
+    if had_shell {
+        std::fs::rename(&target_dir, &backup)?;
+    }
+    if let Err(error) = std::fs::rename(&staged_repo, &target_dir) {
+        if had_shell {
+            if let Err(restore_error) = std::fs::rename(&backup, &target_dir) {
+                // Preserve the original shell for recovery even if rollback fails.
+                let backup_dir = staging.keep();
+                tracing::error!(%restore_error, path = %backup_dir.display(), "import: unable to restore original repository directory");
+            }
+        }
+        return Err(error.into());
+    }
+    tracing::info!(path = %target_dir.display(), "Repository cloned");
+    Ok(())
+}
+
+fn clone_repo(source_url: &str, target_dir: &Path, options: gix::open::Options) -> Result<()> {
     // `prepare_clone_bare` is the library form of `git clone --bare`: branches
     // land in `refs/heads/` and no default fetch refspec is written. The
     // `blocking-network-client` feature (implied by the curl transport) also
@@ -706,10 +735,10 @@ fn clone_repo(
     let interrupt = std::sync::atomic::AtomicBool::new(false);
     let cloned = gix::clone::PrepareFetch::new(
         source_url,
-        &target_dir,
+        target_dir,
         gix::create::Kind::Bare,
         gix::create::Options::default(),
-        source_open_options(auth, source_url),
+        options,
     )
     .and_then(|mut prepare| {
         prepare
@@ -733,17 +762,21 @@ fn clone_repo(
     // success — the task would report `repo_cloned: true` and the target would
     // have no commits. That is the one failure shape a migration must never
     // have, so the result is checked rather than assumed.
-    if !repository_has_refs(&target_dir) {
-        // Leave nothing behind: an empty repository would make the next attempt
-        // take the "already exists" branch above and skip the clone entirely.
-        let _ = std::fs::remove_dir_all(&target_dir);
+    if !repository_has_refs(target_dir) {
         return Err(CoreError::invalid_input(
             "the source repository answered but contained no commits; check the URL and that the credentials can read it",
         )
         .into());
     }
 
-    tracing::info!(path = %target_dir.display(), "Repository cloned");
+    // The source URL may itself contain credentials. A migrated bare
+    // repository has no use for its fetch origin once the clone is complete.
+    let config_path = target_dir.join("config");
+    let config =
+        gix::config::File::from_path_no_includes(config_path.clone(), gix::config::Source::Local)?;
+    config.write_to_filter(&mut std::fs::File::create(config_path)?, |section| {
+        !section.header().name().eq_ignore_ascii_case(b"remote")
+    })?;
     Ok(())
 }
 
@@ -760,6 +793,28 @@ fn parse_github_url(url: &str) -> Result<(String, String)> {
     let repo = parts[parts.len() - 1].to_string();
     let owner = parts[parts.len() - 2].to_string();
     Ok((owner, repo))
+}
+
+/// Accept public visibility evidence only for the actual HTTP repository.
+fn same_http_repo(requested: &str, reported: &str) -> bool {
+    fn repo_path(url: &reqwest::Url) -> &str {
+        let path = url.path().trim_end_matches('/');
+        path.strip_suffix(".git").unwrap_or(path)
+    }
+    let (Ok(requested), Ok(reported)) = (
+        reqwest::Url::parse(requested),
+        reqwest::Url::parse(reported),
+    ) else {
+        return false;
+    };
+    [&requested, &reported].into_iter().all(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.query().is_none()
+            && url.fragment().is_none()
+    }) && requested.origin() == reported.origin()
+        && repo_path(&requested) == repo_path(&reported)
 }
 
 /// Gitea serves its API on a path of the same host as the web UI.
@@ -1351,22 +1406,16 @@ async fn run_cnb_import(
     let client = CnbClient::new(token.to_string());
     let source = parse_cnb_url(&task.source_url)?;
 
-    let repo_id =
-        resolve_or_create_target_repo(db, &task.target_owner, &task.target_name, repo_root).await?;
-    let _ = import_task_ops::set_repo_id(db, task.id, repo_id).await;
+    // CNB serves git from the web host, not the API host.
+    let clone_url = format!("https://cnb.cool/{}/{}.git", source.owner, source.name);
+    let source_is_public = client.is_public(&source).await.unwrap_or(false);
+    let target = ImportTarget::prepare(db, task, repo_root, source_is_public).await?;
+    let repo_id = target.repo_id;
 
     // Step 1: clone
     if task.import_repo {
         update_stage(db, task.id, "cloning", 0, "Cloning repository...").await?;
-        // CNB serves git from the web host, not the API host.
-        let clone_url = format!("https://cnb.cool/{}/{}.git", source.owner, source.name);
-        clone_repo(
-            &clone_url,
-            repo_root,
-            &task.target_owner,
-            &task.target_name,
-            auth,
-        )?;
+        clone_into_target(db, task, &target, repo_root, &clone_url, auth).await?;
         stats.repo_cloned = true;
         update_stage(db, task.id, "importing", 20, "Repository cloned").await?;
     }
@@ -1404,6 +1453,7 @@ async fn run_cnb_import(
                 .iter()
                 .filter_map(|label| cnb_label_to_github(label))
                 .collect();
+            target.check_write(db, task).await?;
             let mut count = import_github_labels(db, repo_id, &github_labels).await?;
             let bare_names: Vec<String> =
                 bare.iter().filter_map(|label| label.name.clone()).collect();
@@ -1468,6 +1518,7 @@ async fn run_cnb_import(
                 }
                 let user_map = map_users(task, &author_names)?;
                 let empty_milestone_map = HashMap::new();
+                target.check_write(db, task).await?;
                 if let Err(error) = import_github_issue(
                     db,
                     repo_id,
@@ -1561,6 +1612,7 @@ async fn run_cnb_import(
                 }
             }
             let user_map = map_users(task, &author_names)?;
+            target.check_write(db, task).await?;
             let empty_milestone_map = HashMap::new();
             if let Err(error) = import_github_pr(
                 db,
@@ -2119,6 +2171,7 @@ pub async fn start_import(
     repo_root: &Path,
     enc_key: &[u8; 32],
 ) -> CoreResult<ImportTask> {
+    let target = target::authorize(db, user_id, &target_owner, &target_name, None).await?;
     let now = Utc::now();
     // Gitea goes through the GitHub importer, so it supports metadata too.
     // CNB delivers issues, labels, pull requests and their discussion comments
@@ -2150,11 +2203,11 @@ pub async fn start_import(
 
     let model = import_task::ActiveModel {
         user_id: Set(user_id),
-        repo_id: Set(None),
+        repo_id: Set(target.repository.map(|repo| repo.id)),
         platform: Set(platform),
         source_url: Set(source_url),
-        target_owner: Set(target_owner),
-        target_name: Set(target_name),
+        target_owner: Set(target.owner),
+        target_name: Set(target.name),
         auth_token_encrypted: Set(auth_token),
         status: Set("pending".to_string()),
         progress: Set(0),
@@ -2509,16 +2562,14 @@ mod tests {
             .trim()
             .to_owned();
 
+        let target = temp.path().join("staged.git");
         clone_repo(
             &source.to_string_lossy(),
-            temp.path(),
-            "owner",
-            "name",
-            None,
+            &target,
+            source_open_options(None, &source.to_string_lossy()),
         )
         .unwrap();
 
-        let target = temp.path().join("owner/name.git");
         let cloned = gix::open(&target).expect("cloned repository must open");
         assert!(cloned.is_bare(), "the clone must be a bare repository");
         let cloned_head = cloned.head_id().expect("HEAD must be resolvable");
@@ -2533,15 +2584,26 @@ mod tests {
         assert!(tag.success(), "tags must be cloned as well");
         assert_eq!(tag.stdout_str().trim(), head);
 
-        // Re-running is a no-op instead of a destructive re-clone.
-        clone_repo(
-            &source.to_string_lossy(),
-            temp.path(),
-            "owner",
-            "name",
-            None,
-        )
-        .unwrap();
-        assert_eq!(cloned.head_id().unwrap().detach().to_string(), head);
+        let config = std::fs::read_to_string(target.join("config")).unwrap();
+        assert!(!config.contains("origin"));
+        assert!(!config.contains(&*source.to_string_lossy()));
+    }
+
+    #[test]
+    fn visibility_evidence_must_describe_the_cloned_repository() {
+        let public = "https://forge.example/org/repo.git";
+        assert!(same_http_repo("https://forge.example/org/repo/", public));
+        assert!(!same_http_repo(
+            "https://other.example/org/repo.git",
+            public
+        ));
+        assert!(!same_http_repo(
+            "https://forge.example/org/other.git",
+            public
+        ));
+        assert!(!same_http_repo(
+            "https://account@forge.example/org/repo.git",
+            public
+        ));
     }
 }

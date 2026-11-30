@@ -15,7 +15,7 @@ use sea_orm::DatabaseConnection;
 use tokio::io::AsyncWriteExt;
 
 use rg_git::protocol::receive_pack::{
-    handle_receive_pack_stream, handle_receive_pack_stream_with_rejections,
+    handle_receive_pack_stream, handle_receive_pack_stream_with_rejections, RefUpdate,
 };
 use rg_git::protocol::upload_pack::handle_upload_pack_stream;
 use rg_git::protocol::v2::handle_v2_stream;
@@ -96,6 +96,17 @@ impl From<rg_core::error::CoreError> for HandlerError {
     }
 }
 
+/// The result of a push that wrote at least one ref.
+pub struct CompletedPush {
+    pub owner: String,
+    pub repo: String,
+    pub repo_path: PathBuf,
+    pub actor_id: Option<i64>,
+    pub ref_updates: Vec<RefUpdate>,
+}
+
+type PostPushHook = Box<dyn Fn(CompletedPush) + Send + Sync>;
+
 /// SSH server configuration.
 pub struct SshServerConfig {
     /// Path to the SSH host key file (e.g., ed25519).
@@ -112,6 +123,7 @@ pub struct SshServerConfig {
 struct SharedState {
     repo_root: Arc<PathBuf>,
     db: Option<Arc<DatabaseConnection>>,
+    post_push: Option<PostPushHook>,
 }
 
 /// The IronForge SSH server — implements `russh::server::Server`.
@@ -159,7 +171,7 @@ fn ensure_host_key(path: &std::path::Path) -> Result<()> {
 impl SshServer {
     /// Create a new SSH server from configuration.
     /// Loads the host key and validates the key file permissions.
-    pub fn new(ssh_config: SshServerConfig) -> Result<Self> {
+    fn new(ssh_config: SshServerConfig, post_push: Option<PostPushHook>) -> Result<Self> {
         ensure_host_key(&ssh_config.host_key_path)?;
         let host_key = load_secret_key(&ssh_config.host_key_path, None)
             .with_context(|| format!("failed to load host key: {:?}", ssh_config.host_key_path))?;
@@ -174,6 +186,7 @@ impl SshServer {
         let shared = Arc::new(SharedState {
             repo_root: Arc::new(ssh_config.repo_root),
             db: ssh_config.db.map(Arc::new),
+            post_push,
         });
 
         Ok(Self {
@@ -559,6 +572,7 @@ impl Handler for SshHandler {
         let handle = session.handle();
         let service_name = service.clone();
         let git_protocol_version = self.git_protocol_version.clone();
+        let shared = self.shared.clone();
 
         tokio::spawn(async move {
             tracing::info!(%service_name, path = %repo_full_path.display(), "Starting git SSH session");
@@ -611,7 +625,9 @@ impl Handler for SshHandler {
                                 let repo = repo.clone();
                                 let repo_path = repo_full_path.clone();
                                 let repo_label = format!("{}/{}", owner, repo.name);
-                                move |refname: String| -> std::pin::Pin<
+                                move |refname: String,
+                                      expected_sha: Option<String>|
+                                      -> std::pin::Pin<
                                     Box<
                                         dyn std::future::Future<Output = Result<(), String>> + Send,
                                     >,
@@ -626,7 +642,12 @@ impl Handler for SshHandler {
                                             .unwrap_or(&refname)
                                             .to_string();
                                         match rg_core::repo::branch::delete_branch(
-                                            &db, &repo, &repo_path, &branch, None, false,
+                                            &db,
+                                            &repo,
+                                            &repo_path,
+                                            &branch,
+                                            expected_sha.as_deref(),
+                                            false,
                                         )
                                         .await
                                         {
@@ -686,6 +707,19 @@ impl Handler for SshHandler {
                                     })
                                 }
                             };
+                            let on_applied = |ref_updates: &[RefUpdate]| {
+                                if let Some(post_push) = &shared.post_push {
+                                    if ref_updates.iter().any(|update| update.status == "ok") {
+                                        post_push(CompletedPush {
+                                            owner,
+                                            repo: repo.name,
+                                            repo_path: repo_full_path.clone(),
+                                            actor_id,
+                                            ref_updates: ref_updates.to_vec(),
+                                        });
+                                    }
+                                }
+                            };
                             with_deadline(
                                 deadline,
                                 handle_receive_pack_stream_with_rejections(
@@ -698,6 +732,7 @@ impl Handler for SshHandler {
                                     // branch limit to apply.
                                     None,
                                     Some(&on_delete),
+                                    on_applied,
                                 ),
                             )
                             .await
@@ -892,8 +927,20 @@ fn deploy_key_allows(
 
 /// Public entry point to start the SSH server.
 pub async fn start_ssh_server(config: SshServerConfig) -> Result<()> {
+    start_server(config, None).await
+}
+
+/// Start SSH with the application's handler for successful pushes.
+pub async fn start_ssh_server_with_post_push(
+    config: SshServerConfig,
+    post_push: impl Fn(CompletedPush) + Send + Sync + 'static,
+) -> Result<()> {
+    start_server(config, Some(Box::new(post_push))).await
+}
+
+async fn start_server(config: SshServerConfig, post_push: Option<PostPushHook>) -> Result<()> {
     let addr = config.listen_addr.clone();
-    let mut server = SshServer::new(config)?;
+    let mut server = SshServer::new(config, post_push)?;
     server.run(&addr).await
 }
 

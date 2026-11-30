@@ -491,6 +491,50 @@ if ! grep -q "only branches can be deleted" "${WORK_DIR}/delete-tag.out"; then
   exit 1
 fi
 
+# A successful SSH push must update the existing PR head and trigger push CI.
+echo "SSH post-push: sync PR head and trigger CI"
+git -C "${WORK_DIR}/seed" checkout -qb ssh-hooks main
+printf 'SSH review branch\n' >"${WORK_DIR}/seed/review.txt"
+git -C "${WORK_DIR}/seed" add review.txt
+git -C "${WORK_DIR}/seed" commit -qm "open a review branch"
+git_ssh 1 -C "${WORK_DIR}/seed" push -q "${SSH_REPO}" ssh-hooks
+REPO_API="${HTTP_BASE}/api/v1/repos/${USERNAME}/${REPO_NAME}"
+PR_NUMBER="$(curl -fsS -X POST "${REPO_API}/pulls" \
+  -H "Authorization: Bearer ${TOKEN}" -H 'Content-Type: application/json' \
+  -d '{"title":"SSH post-push regression","head":"ssh-hooks","base":"main"}' \
+  | python3 -c 'import json, sys; print(json.load(sys.stdin)["number"])')"
+
+cat >"${WORK_DIR}/seed/.ironforge-ci.yml" <<'YAML'
+stages: [verify]
+review:
+  stage: verify
+  when: manual
+  script:
+    - echo review
+YAML
+git -C "${WORK_DIR}/seed" add .ironforge-ci.yml
+git -C "${WORK_DIR}/seed" commit -qm "add CI to the review branch"
+SSH_HOOK_SHA="$(git -C "${WORK_DIR}/seed" rev-parse HEAD)"
+git_ssh 1 -C "${WORK_DIR}/seed" push -q "${SSH_REPO}" ssh-hooks
+
+for _ in $(seq 1 60); do
+  PR_SHA="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" "${REPO_API}/pulls/${PR_NUMBER}" \
+    | python3 -c 'import json, sys; print(json.load(sys.stdin)["head_sha"])')"
+  PIPELINE_FOUND="$(curl -fsS -H "Authorization: Bearer ${TOKEN}" "${REPO_API}/pipelines" \
+    | python3 -c 'import json, sys
+print(any(p["commit_sha"] == sys.argv[1] and p["trigger_type"] == "push"
+          for p in json.load(sys.stdin)["data"]))' "${SSH_HOOK_SHA}")"
+  if [[ "${PR_SHA}" == "${SSH_HOOK_SHA}" && "${PIPELINE_FOUND}" == "True" ]]; then
+    break
+  fi
+  sleep 0.15
+done
+assert_equal "${SSH_HOOK_SHA}" "${PR_SHA}" "SSH push updates the PR head in the API"
+assert_equal "True" "${PIPELINE_FOUND}" "SSH push creates a pipeline for the new commit"
+PUBLISHED_PR_SHA="$(git --git-dir="${WORK_DIR}/repos/${USERNAME}/${REPO_NAME}.git" \
+  rev-parse "refs/pull/${PR_NUMBER}/head")"
+assert_equal "${SSH_HOOK_SHA}" "${PUBLISHED_PR_SHA}" "SSH push updates the PR fetch ref"
+
 # HTTPS: a second instance serving a throwaway certificate generated for this
 # run (the same generator the `load_tls_config` unit tests use). This is the only
 # place the real binary is started in TLS mode, which is where a missing rustls
@@ -561,6 +605,7 @@ echo "  HTTP V1: clone/fetch/push"
 echo "  HTTP V2: clone/fetch"
 echo "  SSH V1: clone/fetch/push"
 echo "  SSH V2: clone/fetch"
+echo "  SSH post-push: PR API head, PR fetch ref, and CI trigger"
 echo "  shallow/deepen: HTTP clone/deepen/unshallow/exclude/since and SSH clone"
 echo "  partial clone filter: HTTP blob:none, SSH tree:0, HTTP combine:object:type=tree+blob:none with lazy fetch"
 echo "  HTTPS: server starts with a PEM certificate and answers over verified TLS"

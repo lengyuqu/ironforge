@@ -19,10 +19,12 @@ use crate::sideband;
 /// `rg-git` has no database, so the policy (default branch, protection rules,
 /// open pull requests, a token's branch limit) lives with the caller: it passes
 /// a guard that runs the same checks as `DELETE /repos/{o}/{n}/branches/{x}`.
+/// The expected old object ID may be absent for an abbreviated deletion.
 /// `Ok(())` means the ref is gone; `Err(reason)` becomes the report-status
 /// message the client sees.
 pub type BranchDeleter<'a> = dyn Fn(
         String,
+        Option<String>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
     + Send
     + Sync
@@ -85,7 +87,8 @@ where
 ///
 /// The validator receives the parsed ref update commands before pack indexing
 /// and before any ref is written. It can mark individual updates as `error`
-/// while leaving allowed updates as `ok`.
+/// while leaving allowed updates as `ok`. `on_applied` observes those results
+/// before the transport writes the status report back to the client.
 pub async fn handle_receive_pack_stream_with_rejections<S>(
     repo_path: &Path,
     stream: &mut S,
@@ -93,6 +96,7 @@ pub async fn handle_receive_pack_stream_with_rejections<S>(
     require_signed_refs: Vec<String>,
     writable_refs: Option<Vec<String>>,
     on_delete: Option<&BranchDeleter<'_>>,
+    on_applied: impl FnOnce(&[RefUpdate]),
 ) -> Result<Vec<RefUpdate>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -104,6 +108,7 @@ where
         require_signed_refs,
         writable_refs,
         on_delete,
+        on_applied,
     )
     .await
 }
@@ -185,6 +190,7 @@ async fn do_receive_pack_stream_with_rejections<S>(
     require_signed_refs: Vec<String>,
     writable_refs: Option<Vec<String>>,
     on_delete: Option<&BranchDeleter<'_>>,
+    on_applied: impl FnOnce(&[RefUpdate]),
 ) -> Result<Vec<RefUpdate>>
 where
     S: AsyncRead + AsyncWrite + Unpin,
@@ -209,6 +215,7 @@ where
         .await?
     };
 
+    on_applied(&results);
     send_response(stream, &results).await?;
     Ok(results)
 }
@@ -493,8 +500,9 @@ where
             continue;
         }
         if is_delete(update) {
+            let expected = (!update.old_sha.is_empty()).then(|| update.old_sha.clone());
             match on_delete {
-                Some(guard) => match guard(update.refname.clone()).await {
+                Some(guard) => match guard(update.refname.clone(), expected).await {
                     Ok(()) => update.message = "deleted".to_string(),
                     Err(reason) => {
                         update.status = "error".to_string();
@@ -509,7 +517,7 @@ where
             }
             continue;
         }
-        match update_ref(repo_path, &update.refname, &update.new_sha) {
+        match update_ref(repo_path, update) {
             Ok(()) => {
                 update.message = "ok".to_string();
             }
@@ -739,21 +747,44 @@ async fn drain_pack<R: AsyncRead + Unpin>(reader: &mut BufReader<R>) -> Result<(
     }
 }
 
-/// Update a ref to point to a new SHA using gix API.
-fn update_ref(repo_path: &Path, refname: &str, new_sha: &str) -> Result<()> {
-    let repo = gix::open(repo_path).context("failed to open repository")?;
-    let object_id = gix::ObjectId::from_hex(new_sha.as_bytes())
-        .map_err(|e| anyhow::anyhow!("invalid SHA: {}", e))?;
+/// Compare the advertised tip and update the ref under the same gix lock.
+fn update_ref(repo_path: &Path, update: &RefUpdate) -> Result<()> {
+    use gix::refs::{
+        transaction::{PreviousValue, RefEdit},
+        Target,
+    };
 
-    // Use repo.reference() to create or update a reference
-    // PreviousValue::Any means set unconditionally (like git update-ref)
-    repo.reference(
-        refname,
-        object_id,
-        gix::refs::transaction::PreviousValue::Any,
-        "update via receive-pack",
-    )
-    .map_err(|e| anyhow::anyhow!("failed to update ref {}: {}", refname, e))?;
+    let repo = gix::open(repo_path).context("failed to open repository")?;
+    let old = gix::ObjectId::from_hex(update.old_sha.as_bytes()).context("invalid old SHA")?;
+    let new = gix::ObjectId::from_hex(update.new_sha.as_bytes()).context("invalid new SHA")?;
+    let expected = if old.is_null() {
+        PreviousValue::MustNotExist
+    } else {
+        PreviousValue::MustExistAndMatch(Target::Object(old))
+    };
+    let name = update
+        .refname
+        .as_str()
+        .try_into()
+        .context("invalid ref name")?;
+    let applied = repo
+        .edit_reference(RefEdit::update(
+            name,
+            new,
+            expected,
+            "update via receive-pack",
+        ))
+        .map_err(|e| anyhow::anyhow!("failed to update ref {}: {e}", update.refname))?;
+
+    // gix accepts MustNotExist as a no-op if a concurrent creator already
+    // wrote the same value. The returned edit records what was under the lock.
+    if old.is_null()
+        && applied
+            .iter()
+            .any(|edit| edit.change.previous_value().is_some())
+    {
+        anyhow::bail!("ref {} already exists", update.refname);
+    }
 
     Ok(())
 }
@@ -888,8 +919,8 @@ mod rejection_pattern_tests {
 }
 
 #[cfg(test)]
-mod secret_scan_push_tests {
-    use super::{enforce_secret_scan, RefUpdate};
+mod push_tests {
+    use super::{enforce_secret_scan, update_ref, RefUpdate};
     use crate::ops::{commit_tree_edits, CommitTreeOutcome, TreeEdit};
 
     const PRIVATE_KEY: &str = "-----BEGIN OPENSSH PRIVATE KEY-----";
@@ -934,6 +965,38 @@ mod secret_scan_push_tests {
             status: "ok".into(),
             message: String::new(),
         }
+    }
+
+    #[test]
+    fn a_ref_update_preserves_the_tip_written_by_another_push() {
+        let dir = init_bare();
+        let initial = commit(dir.path(), None, &[("a.txt", "initial")]);
+        let accepted = commit(dir.path(), Some(&initial), &[("a.txt", "accepted")]);
+        let next = commit(dir.path(), Some(&accepted), &[("a.txt", "next")]);
+        let null_sha = "0".repeat(40);
+        let target = "refs/heads/shared";
+
+        let update_shared = |old, new| {
+            let mut update = update(old, new);
+            update.refname = target.to_string();
+            update_ref(dir.path(), &update)
+        };
+        assert!(update_shared(&initial, &next).is_err(), "missing ref");
+        update_shared(&null_sha, &initial).unwrap();
+        update_shared(&initial, &accepted).unwrap();
+        assert!(update_shared(&initial, &next).is_err(), "stale tip");
+        assert!(
+            update_shared(&null_sha, &accepted).is_err(),
+            "same tip already exists"
+        );
+        assert!(
+            update_shared(&null_sha, &next).is_err(),
+            "ref already exists"
+        );
+        assert_eq!(
+            crate::ops::try_rev_parse(dir.path(), target).unwrap(),
+            Some(accepted)
+        );
     }
 
     #[test]

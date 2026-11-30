@@ -39,6 +39,7 @@ pub mod step_output;
 
 use anyhow::{Context, Result};
 use gix::bstr::ByteSlice;
+use sea_orm::TransactionTrait;
 
 use config::CiConfig;
 use rg_core::error::CoreError;
@@ -133,6 +134,7 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
     // 1. Read CI config from repo
     let config = read_ci_config(repo_path, commit_sha, ref_name, trigger_type)?;
     validate_execution_semantics(&config)?;
+    let stage_names = configured_stages(&config)?;
 
     // 1a. A draft branch (agent draft area, #18) runs the pusher's own CI
     // config with nobody reviewing it, so host execution is never granted —
@@ -179,9 +181,11 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
         }
     }
 
-    // 3. Create pipeline record
+    // Publish the pipeline, stages, and jobs together. Cancel and runner
+    // requests cannot observe a pipeline whose jobs are still being created.
+    let creation = db.begin().await?;
     let pipeline = rg_db::ops::pipeline_ops::create_pipeline(
-        db,
+        &creation,
         repo_id,
         commit_sha,
         ref_name,
@@ -192,19 +196,17 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
 
     let pipeline_id = pipeline.id;
 
-    // Keep the concurrency gauge accurate for the duration of the run.
-    if let Err(error) = quota::record_active_pipelines(db, repo_id, triggered_by).await {
-        tracing::warn!(%error, "failed to record CI concurrency gauge");
-    }
-
     // 4. Create stages
-    let stage_names = config.stages.as_ref().cloned().unwrap_or_default();
     let mut stage_id_map: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
 
     for (order, stage_name) in stage_names.iter().enumerate() {
-        let stage =
-            rg_db::ops::pipeline_ops::create_stage(db, pipeline_id, stage_name, order as i32)
-                .await?;
+        let stage = rg_db::ops::pipeline_ops::create_stage(
+            &creation,
+            pipeline_id,
+            stage_name,
+            order as i32,
+        )
+        .await?;
         stage_id_map.insert(stage_name.clone(), stage.id);
     }
 
@@ -222,12 +224,7 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
         }
 
         let stage_name = job_config.stage.as_deref().unwrap_or("default");
-        let stage_id = stage_id_map.get(stage_name).copied().unwrap_or(-1);
-
-        if stage_id < 0 {
-            tracing::warn!(job = %job_name, stage = %stage_name, "Job references unknown stage, skipping");
-            continue;
-        }
+        let stage_id = stage_id_map[stage_name];
 
         // Serialize tags to JSON for storage
         let tags_json = job_config
@@ -253,7 +250,7 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
                 .map(serde_json::to_string)
                 .transpose()?;
             let job = rg_db::ops::pipeline_ops::create_job(
-                db,
+                &creation,
                 stage_id,
                 &variant.name,
                 &job_config.script.join("\n"),
@@ -293,7 +290,7 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
             if !should_run && !wants_failure {
                 let now = chrono::Utc::now().naive_utc();
                 rg_db::ops::pipeline_ops::update_job_result(
-                    db,
+                    &creation,
                     job.id,
                     "skipped",
                     None,
@@ -303,11 +300,14 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
                 )
                 .await?;
             } else if let Some(environment_name) = job_config.environment.as_deref() {
-                let environment =
-                    rg_db::ops::ci_environment_ops::find_by_name(db, repo_id, environment_name)
-                        .await?;
+                let environment = rg_db::ops::ci_environment_ops::find_by_name(
+                    &creation,
+                    repo_id,
+                    environment_name,
+                )
+                .await?;
                 rg_db::ops::ci_environment_ops::attach_job(
-                    db,
+                    &creation,
                     job.id,
                     environment.as_ref(),
                     environment_name,
@@ -315,6 +315,13 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
                 .await?;
             }
         }
+    }
+
+    creation.commit().await?;
+
+    // Keep the concurrency gauge accurate for the duration of the run.
+    if let Err(error) = quota::record_active_pipelines(db, repo_id, triggered_by).await {
+        tracing::warn!(%error, "failed to record CI concurrency gauge");
     }
 
     for stage in rg_db::ops::pipeline_ops::list_stages_by_pipeline(db, pipeline_id).await? {
@@ -464,6 +471,31 @@ fn spawn_internal_runner(
         // repository recomputes the same period, so nothing is lost.
         record_usage(&accounting_db, pipeline_id).await;
     });
+}
+
+fn configured_stages(config: &CiConfig) -> Result<Vec<String>> {
+    if config.jobs.is_empty() {
+        return Err(invalid_config("CI configuration declares no jobs"));
+    }
+    let mut stages = config
+        .stages
+        .clone()
+        .unwrap_or_else(|| vec!["default".to_string()]);
+    if config.jobs.values().any(|job| job.stage.is_none())
+        && !stages.iter().any(|stage| stage == "default")
+    {
+        stages.push("default".to_string());
+    }
+    for (name, job) in &config.jobs {
+        if let Some(stage) = job.stage.as_deref() {
+            if !stages.iter().any(|declared| declared == stage) {
+                return Err(invalid_config(format!(
+                    "job '{name}' references undeclared stage '{stage}'"
+                )));
+            }
+        }
+    }
+    Ok(stages)
 }
 
 fn validate_execution_semantics(config: &CiConfig) -> Result<()> {

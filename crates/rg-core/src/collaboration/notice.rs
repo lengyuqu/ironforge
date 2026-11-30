@@ -30,6 +30,7 @@ pub struct NoticeView {
     pub task_id: String,
     pub kind: String,
     pub source_type: String,
+    /// For a dependency completion, this is the prerequisite task ID.
     pub source_id: String,
     pub generation: i64,
     /// Platform-derived facts (ids, enumerations); never client text.
@@ -51,13 +52,24 @@ pub(crate) fn view(row: collab_notice::Model) -> NoticeView {
     } else {
         "pending"
     };
+    let hint: serde_json::Value =
+        serde_json::from_str(&row.hint_json).unwrap_or(serde_json::Value::Null);
+    // Dependency completions are deduplicated by edge in storage. The API
+    // points to the prerequisite task that clients can re-read.
+    let source_id = if row.kind == kind::DEPENDENCY_FINISHED {
+        hint.get("dependency_task_id")
+            .and_then(serde_json::Value::as_str)
+            .map_or(row.source_id, str::to_owned)
+    } else {
+        row.source_id
+    };
     NoticeView {
-        hint: serde_json::from_str(&row.hint_json).unwrap_or(serde_json::Value::Null),
+        hint,
         id: row.id,
         task_id: row.task_id,
         kind: row.kind,
         source_type: row.source_type,
-        source_id: row.source_id,
+        source_id,
         generation: row.generation,
         created_at: row.created_at,
         acked_at: row.ack_at,

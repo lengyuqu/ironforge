@@ -13,11 +13,15 @@
 //!   `--allow-host-execution`): its script is repository content, so running it
 //!   on the host is code execution as the server user.
 //! - Local execution sanitizes the environment to avoid leaking sensitive vars.
-//! - On timeout the local child is killed; the `docker run` child is not (`kill_on_drop` unset), so its named container keeps running afterwards.
+//! - Timeouts and pipeline cancellation stop the process tree and remove a job's Docker container.
 
 use anyhow::{Context, Result};
 use sea_orm::DatabaseConnection;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 
+use rg_ci_isolation::process;
 use rg_db::ops::pipeline_ops;
 
 /// Default maximum execution time per job: 1 hour.
@@ -26,6 +30,24 @@ const DEFAULT_JOB_TIMEOUT_SECS: u64 = 3600;
 /// Default CI token scopes for jobs.
 /// Grants read access to the triggering repo and packages.
 const DEFAULT_CI_TOKEN_SCOPES: &str = "repo:read packages:read";
+
+type PipelineLock = tokio::sync::Mutex<()>;
+type PipelineLocks = Mutex<HashMap<(PathBuf, i64), Weak<PipelineLock>>>;
+static PIPELINE_LOCKS: LazyLock<PipelineLocks> = LazyLock::new(Mutex::default);
+
+fn execution_lock(repo: &Path, pipeline_id: i64) -> Arc<PipelineLock> {
+    let mut locks = PIPELINE_LOCKS
+        .lock()
+        .unwrap_or_else(|error| error.into_inner());
+    locks.retain(|_, lock| lock.strong_count() > 0);
+    let key = (repo.to_path_buf(), pipeline_id);
+    if let Some(lock) = locks.get(&key).and_then(Weak::upgrade) {
+        return lock;
+    }
+    let lock = Arc::new(PipelineLock::default());
+    locks.insert(key, Arc::downgrade(&lock));
+    lock
+}
 
 /// Pipeline runner that executes stages/jobs sequentially.
 pub struct PipelineRunner {
@@ -118,6 +140,16 @@ impl PipelineRunner {
     ///
     /// If a non-allowed job in a stage fails, subsequent stages are skipped.
     pub async fn run(&self) -> Result<()> {
+        // A released or reopened run must wait for the earlier worker to stop
+        // and clean up its checkout before executing the same persisted jobs.
+        let lock = execution_lock(&self.repo_path, self.pipeline_id);
+        let _running = lock.lock().await;
+        if !pipeline_ops::get_pipeline(&self.db, self.pipeline_id)
+            .await?
+            .is_some_and(|pipeline| pipeline.status == "pending")
+        {
+            return Ok(());
+        }
         if let Err(error) = self.prepare_workspace().await {
             let now = chrono::Utc::now().naive_utc();
             if let Err(update_error) = pipeline_ops::update_pipeline_status(
@@ -148,14 +180,17 @@ impl PipelineRunner {
             .await?
             .filter(|pipeline| pipeline.started_at.is_none())
             .map(|_| now);
-        pipeline_ops::update_pipeline_status(
+        if !pipeline_ops::update_pipeline_status(
             &self.db,
             self.pipeline_id,
             "running",
             pipeline_started_at,
             None,
         )
-        .await?;
+        .await?
+        {
+            return Ok(());
+        }
 
         // Get stages in order
         let stages = pipeline_ops::list_stages_by_pipeline(&self.db, self.pipeline_id).await?;
@@ -163,6 +198,9 @@ impl PipelineRunner {
         let mut pipeline_failed = false;
 
         for stage in &stages {
+            if !self.is_running().await? {
+                return Ok(());
+            }
             if matches!(stage.status.as_str(), "success" | "skipped") {
                 continue;
             }
@@ -174,36 +212,37 @@ impl PipelineRunner {
                 continue;
             }
             if pipeline_failed {
-                // Skip remaining stages
-                pipeline_ops::update_stage_status(&self.db, stage.id, "skipped", None, None)
-                    .await?;
-
-                // Mark all jobs in this stage as skipped
-                let jobs = pipeline_ops::list_jobs_by_stage(&self.db, stage.id).await?;
-                for job in jobs {
-                    pipeline_ops::update_job_result(
-                        &self.db, job.id, "skipped", None, None, None, None,
-                    )
-                    .await?;
+                if !pipeline_ops::update_embedded_stage_status(
+                    &self.db, stage.id, "skipped", None, None,
+                )
+                .await?
+                {
+                    return Ok(());
                 }
                 continue;
             }
 
             // Mark stage as running
             let stage_start = chrono::Utc::now().naive_utc();
-            pipeline_ops::update_stage_status(
+            if !pipeline_ops::update_embedded_stage_status(
                 &self.db,
                 stage.id,
                 "running",
                 stage.started_at.is_none().then_some(stage_start),
                 None,
             )
-            .await?;
+            .await?
+            {
+                return Ok(());
+            }
 
             let mut stage_failed = false;
             let jobs = pipeline_ops::list_jobs_by_stage(&self.db, stage.id).await?;
 
             for job in &jobs {
+                if !self.is_running().await? {
+                    return Ok(());
+                }
                 if matches!(job.status.as_str(), "success" | "skipped" | "canceled") {
                     continue;
                 }
@@ -214,45 +253,35 @@ impl PipelineRunner {
                     continue;
                 }
                 if job.status == "manual" {
-                    pipeline_ops::update_stage_status(&self.db, stage.id, "manual", None, None)
-                        .await?;
-                    pipeline_ops::update_pipeline_status(
-                        &self.db,
-                        self.pipeline_id,
-                        "manual",
-                        None,
-                        None,
+                    if pipeline_ops::update_embedded_stage_status(
+                        &self.db, stage.id, "manual", None, None,
                     )
-                    .await?;
-                    tracing::info!(
-                        pipeline_id = self.pipeline_id,
-                        job_id = job.id,
-                        "Pipeline paused at manual job"
-                    );
+                    .await?
+                    {
+                        tracing::info!(
+                            pipeline_id = self.pipeline_id,
+                            job_id = job.id,
+                            "Pipeline paused at manual job"
+                        );
+                    }
                     return Ok(());
                 }
                 if job.status == "waiting_approval" {
-                    pipeline_ops::update_stage_status(
+                    if pipeline_ops::update_embedded_stage_status(
                         &self.db,
                         stage.id,
                         "waiting_approval",
                         None,
                         None,
                     )
-                    .await?;
-                    pipeline_ops::update_pipeline_status(
-                        &self.db,
-                        self.pipeline_id,
-                        "waiting_approval",
-                        None,
-                        None,
-                    )
-                    .await?;
-                    tracing::info!(
-                        pipeline_id = self.pipeline_id,
-                        job_id = job.id,
-                        "Pipeline paused for environment approval"
-                    );
+                    .await?
+                    {
+                        tracing::info!(
+                            pipeline_id = self.pipeline_id,
+                            job_id = job.id,
+                            "Pipeline paused for environment approval"
+                        );
+                    }
                     return Ok(());
                 }
                 if job.status != "pending" {
@@ -275,23 +304,18 @@ impl PipelineRunner {
                     .await;
 
                 match job_result {
-                    Ok((exit_code, log)) => {
+                    Ok(None) => return Ok(()),
+                    Ok(Some((exit_code, log))) => {
                         let status = if exit_code == 0 { "success" } else { "failed" };
                         if exit_code != 0 && !job.allow_failure {
                             stage_failed = true;
                         }
-                        if let Err(e) = pipeline_ops::update_job_result(
-                            &self.db,
-                            job.id,
-                            status,
-                            Some(exit_code),
-                            Some(&log),
-                            None,
-                            None,
+                        if !pipeline_ops::finish_internal_job(
+                            &self.db, job.id, status, exit_code, &log,
                         )
-                        .await
+                        .await?
                         {
-                            tracing::error!(job_id = job.id, error = %e, "Failed to update job result");
+                            return Ok(());
                         }
                     }
                     Err(e) => {
@@ -299,18 +323,16 @@ impl PipelineRunner {
                         if !job.allow_failure {
                             stage_failed = true;
                         }
-                        if let Err(e) = pipeline_ops::update_job_result(
+                        if !pipeline_ops::finish_internal_job(
                             &self.db,
                             job.id,
                             "failed",
-                            Some(-1),
-                            Some(&format!("Runner error: {}", e)),
-                            None,
-                            None,
+                            -1,
+                            &format!("Runner error: {}", e),
                         )
-                        .await
+                        .await?
                         {
-                            tracing::error!(job_id = job.id, error = %e, "Failed to update job result");
+                            return Ok(());
                         }
                     }
                 }
@@ -318,14 +340,17 @@ impl PipelineRunner {
 
             let stage_end = chrono::Utc::now().naive_utc();
             let stage_status = if stage_failed { "failed" } else { "success" };
-            pipeline_ops::update_stage_status(
+            if !pipeline_ops::update_embedded_stage_status(
                 &self.db,
                 stage.id,
                 stage_status,
                 None,
                 Some(stage_end),
             )
-            .await?;
+            .await?
+            {
+                return Ok(());
+            }
 
             if stage_failed {
                 pipeline_failed = true;
@@ -335,16 +360,15 @@ impl PipelineRunner {
         // Mark pipeline as completed
         let pipeline_end = chrono::Utc::now().naive_utc();
         let pipeline_status = if pipeline_failed { "failed" } else { "success" };
-        pipeline_ops::update_pipeline_status(
+        let finished = pipeline_ops::finish_internal_pipeline(
             &self.db,
             self.pipeline_id,
             pipeline_status,
-            None,
-            Some(pipeline_end),
+            pipeline_end,
         )
         .await?;
 
-        if pipeline_status == "success" {
+        if finished && pipeline_status == "success" {
             if let (Some(repo_root), Some(pipeline)) = (
                 self.repo_path.parent().and_then(std::path::Path::parent),
                 pipeline_ops::get_pipeline(&self.db, self.pipeline_id).await?,
@@ -385,13 +409,21 @@ impl PipelineRunner {
             }
         }
 
-        tracing::info!(
-            pipeline_id = self.pipeline_id,
-            status = pipeline_status,
-            "Pipeline completed"
-        );
+        if finished {
+            tracing::info!(
+                pipeline_id = self.pipeline_id,
+                status = pipeline_status,
+                "Pipeline completed"
+            );
+        }
 
         Ok(())
+    }
+
+    async fn is_running(&self) -> Result<bool> {
+        Ok(pipeline_ops::get_pipeline(&self.db, self.pipeline_id)
+            .await?
+            .is_some_and(|pipeline| pipeline.status == "running"))
     }
 
     /// Run a single job.
@@ -400,7 +432,7 @@ impl PipelineRunner {
     /// - If `image` is provided but Docker is NOT available: **fail** (no silent fallback).
     /// - Otherwise: `sh -c <script>` (with timeout).
     ///
-    /// Returns (exit_code, stdout+stderr output).
+    /// Returns the exit code and output, or `None` when the job was canceled.
     #[allow(clippy::too_many_arguments)]
     async fn run_job(
         &self,
@@ -411,22 +443,9 @@ impl PipelineRunner {
         cache_key: Option<&str>,
         cache_paths: Option<&str>,
         timeout_seconds: Option<i64>,
-    ) -> Result<(i32, String)> {
-        let job_start = chrono::Utc::now().naive_utc();
-
-        // Mark job as running
-        if let Err(e) = pipeline_ops::update_job_result(
-            &self.db,
-            job_id,
-            "running",
-            None,
-            None,
-            Some(job_start),
-            None,
-        )
-        .await
-        {
-            tracing::error!(job_id, error = %e, "Failed to update job status to running");
+    ) -> Result<Option<(i32, String)>> {
+        if !pipeline_ops::start_internal_job(&self.db, job_id, self.pipeline_id).await? {
+            return Ok(None);
         }
 
         tracing::info!(job_id, "Running job");
@@ -508,29 +527,46 @@ impl PipelineRunner {
             return Err(anyhow::anyhow!("{}", msg));
         }
 
-        let exec_future = async {
-            if let Some(img) = image {
-                self.run_job_docker(job_id, script, img, &job_environment)
-                    .await
+        if !pipeline_ops::get_job(&self.db, job_id)
+            .await?
+            .is_some_and(|job| job.status == "running" && job.runner_id.is_none())
+        {
+            return Ok(None);
+        }
+        let container = image.map(|image| (image, process::container_name(job_id)));
+        let execution = async {
+            let job = async {
+                if let Some((image, ref name)) = container {
+                    self.run_job_docker(name, script, image, &job_environment)
+                        .await
+                } else {
+                    self.run_job_local(script, &job_environment).await
+                }
+            };
+            if timeout_secs > 0 {
+                tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), job).await
             } else {
-                self.run_job_local(script, &job_environment).await
+                Ok(job.await)
             }
         };
-
-        // Apply timeout if configured
-        let result = if timeout_secs > 0 {
-            match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), exec_future)
-                .await
-            {
-                Ok(result) => result,
-                Err(_elapsed) => {
-                    let msg = format!("Job timed out after {} seconds", timeout_secs);
-                    tracing::warn!(job_id, "{}", msg);
-                    Ok((-1, msg))
+        let result = tokio::select! {
+            biased;
+            _ = self.wait_for_job_to_stop(job_id) => None,
+            result = execution => Some(result),
+        };
+        let result = match result {
+            Some(Ok(result)) => result,
+            outcome => {
+                if let Some((_, name)) = container {
+                    process::remove_container(&name).await;
                 }
+                if outcome.is_none() {
+                    return Ok(None);
+                }
+                let msg = format!("Job timed out after {timeout_secs} seconds");
+                tracing::warn!(job_id, "{}", msg);
+                Ok((-1, msg))
             }
-        } else {
-            exec_future.await
         };
         if let (Ok((0, _)), Some((key, paths))) = (&result, &cache) {
             if let Err(error) = self.save_cache(key, paths).await {
@@ -539,10 +575,10 @@ impl PipelineRunner {
         }
         result
             .map(|(code, log)| {
-                (
+                Some((
                     code,
                     rg_core::auth::encryption::mask_values(&log, &secret_values),
-                )
+                ))
             })
             .map_err(|e| {
                 // Q3.3: Mask any error message before it reaches the job log,
@@ -551,6 +587,17 @@ impl PipelineRunner {
                 let masked = rg_core::auth::encryption::mask_values(&raw, &secret_values);
                 anyhow::anyhow!(masked)
             })
+    }
+
+    async fn wait_for_job_to_stop(&self, job_id: i64) {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            match pipeline_ops::get_job(&self.db, job_id).await {
+                Ok(Some(job)) if job.status == "running" && job.runner_id.is_none() => {}
+                Ok(_) => return,
+                Err(error) => tracing::warn!(job_id, %error, "could not check CI job status"),
+            }
+        }
     }
 
     /// Execute script locally via platform-appropriate shell.
@@ -598,7 +645,9 @@ impl PipelineRunner {
             c
         };
 
-        let output = cmd.output().await.context("failed to spawn job process")?;
+        let output = process::job_output(&mut cmd)
+            .await
+            .context("failed to spawn job process")?;
 
         let exit_code = output.status.code().unwrap_or(-1);
         let mut log = String::new();
@@ -622,7 +671,7 @@ impl PipelineRunner {
     /// If Docker is unavailable, the job **fails** — no silent fallback to local.
     async fn run_job_docker(
         &self,
-        job_id: i64,
+        container_name: &str,
         script: &str,
         image: &str,
         job_environment: &[(String, String)],
@@ -663,15 +712,12 @@ impl PipelineRunner {
             ));
         }
 
-        // Generate a unique container name
-        let container_name = format!("ironforge-job-{}", job_id);
-
         // Run: docker run --rm --name <name> -v <repo_path>:/workspace -w /workspace <image> sh -c <script>
         let mut args = vec![
             "run".to_string(),
             "--rm".to_string(),
             "--name".to_string(),
-            container_name,
+            container_name.to_string(),
             "-v".to_string(),
             format!("{}:/workspace", repo_path_str),
             "-w".to_string(),
@@ -707,8 +753,7 @@ impl PipelineRunner {
                 command.env(key, value);
             }
         }
-        let output = command
-            .output()
+        let output = process::job_output(&mut command)
             .await
             .context("failed to spawn docker run")?;
 

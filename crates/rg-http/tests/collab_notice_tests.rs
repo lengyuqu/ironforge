@@ -1043,10 +1043,11 @@ async fn set_status(env: &Env, who: &Sess, task: &str, version: i64, status: &st
         )
         .await;
     assert_eq!(code, 200, "{body}");
+    assert_eq!(body["status"], status);
 }
 
-/// Declaring a dependency done tells the owner of each unfinished task that
-/// waits on it, once per finish, in the same transaction as the status change.
+/// Each unfinished dependent gets a notice on completion, even when two
+/// dependents have the same owner.
 #[tokio::test]
 async fn u01_finishing_a_dependency_notifies_the_waiting_owner_once_per_finish() {
     let env = Env::new().await;
@@ -1055,9 +1056,9 @@ async fn u01_finishing_a_dependency_notifies_the_waiting_owner_once_per_finish()
     let c = env.session(&env.owner_token, "C").await;
     let blocker = owned_task(&env, &a).await;
     let waiting = owned_task(&env, &b).await;
+    let also_waiting = owned_task(&env, &b).await;
     let finished = owned_task(&env, &c).await;
-    // `waiting` and `finished` both wait on `blocker`; `finished` is already done.
-    for (n, dependent) in [&waiting, &finished].into_iter().enumerate() {
+    for (n, dependent) in [&waiting, &also_waiting, &finished].into_iter().enumerate() {
         let (code, body) = env
             .json(
                 Method::POST,
@@ -1081,26 +1082,38 @@ async fn u01_finishing_a_dependency_notifies_the_waiting_owner_once_per_finish()
 
     set_status(&env, &a, &blocker, 1, "done").await;
     let waiting_notices = notices(&env, &b, "").await;
-    assert_eq!(kinds(&waiting_notices), ["dependency_finished"]);
-    let n = &waiting_notices[0];
-    assert_eq!(n["task_id"], waiting);
-    assert_eq!(n["source_type"], "dependency");
-    assert_eq!(n["source_id"], blocker);
-    assert_eq!(n["hint"]["dependency_task_id"], blocker);
-    assert_eq!(n["hint"]["dependent_task_id"], waiting);
-    assert_eq!(n["authority"], "hint");
+    assert_eq!(kinds(&waiting_notices), ["dependency_finished"; 2]);
+    for task_id in [&waiting, &also_waiting] {
+        let n = waiting_notices
+            .iter()
+            .find(|n| n["task_id"] == task_id.as_str())
+            .unwrap_or_else(|| panic!("missing notice for {task_id}: {waiting_notices:?}"));
+        assert_eq!(n["source_type"], "dependency");
+        assert_eq!(n["source_id"], blocker);
+        assert_eq!(n["hint"]["dependency_task_id"], blocker);
+        assert_eq!(n["hint"]["dependent_task_id"], task_id.as_str());
+        assert_eq!(n["authority"], "hint");
+    }
     // The finisher and the already-done dependent are not told.
     assert!(notices(&env, &a, "").await.is_empty());
     assert!(notices(&env, &c, "?state=all").await.is_empty());
 
-    // Re-asserting the same status is not a new finish: no second notice.
+    // Re-asserting the same status adds no notices.
     set_status(&env, &a, &blocker, 2, "done").await;
-    assert_eq!(notices(&env, &b, "?state=all").await.len(), 1);
+    assert_eq!(notices(&env, &b, "?state=all").await, waiting_notices);
 
-    // Reopening and finishing again is a new event and gets a new notice.
+    // Reopening and finishing again produces a new generation for each task.
     set_status(&env, &a, &blocker, 3, "in_progress").await;
     set_status(&env, &a, &blocker, 4, "done").await;
     let all = notices(&env, &b, "?state=all").await;
-    assert_eq!(all.len(), 2, "{all:?}");
-    assert_ne!(all[0]["generation"], all[1]["generation"]);
+    assert_eq!(all.len(), 4, "{all:?}");
+    for task_id in [&waiting, &also_waiting] {
+        let mut generations: Vec<_> = all
+            .iter()
+            .filter(|n| n["task_id"] == task_id.as_str())
+            .map(|n| n["generation"].as_i64().unwrap())
+            .collect();
+        generations.sort_unstable();
+        assert_eq!(generations, [2, 5], "{all:?}");
+    }
 }

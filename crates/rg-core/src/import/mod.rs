@@ -7,6 +7,7 @@ pub mod cnb_client;
 pub mod github_client;
 pub mod gitlab_client;
 pub mod service;
+mod target;
 
 use crate::error::CoreError;
 

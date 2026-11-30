@@ -20,6 +20,7 @@ use std::path::PathBuf;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use rg_ci_isolation::process;
 
 #[derive(Parser)]
 #[command(name = "ironforge-runner", about = "IronForge CI Runner Agent")]
@@ -239,7 +240,6 @@ struct PollJobResponse {
     variables: Option<serde_json::Value>,
     cache_key: Option<String>,
     cache_paths: Option<Vec<String>>,
-    #[allow(dead_code)]
     timeout: i64,
 }
 
@@ -259,15 +259,47 @@ async fn start_job(
     runner_id: i64,
     job_id: i64,
     token: &str,
-) {
-    let _ = client
+) -> bool {
+    client
         .post(format!(
             "{}/api/v1/runners/{}/jobs/{}/start",
             server, runner_id, job_id
         ))
         .header("Authorization", format!("Bearer {}", token))
         .send()
-        .await;
+        .await
+        .is_ok_and(|response| response.status().is_success())
+}
+
+async fn wait_for_job_stop(
+    client: &reqwest::Client,
+    server: &str,
+    runner_id: i64,
+    job_id: i64,
+    token: &str,
+) {
+    let url = format!("{server}/api/v1/runners/{runner_id}/jobs/{job_id}/start");
+    loop {
+        if let Ok(response) = client
+            .get(&url)
+            .bearer_auth(token)
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await
+        {
+            match response.status() {
+                reqwest::StatusCode::CONFLICT
+                | reqwest::StatusCode::FORBIDDEN
+                | reqwest::StatusCode::UNAUTHORIZED => return,
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED => {
+                    // A runner and its server can be upgraded independently.
+                    std::future::pending::<()>().await;
+                }
+                _ => {}
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
 }
 
 /// Upload job log output.
@@ -637,7 +669,7 @@ async fn run_job_local(
         for (key, value) in variables {
             command.env(key, value);
         }
-        command.output().await
+        process::job_output(&mut command).await
     };
 
     #[cfg(windows)]
@@ -656,7 +688,7 @@ async fn run_job_local(
         for (key, value) in variables {
             command.env(key, value);
         }
-        command.output().await
+        process::job_output(&mut command).await
     };
 
     match output {
@@ -682,7 +714,7 @@ async fn run_job_docker(
     script: &str,
     variables: &[(String, String)],
     workspace: &std::path::Path,
-    job_id: i64,
+    container_name: &str,
 ) -> (i32, String) {
     // `image` is repository content: validate it before it reaches the
     // `docker run` argument list, where a value like `--privileged` would be
@@ -696,6 +728,7 @@ async fn run_job_docker(
     // Check if Docker daemon is running
     let docker_ok = tokio::process::Command::new("docker")
         .arg("info")
+        .kill_on_drop(true)
         .output()
         .await
         .map(|o| o.status.success())
@@ -714,8 +747,7 @@ async fn run_job_docker(
     }
 
     let mut command = tokio::process::Command::new("docker");
-    let container_name = format!("ironforge-runner-job-{job_id}");
-    command.args(["run", "--rm", "--name", &container_name, "-v"]);
+    command.args(["run", "--rm", "--name", container_name, "-v"]);
     command.arg(format!("{}:/workspace", workspace.to_string_lossy()));
     command.args(["-w", "/workspace"]);
     // Bound resources and drop capabilities; same policy as the embedded
@@ -731,8 +763,7 @@ async fn run_job_docker(
     for (key, value) in variables {
         command.env(key, value);
     }
-    command.kill_on_drop(true);
-    match command.output().await {
+    match process::job_output(&mut command).await {
         Ok(o) => {
             let code = o.status.code().unwrap_or(-1);
             let mut log = String::from_utf8_lossy(&o.stdout).to_string();
@@ -752,6 +783,51 @@ async fn run_job_docker(
     }
 }
 
+async fn execute_job(
+    job: &PollJobResponse,
+    workspace: &std::path::Path,
+    variables: &[(String, String)],
+    allow_host_execution: bool,
+    stop: impl std::future::Future<Output = ()>,
+) -> Result<Option<(i32, String)>> {
+    let script = job.script.join("\n");
+    let container = job
+        .image
+        .as_deref()
+        .map(|image| (image, process::container_name(job.job_id)));
+    let execution = async {
+        if let Some((image, ref name)) = container {
+            run_job_docker(image, &script, variables, workspace, name).await
+        } else if allow_host_execution {
+            run_job_local(&script, variables, workspace).await
+        } else {
+            (
+                -1,
+                "Job has no `image` and host execution is disabled on this runner; pass \
+                 --allow-host-execution or give the job an `image`."
+                    .to_string(),
+            )
+        }
+    };
+    let timeout = u64::try_from(job.timeout).unwrap_or(3600).clamp(1, 86_400);
+    let outcome = tokio::select! {
+        biased;
+        _ = stop => None,
+        result = tokio::time::timeout(std::time::Duration::from_secs(timeout), execution) => Some(result),
+    };
+    match outcome {
+        Some(Ok(result)) => Ok(Some(result)),
+        stopped => {
+            if let Some((_, name)) = container {
+                if !process::remove_container(&name).await && stopped.is_none() {
+                    anyhow::bail!("could not confirm canceled container {name} stopped");
+                }
+            }
+            Ok(stopped.map(|_| (-1, format!("Job timed out after {timeout} seconds"))))
+        }
+    }
+}
+
 fn docker_unavailable_message(image: &str) -> String {
     format!(
         "Docker daemon not available. Job requires image '{}' but cannot run in container. \
@@ -763,6 +839,81 @@ fn docker_unavailable_message(image: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn runner_stops_a_live_process_tree_when_server_cancels() {
+        use std::time::Duration;
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+        let workspace = tempfile::tempdir().unwrap();
+        let started = workspace.path().join("started");
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let server = format!("http://{}", listener.local_addr().unwrap());
+        let cancel_server = tokio::spawn(async move {
+            let (socket, _) = listener.accept().await.unwrap();
+            let mut stream = BufReader::new(socket);
+            let mut request = String::new();
+            stream.read_line(&mut request).await.unwrap();
+            assert_eq!(request, "GET /api/v1/runners/7/jobs/12/start HTTP/1.1\r\n");
+            loop {
+                request.clear();
+                stream.read_line(&mut request).await.unwrap();
+                if request == "\r\n" {
+                    break;
+                }
+            }
+            while !started.exists() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            stream
+                .get_mut()
+                .write_all(
+                    b"HTTP/1.1 409 Conflict\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+                )
+                .await
+                .unwrap();
+        });
+        let job = PollJobResponse {
+            job_id: 12,
+            name: "long shell job".into(),
+            script: vec![
+                "sh -c 'touch started; sleep 2; touch late'".into(),
+                "touch continued".into(),
+            ],
+            image: None,
+            steps: None,
+            variables: None,
+            cache_key: None,
+            cache_paths: None,
+            timeout: 30,
+        };
+        let client = reqwest::Client::new();
+        let outcome = tokio::time::timeout(
+            Duration::from_secs(2),
+            execute_job(
+                &job,
+                workspace.path(),
+                &[],
+                true,
+                wait_for_job_stop(&client, &server, 7, job.job_id, "runner-test-token"),
+            ),
+        )
+        .await
+        .expect("runner did not stop after the server canceled")
+        .unwrap();
+        assert!(outcome.is_none());
+        cancel_server.await.unwrap();
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert!(
+            !workspace.path().join("late").exists(),
+            "child command survived"
+        );
+        assert!(
+            !workspace.path().join("continued").exists(),
+            "script continued"
+        );
+    }
 
     /// The server writes `.ironforge-outputs/step-<workflow-index>.outputs` and
     /// the runner reads the same path back. Nothing else ties the two together,
@@ -1129,14 +1280,28 @@ async fn main() -> Result<()> {
                         );
 
                         // Start
-                        start_job(
+                        if !start_job(
                             &client,
                             resolved_server,
                             resolved_id,
                             job.job_id,
                             &resolved_token,
                         )
-                        .await;
+                        .await
+                        {
+                            finish_job(
+                                &client,
+                                resolved_server,
+                                resolved_id,
+                                job.job_id,
+                                &resolved_token,
+                                "failure",
+                                -1,
+                                None,
+                            )
+                            .await;
+                            continue;
+                        }
 
                         let workspace = match download_workspace(
                             &client,
@@ -1175,7 +1340,6 @@ async fn main() -> Result<()> {
                         };
 
                         // Execute in the exact commit snapshot assigned by the server.
-                        let script_str = job.script.join("\n");
                         let mut variables = job_variables(job.variables.as_ref());
                         variables.push(("HOME".into(), workspace.to_string_lossy().into_owned()));
                         let cache = match resolved_cache(&job, &variables) {
@@ -1221,47 +1385,35 @@ async fn main() -> Result<()> {
                                 tracing::warn!(job_id = job.job_id, %error, "cache restore failed; continuing");
                             }
                         }
-                        // A job without an `image` would run `sh -c` directly on
-                        // this host. The script is repository content, so that is
-                        // remote code execution as the runner user; refuse it
-                        // unless the operator opted in.
-                        let execution = async {
-                            if let Some(img) = &job.image {
-                                run_job_docker(img, &script_str, &variables, &workspace, job.job_id)
-                                    .await
-                            } else if resolved_allow_host_execution {
-                                run_job_local(&script_str, &variables, &workspace).await
-                            } else {
-                                (
-                                    -1,
-                                    "Job has no `image` and host execution is disabled on this \
-                                     runner; pass --allow-host-execution or give the job an `image`."
-                                        .to_string(),
-                                )
-                            }
-                        };
-                        let timeout_seconds =
-                            u64::try_from(job.timeout).unwrap_or(3600).clamp(1, 86_400);
-                        let (exit_code, log) = match tokio::time::timeout(
-                            std::time::Duration::from_secs(timeout_seconds),
-                            execution,
+                        let outcome = execute_job(
+                            &job,
+                            &workspace,
+                            &variables,
+                            resolved_allow_host_execution,
+                            wait_for_job_stop(
+                                &client,
+                                resolved_server,
+                                resolved_id,
+                                job.job_id,
+                                &resolved_token,
+                            ),
                         )
-                        .await
-                        {
-                            Ok(result) => result,
-                            Err(_) => {
-                                if job.image.is_some() {
-                                    let _ = tokio::process::Command::new("docker")
-                                        .args([
-                                            "rm",
-                                            "-f",
-                                            &format!("ironforge-runner-job-{}", job.job_id),
-                                        ])
-                                        .output()
-                                        .await;
-                                }
-                                (-1, format!("Job timed out after {timeout_seconds} seconds"))
-                            }
+                        .await?;
+                        let Some((exit_code, log)) = outcome else {
+                            finish_job(
+                                &client,
+                                resolved_server,
+                                resolved_id,
+                                job.job_id,
+                                &resolved_token,
+                                "canceled",
+                                -1,
+                                None,
+                            )
+                            .await;
+                            let _ = tokio::fs::remove_dir_all(&workspace).await;
+                            println!("  · canceled");
+                            continue;
                         };
 
                         // Read back what the steps wrote, before the workspace

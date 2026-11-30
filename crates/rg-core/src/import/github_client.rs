@@ -24,6 +24,9 @@ pub struct GitHubRepo {
     pub full_name: String,
     pub description: Option<String>,
     pub private: bool,
+    pub visibility: Option<String>,
+    #[serde(default)]
+    pub internal: bool,
     pub default_branch: String,
     pub html_url: String,
     pub clone_url: String,
@@ -177,10 +180,12 @@ impl GitHubClient {
     pub fn new(token: String, base_url: Option<String>) -> Self {
         let base = base_url.unwrap_or_else(|| "https://api.github.com".to_string());
         let mut headers = header::HeaderMap::new();
-        headers.insert(
-            header::AUTHORIZATION,
-            header::HeaderValue::from_str(&format!("Bearer {token}")).expect("invalid token"),
-        );
+        if !token.is_empty() {
+            headers.insert(
+                header::AUTHORIZATION,
+                header::HeaderValue::from_str(&format!("Bearer {token}")).expect("invalid token"),
+            );
+        }
         headers.insert(
             header::ACCEPT,
             header::HeaderValue::from_static("application/vnd.github.v3+json"),

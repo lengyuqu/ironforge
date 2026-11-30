@@ -6,6 +6,15 @@ use sea_orm::*;
 
 use crate::entities::{pipeline, pipeline_job, pipeline_stage};
 
+const ACTIVE_PIPELINE_STATUSES: [&str; 4] = ["pending", "running", "manual", "waiting_approval"];
+const ACTIVE_JOB_STATUSES: [&str; 5] = [
+    "pending",
+    "assigned",
+    "running",
+    "manual",
+    "waiting_approval",
+];
+
 // Earlier PostgreSQL migrations created these columns as INTEGER, while the
 // public model uses i64. Explicit casts let both INTEGER and BIGINT installations
 // decode the same way without changing an already-applied migration.
@@ -253,52 +262,36 @@ async fn update_pipeline_status_on<C: ConnectionTrait>(
     status: &str,
     started_at: Option<chrono::NaiveDateTime>,
     finished_at: Option<chrono::NaiveDateTime>,
-) -> Result<()> {
-    if db.get_database_backend() == DatabaseBackend::Postgres {
-        let mut update = pipeline::Entity::update_many()
-            .col_expr(pipeline::Column::Status, Expr::value(status))
-            .filter(pipeline::Column::Id.eq(id));
-        if let Some(at) = started_at {
-            update = update.col_expr(pipeline::Column::StartedAt, Expr::value(at));
-        }
-        if let Some(at) = finished_at {
-            update = update.col_expr(pipeline::Column::FinishedAt, Expr::value(at));
-        }
-        let result = update
-            .exec(db)
-            .await
-            .context("db: update pipeline status")?;
-        if result.rows_affected == 0 {
-            anyhow::bail!("pipeline {} not found", id);
-        }
-        return Ok(());
+) -> Result<bool> {
+    let mut update = pipeline::Entity::update_many()
+        .col_expr(pipeline::Column::Status, Expr::value(status))
+        .filter(pipeline::Column::Id.eq(id))
+        .filter(pipeline::Column::Status.ne("canceled"));
+    if let Some(at) = started_at {
+        update = update.col_expr(pipeline::Column::StartedAt, Expr::value(at));
     }
-    let model = pipeline::Entity::find_by_id(id)
-        .one(db)
-        .await
-        .context("db: find pipeline for status update")?
-        .ok_or_else(|| anyhow::anyhow!("pipeline {} not found", id))?;
-
-    let mut active: pipeline::ActiveModel = model.into();
-    active.status = Set(status.to_string());
-    if started_at.is_some() {
-        active.started_at = Set(started_at);
+    if let Some(at) = finished_at {
+        update = update.col_expr(pipeline::Column::FinishedAt, Expr::value(at));
     }
-    if finished_at.is_some() {
-        active.finished_at = Set(finished_at);
-    }
-    active
-        .update(db)
+    let result = update
+        .exec(db)
         .await
         .context("db: update pipeline status")?;
-    Ok(())
+    if result.rows_affected > 0 {
+        return Ok(true);
+    }
+    let current = get_pipeline_on(db, id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("pipeline {} not found", id))?;
+    // MySQL can report zero rows when the requested values were already set.
+    Ok(current.status == status && status != "canceled")
 }
 
 // ── Stage ops ────────────────────────────────────────────────────
 
 /// Create a pipeline stage.
-pub async fn create_stage(
-    db: &DatabaseConnection,
+pub async fn create_stage<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
     pipeline_id: i64,
     name: &str,
     stage_order: i32,
@@ -365,6 +358,7 @@ async fn update_stage_status_on<C: ConnectionTrait>(
     let updated = pipeline_stage::Entity::update_many()
         .set(active)
         .filter(pipeline_stage::Column::Id.eq(id))
+        .filter(pipeline_stage::Column::Status.ne("canceled"))
         .exec(db)
         .await
         .context("db: update stage status")?;
@@ -374,37 +368,58 @@ async fn update_stage_status_on<C: ConnectionTrait>(
     Ok(())
 }
 
+/// An embedded worker can update a stage only while its pipeline is still
+/// running. Hold the parent's lock through the write so cancellation and a
+/// subsequent rerun cannot move it back to pending while this worker writes.
+pub async fn update_embedded_stage_status(
+    db: &DatabaseConnection,
+    id: i64,
+    status: &str,
+    started_at: Option<chrono::NaiveDateTime>,
+    finished_at: Option<chrono::NaiveDateTime>,
+) -> Result<bool> {
+    let txn = db
+        .begin()
+        .await
+        .context("db: begin embedded stage update")?;
+    lock_sqlite_ci_writer(&txn).await?;
+    let stage = get_stage_by_id_on(&txn, id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("stage {} not found", id))?;
+    let mut query = pipeline::Entity::find_by_id(stage.pipeline_id)
+        .select_only()
+        .column(pipeline::Column::Status);
+    if db.get_database_backend() != DatabaseBackend::Sqlite {
+        query = query.lock_exclusive();
+    }
+    let owner = query.into_tuple::<String>().one(&txn).await?;
+    if owner.as_deref() != Some("running") {
+        return Ok(false);
+    }
+    update_stage_status_on(&txn, id, status, started_at, finished_at).await?;
+    if status == "skipped" {
+        pipeline_job::Entity::update_many()
+            .filter(pipeline_job::Column::StageId.eq(id))
+            .filter(pipeline_job::Column::Status.is_in(ACTIVE_JOB_STATUSES))
+            .col_expr(pipeline_job::Column::Status, Expr::value("skipped"))
+            .exec(&txn)
+            .await
+            .context("db: skip embedded stage jobs")?;
+    } else if matches!(status, "manual" | "waiting_approval") {
+        update_pipeline_status_on(&txn, stage.pipeline_id, status, None, None).await?;
+    }
+    txn.commit()
+        .await
+        .context("db: commit embedded stage update")?;
+    Ok(true)
+}
+
 // ── Job ops ──────────────────────────────────────────────────────
 
 /// Create a pipeline job.
 #[allow(clippy::too_many_arguments)]
-/// Record the values a job produced, as reported by its runner.
-///
-/// Separate from `update_job_result` because the two can arrive in either order
-/// in principle, and because a job's outputs are meaningless once the row is
-/// gone — this is a plain update, not an upsert.
-pub async fn set_job_outputs(
-    db: &DatabaseConnection,
-    job_id: i64,
-    outputs_json: &str,
-) -> Result<()> {
-    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
-
-    pipeline_job::Entity::update_many()
-        .col_expr(
-            pipeline_job::Column::OutputsJson,
-            sea_orm::sea_query::Expr::value(Some(outputs_json.to_string())),
-        )
-        .filter(pipeline_job::Column::Id.eq(job_id))
-        .exec(db)
-        .await
-        .context("db: set job outputs")?;
-    Ok(())
-}
-
-#[allow(clippy::too_many_arguments)]
-pub async fn create_job(
-    db: &DatabaseConnection,
+pub async fn create_job<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
     stage_id: i64,
     name: &str,
     script: &str,
@@ -640,6 +655,7 @@ async fn update_job_result_on<C: ConnectionTrait>(
     let updated = pipeline_job::Entity::update_many()
         .set(active)
         .filter(pipeline_job::Column::Id.eq(id))
+        .filter(pipeline_job::Column::Status.ne("canceled"))
         .exec(db)
         .await
         .context("db: update job result")?;
@@ -754,6 +770,12 @@ pub async fn try_pause_stage_at_manual(db: &DatabaseConnection, stage_id: i64) -
 }
 
 async fn try_pause_stage_in_transaction<C: ConnectionTrait>(db: &C, stage_id: i64) -> Result<bool> {
+    if get_stage_by_id_on(db, stage_id)
+        .await?
+        .is_some_and(|stage| stage.status == "canceled")
+    {
+        return Ok(false);
+    }
     let jobs = list_jobs_by_stage_on(db, stage_id).await?;
     let gate_status = if jobs.iter().any(|job| job.status == "waiting_approval") {
         Some("waiting_approval")
@@ -781,8 +803,7 @@ async fn try_pause_stage_in_transaction<C: ConnectionTrait>(db: &C, stage_id: i6
         .await?
         .ok_or_else(|| anyhow::anyhow!("stage {} not found", stage_id))?;
     update_stage_status_on(db, stage_id, gate_status, None, None).await?;
-    update_pipeline_status_on(db, stage.pipeline_id, gate_status, None, None).await?;
-    Ok(true)
+    update_pipeline_status_on(db, stage.pipeline_id, gate_status, None, None).await
 }
 
 /// After a job finishes, update stage status if all jobs in the stage are done.
@@ -929,8 +950,8 @@ async fn try_update_pipeline_on<C: ConnectionTrait>(
     }
     let new_status = if any_failure { "failed" } else { "success" };
     let now = Some(chrono::Utc::now().naive_utc());
-    update_pipeline_status_on(db, pipeline_id, new_status, None, now).await?;
-    Ok(Some(new_status.to_string()))
+    let updated = update_pipeline_status_on(db, pipeline_id, new_status, None, now).await?;
+    Ok(updated.then(|| new_status.to_string()))
 }
 
 /// Find a pending job (status = "pending" and runner_id is NULL).
@@ -1132,6 +1153,7 @@ async fn mark_job_timeout_on<C: ConnectionTrait>(db: &C, job_id: i64) -> Result<
     let now = chrono::Utc::now().naive_utc();
     pipeline_job::Entity::update_many()
         .filter(pipeline_job::Column::Id.eq(job_id))
+        .filter(pipeline_job::Column::Status.is_in(["assigned", "running"]))
         .col_expr(pipeline_job::Column::Status, Expr::value("error"))
         .col_expr(pipeline_job::Column::ExitCode, Expr::value(-1))
         .col_expr(pipeline_job::Column::FinishedAt, Expr::value(now))
@@ -1183,28 +1205,34 @@ pub async fn fail_runner_jobs(
             }
         }
     }
+    // A disconnected runner cannot acknowledge an already-canceled job.
+    // Release that assignment without treating its cancellation as a failure.
+    pipeline_job::Entity::update_many()
+        .filter(pipeline_job::Column::RunnerId.eq(runner_id))
+        .filter(pipeline_job::Column::Status.eq("canceled"))
+        .col_expr(
+            pipeline_job::Column::RunnerId,
+            Expr::value(Option::<i64>::None),
+        )
+        .exec(&txn)
+        .await
+        .context("db: release canceled jobs for disconnected runner")?;
     txn.commit()
         .await
         .context("db: commit failing runner jobs")?;
     Ok(jobs)
 }
 
-/// Assign a CI job to a specific runner.
-pub async fn assign_job<C: ConnectionTrait>(db: &C, job_id: i64, runner_id: i64) -> Result<()> {
+/// Claim a pending job without replacing another runner's claim or a cancel.
+pub async fn assign_job<C: ConnectionTrait>(db: &C, job_id: i64, runner_id: i64) -> Result<bool> {
     let now = chrono::Utc::now().naive_utc();
-    let model = job_query(db)
-        .filter(pipeline_job::Column::Id.eq(job_id))
-        .one(db)
-        .await
-        .context("db: find job for assign")?
-        .ok_or_else(|| anyhow::anyhow!("job {} not found", job_id))?;
-
-    let mut active: pipeline_job::ActiveModel = model.into();
-    active.status = Set("assigned".to_string());
-    active.runner_id = Set(Some(runner_id));
     let updated = pipeline_job::Entity::update_many()
-        .set(active)
         .filter(pipeline_job::Column::Id.eq(job_id))
+        .filter(pipeline_job::Column::Status.eq("pending"))
+        .filter(pipeline_job::Column::RunnerId.is_null())
+        .col_expr(pipeline_job::Column::Status, Expr::value("assigned"))
+        .col_expr(pipeline_job::Column::RunnerId, Expr::value(runner_id))
+        .col_expr(pipeline_job::Column::StartedAt, Expr::value(now))
         .col_expr(
             pipeline_job::Column::UpdatedAt,
             Expr::value(job_updated_at_value(db, now)),
@@ -1215,7 +1243,163 @@ pub async fn assign_job<C: ConnectionTrait>(db: &C, job_id: i64, runner_id: i64)
     if updated.rows_affected == 0 && get_job(db, job_id).await?.is_none() {
         anyhow::bail!("job {} not found", job_id);
     }
-    Ok(())
+    Ok(updated.rows_affected == 1)
+}
+
+/// Start an assignment without reviving a canceled or completed job.
+pub async fn start_assigned_job<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    runner_id: i64,
+) -> Result<bool> {
+    let now = chrono::Utc::now().naive_utc();
+    let result = pipeline_job::Entity::update_many()
+        .filter(pipeline_job::Column::Id.eq(id))
+        .filter(pipeline_job::Column::RunnerId.eq(runner_id))
+        .filter(pipeline_job::Column::Status.eq("assigned"))
+        .col_expr(pipeline_job::Column::Status, Expr::value("running"))
+        .col_expr(pipeline_job::Column::StartedAt, Expr::value(now))
+        .col_expr(
+            pipeline_job::Column::UpdatedAt,
+            Expr::value(job_updated_at_value(db, now)),
+        )
+        .exec(db)
+        .await
+        .context("db: start assigned job")?;
+    Ok(result.rows_affected == 1)
+}
+
+/// Claim a job for an embedded runner. A cancellation can win this race.
+pub async fn start_internal_job<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    pipeline_id: i64,
+) -> Result<bool> {
+    let now = chrono::Utc::now().naive_utc();
+    let active_stages = sea_orm::sea_query::Query::select()
+        .column(pipeline_stage::Column::Id)
+        .from(pipeline_stage::Entity)
+        .and_where(
+            Expr::col(pipeline_stage::Column::PipelineId).in_subquery(
+                sea_orm::sea_query::Query::select()
+                    .column(pipeline::Column::Id)
+                    .from(pipeline::Entity)
+                    .and_where(Expr::col(pipeline::Column::Id).eq(pipeline_id))
+                    .and_where(Expr::col(pipeline::Column::Status).eq("running"))
+                    .take(),
+            ),
+        )
+        .take();
+    let result = pipeline_job::Entity::update_many()
+        .filter(pipeline_job::Column::Id.eq(id))
+        .filter(pipeline_job::Column::StageId.in_subquery(active_stages))
+        .filter(pipeline_job::Column::RunnerId.is_null())
+        .filter(pipeline_job::Column::Status.eq("pending"))
+        .col_expr(pipeline_job::Column::Status, Expr::value("running"))
+        .col_expr(pipeline_job::Column::StartedAt, Expr::value(now))
+        .col_expr(
+            pipeline_job::Column::UpdatedAt,
+            Expr::value(job_updated_at_value(db, now)),
+        )
+        .exec(db)
+        .await
+        .context("db: start internal job")?;
+    Ok(result.rows_affected == 1)
+}
+
+/// Record an embedded runner's outcome only while its job is still running.
+pub async fn finish_internal_job<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    status: &str,
+    exit_code: i32,
+    log: &str,
+) -> Result<bool> {
+    let now = chrono::Utc::now().naive_utc();
+    let result = pipeline_job::Entity::update_many()
+        .filter(pipeline_job::Column::Id.eq(id))
+        .filter(pipeline_job::Column::RunnerId.is_null())
+        .filter(pipeline_job::Column::Status.eq("running"))
+        .col_expr(pipeline_job::Column::Status, Expr::value(status))
+        .col_expr(pipeline_job::Column::ExitCode, Expr::value(exit_code))
+        .col_expr(pipeline_job::Column::Log, Expr::value(log))
+        .col_expr(pipeline_job::Column::FinishedAt, Expr::value(now))
+        .col_expr(
+            pipeline_job::Column::UpdatedAt,
+            Expr::value(job_updated_at_value(db, now)),
+        )
+        .exec(db)
+        .await
+        .context("db: finish internal job")?;
+    Ok(result.rows_affected == 1)
+}
+
+/// An older embedded run must not finish a pipeline that has been canceled or
+/// reopened as pending for a different run.
+pub async fn finish_internal_pipeline<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    status: &str,
+    finished_at: chrono::NaiveDateTime,
+) -> Result<bool> {
+    let result = pipeline::Entity::update_many()
+        .filter(pipeline::Column::Id.eq(id))
+        .filter(pipeline::Column::Status.eq("running"))
+        .col_expr(pipeline::Column::Status, Expr::value(status))
+        .col_expr(pipeline::Column::FinishedAt, Expr::value(finished_at))
+        .exec(db)
+        .await
+        .context("db: finish internal pipeline")?;
+    Ok(result.rows_affected == 1)
+}
+
+/// Store a runner's result and outputs together, only for its live assignment.
+pub async fn finish_assigned_job<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    runner_id: i64,
+    status: &str,
+    exit_code: i32,
+    outputs: Option<String>,
+) -> Result<bool> {
+    let now = chrono::Utc::now().naive_utc();
+    let result = pipeline_job::Entity::update_many()
+        .filter(pipeline_job::Column::Id.eq(id))
+        .filter(pipeline_job::Column::RunnerId.eq(runner_id))
+        .filter(pipeline_job::Column::Status.is_in(["assigned", "running"]))
+        .col_expr(pipeline_job::Column::Status, Expr::value(status))
+        .col_expr(pipeline_job::Column::ExitCode, Expr::value(exit_code))
+        .col_expr(pipeline_job::Column::FinishedAt, Expr::value(now))
+        .col_expr(
+            pipeline_job::Column::UpdatedAt,
+            Expr::value(job_updated_at_value(db, now)),
+        )
+        .col_expr(pipeline_job::Column::OutputsJson, Expr::value(outputs))
+        .exec(db)
+        .await
+        .context("db: finish assigned job")?;
+    Ok(result.rows_affected == 1)
+}
+
+/// The runner has stopped executing this assignment. Releasing the claim
+/// allows a user to rerun the canceled job without racing its old result.
+pub async fn release_canceled_assignment<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    runner_id: i64,
+) -> Result<bool> {
+    let result = pipeline_job::Entity::update_many()
+        .filter(pipeline_job::Column::Id.eq(id))
+        .filter(pipeline_job::Column::RunnerId.eq(runner_id))
+        .filter(pipeline_job::Column::Status.eq("canceled"))
+        .col_expr(
+            pipeline_job::Column::RunnerId,
+            Expr::value(Option::<i64>::None),
+        )
+        .exec(db)
+        .await
+        .context("db: release canceled assignment")?;
+    Ok(result.rows_affected == 1)
 }
 
 /// Status a job returns to when it is made runnable again, mirroring how it was
@@ -1298,6 +1482,25 @@ pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()
         .context("db: find stage for rerun")?
         .ok_or_else(|| anyhow::anyhow!("stage {} not found", stage_id))?;
     let pipeline_id = stage.pipeline_id;
+
+    // Also handle canceled assignments from before the watchdog could release
+    // them, including jobs whose runner was removed by an administrator.
+    let heartbeat_cutoff = chrono::Utc::now() - chrono::Duration::seconds(90);
+    for job in list_jobs_by_pipeline_on(&txn, pipeline_id).await? {
+        if let ("canceled", Some(runner_id)) = (job.status.as_str(), job.runner_id) {
+            let runner = crate::entities::runner::Entity::find_by_id(runner_id)
+                .one(&txn)
+                .await
+                .context("db: find runner for canceled job")?;
+            if runner.is_some_and(|runner| runner.last_seen_at >= heartbeat_cutoff) {
+                return Err(RerunRefused(
+                    "the runner has not confirmed that the canceled job stopped".into(),
+                )
+                .into());
+            }
+            release_canceled_assignment(&txn, job.id, runner_id).await?;
+        }
+    }
 
     let stages = stage_query(db)
         .filter(pipeline_stage::Column::PipelineId.eq(pipeline_id))
@@ -1488,41 +1691,44 @@ pub async fn find_active_pipelines_by_ref<C: ConnectionTrait>(
 pub async fn cancel_pipeline_chain(db: &DatabaseConnection, pipeline_id: i64) -> Result<bool> {
     let txn = db.begin().await.context("db: begin cancel pipeline")?;
     lock_sqlite_ci_writer(&txn).await?;
-    let pipeline_model = match get_pipeline_on(&txn, pipeline_id).await? {
-        Some(p) => p,
-        None => return Ok(false),
-    };
-
-    // Only cancel if still pending or running
-    if pipeline_model.status != "pending"
-        && pipeline_model.status != "running"
-        && pipeline_model.status != "manual"
-        && pipeline_model.status != "waiting_approval"
-    {
+    let now = chrono::Utc::now().naive_utc();
+    let updated = pipeline::Entity::update_many()
+        .filter(pipeline::Column::Id.eq(pipeline_id))
+        .filter(pipeline::Column::Status.is_in(ACTIVE_PIPELINE_STATUSES))
+        .col_expr(pipeline::Column::Status, Expr::value("canceled"))
+        .col_expr(pipeline::Column::FinishedAt, Expr::value(now))
+        .exec(&txn)
+        .await
+        .context("db: cancel pipeline")?;
+    if updated.rows_affected == 0 {
         return Ok(false);
     }
 
-    // Decode all affected rows before changing the pipeline or its children.
-    let stages = list_stages_by_pipeline_on(&txn, pipeline_id).await?;
-    let jobs = list_jobs_by_pipeline_on(&txn, pipeline_id).await?;
-    let now = Some(chrono::Utc::now().naive_utc());
-
-    // Cancel the pipeline
-    update_pipeline_status_on(&txn, pipeline_id, "canceled", None, now).await?;
-
-    // Cancel all stages that are not yet finished
-    for stage in &stages {
-        if stage.status != "success" && stage.status != "failed" && stage.status != "skipped" {
-            update_stage_status_on(&txn, stage.id, "canceled", None, now).await?;
-        }
-
-        // Cancel all jobs in this stage
-        for job in jobs.iter().filter(|job| job.stage_id == stage.id) {
-            if job.status != "success" && job.status != "failed" && job.status != "skipped" {
-                update_job_result_on(&txn, job.id, "canceled", None, None, None, now).await?;
-            }
-        }
-    }
+    pipeline_stage::Entity::update_many()
+        .filter(pipeline_stage::Column::PipelineId.eq(pipeline_id))
+        .filter(pipeline_stage::Column::Status.is_in(ACTIVE_PIPELINE_STATUSES))
+        .col_expr(pipeline_stage::Column::Status, Expr::value("canceled"))
+        .col_expr(pipeline_stage::Column::FinishedAt, Expr::value(now))
+        .exec(&txn)
+        .await
+        .context("db: cancel pipeline stages")?;
+    let stages = sea_orm::sea_query::Query::select()
+        .column(pipeline_stage::Column::Id)
+        .from(pipeline_stage::Entity)
+        .and_where(Expr::col(pipeline_stage::Column::PipelineId).eq(pipeline_id))
+        .take();
+    pipeline_job::Entity::update_many()
+        .filter(pipeline_job::Column::StageId.in_subquery(stages))
+        .filter(pipeline_job::Column::Status.is_in(ACTIVE_JOB_STATUSES))
+        .col_expr(pipeline_job::Column::Status, Expr::value("canceled"))
+        .col_expr(pipeline_job::Column::FinishedAt, Expr::value(now))
+        .col_expr(
+            pipeline_job::Column::UpdatedAt,
+            Expr::value(job_updated_at_value(db, now)),
+        )
+        .exec(&txn)
+        .await
+        .context("db: cancel pipeline jobs")?;
 
     txn.commit().await.context("db: commit cancel pipeline")?;
     Ok(true)
@@ -1550,7 +1756,7 @@ pub async fn update_pipeline_status<C: ConnectionTrait>(
     status: &str,
     started_at: Option<chrono::NaiveDateTime>,
     finished_at: Option<chrono::NaiveDateTime>,
-) -> Result<()> {
+) -> Result<bool> {
     update_pipeline_status_on(db, id, status, started_at, finished_at).await
 }
 

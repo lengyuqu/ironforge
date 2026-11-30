@@ -42,6 +42,7 @@ async fn dependency_finished_notices(
         .await
         .context("db: load dependent tasks")?;
     let mut notices = Vec::new();
+    let finished_key = finished.id.replace('-', "");
     for dependent in dependents {
         let Some(owner) = dependent.owner_session_id.clone() else {
             continue;
@@ -49,13 +50,16 @@ async fn dependency_finished_notices(
         if dependent.status == DONE {
             continue;
         }
+        // The uniqueness constraint identifies the source without task_id.
+        // Use the edge as the source: two UUIDs without hyphens fit in 64 bytes.
+        let dependent_key = dependent.id.replace('-', "");
         notices.push(NewNotice {
             repo_id: finished.repo_id,
             task_id: dependent.id.clone(),
             recipient_session_id: owner,
             kind: kind::DEPENDENCY_FINISHED,
             source_type: source::DEPENDENCY,
-            source_id: finished.id.clone(),
+            source_id: format!("{finished_key}{dependent_key}"),
             generation: finished.version,
             hint_json: serde_json::json!({
                 "dependency_task_id": finished.id,

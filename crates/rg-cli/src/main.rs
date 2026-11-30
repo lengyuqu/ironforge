@@ -2051,50 +2051,62 @@ async fn main() -> anyhow::Result<()> {
 
                 eprintln!("Got job {}: {}", job_id, job["name"].as_str().unwrap_or(""));
 
-                // 2. Start job
-                let _ = client
-                    .post(format!(
-                        "{}/api/v1/runners/{}/jobs/{}/start",
-                        server, runner_id, job_id
-                    ))
+                let job_url = format!("{server}/api/v1/runners/{runner_id}/jobs/{job_id}");
+                let started = client
+                    .post(format!("{job_url}/start"))
                     .header(header::AUTHORIZATION, &auth_header)
                     .send()
-                    .await;
+                    .await
+                    .is_ok_and(|response| response.status().is_success());
 
-                // 3. Execute job
                 let script_str = script.join("\n");
-                let (exit_code, log) = if let Some(img) = image {
-                    run_job_docker(img, &script_str).await
-                } else if host_runner_allowed() {
-                    run_job_local(&script_str).await
+                let container =
+                    image.map(|image| (image, rg_ci_isolation::process::container_name(job_id)));
+                let execution = async {
+                    if let Some((image, ref name)) = container {
+                        run_job_docker(image, &script_str, name).await
+                    } else if host_runner_allowed() {
+                        run_job_local(&script_str).await
+                    } else {
+                        (
+                            1,
+                            "job requests no container image and host execution is disabled; \
+                             set IRONFORGE_ALLOW_HOST_RUNNER=1 to run jobs directly on the \
+                             host shell (no isolation)"
+                                .to_string(),
+                        )
+                    }
+                };
+                let outcome = if started {
+                    tokio::select! {
+                        biased;
+                        _ = wait_for_external_job_stop(&client, &job_url, &auth_header) => None,
+                        result = execution => Some(result),
+                    }
                 } else {
-                    (
-                        1,
-                        "job requests no container image and host execution is disabled; \
-                         set IRONFORGE_ALLOW_HOST_RUNNER=1 to run jobs directly on the \
-                         host shell (no isolation)"
-                            .to_string(),
-                    )
+                    Some((-1, "Runner could not start the assigned job".to_string()))
+                };
+                let (status, exit_code) = if let Some((exit_code, log)) = outcome {
+                    let _ = client
+                        .post(format!("{job_url}/log"))
+                        .header(header::AUTHORIZATION, &auth_header)
+                        .body(log)
+                        .send()
+                        .await;
+
+                    let status = if exit_code == 0 { "success" } else { "failure" };
+                    (status, exit_code)
+                } else {
+                    if let Some((_, ref name)) = container {
+                        if !rg_ci_isolation::process::remove_container(name).await {
+                            anyhow::bail!("could not confirm canceled container {name} stopped");
+                        }
+                    }
+                    ("canceled", -1)
                 };
 
-                // 4. Upload log
                 let _ = client
-                    .post(format!(
-                        "{}/api/v1/runners/{}/jobs/{}/log",
-                        server, runner_id, job_id
-                    ))
-                    .header(header::AUTHORIZATION, &auth_header)
-                    .body(log.clone())
-                    .send()
-                    .await;
-
-                // 5. Finish job
-                let status = if exit_code == 0 { "success" } else { "failure" };
-                let _ = client
-                    .post(format!(
-                        "{}/api/v1/runners/{}/jobs/{}/finish",
-                        server, runner_id, job_id
-                    ))
+                    .post(format!("{job_url}/finish"))
                     .header(header::AUTHORIZATION, &auth_header)
                     .json(&serde_json::json!({"status": status, "exit_code": exit_code}))
                     .send()
@@ -2847,14 +2859,27 @@ async fn run_serve(
     };
 
     let http_handle = tokio::spawn(async move {
-        if let Err(e) = rg_http::run(http_config).await {
-            tracing::error!("HTTP server error: {:#}", e);
-        }
-    });
-
-    let _ssh_handle = tokio::spawn(async move {
-        if let Err(e) = rg_ssh::start_ssh_server(ssh_config).await {
-            tracing::error!("SSH server error (HTTP unaffected): {:#}", e);
+        let start_ssh = |state| {
+            tokio::spawn(async move {
+                let post_push = move |push: rg_ssh::CompletedPush| {
+                    rg_http::spawn_post_push_hooks(
+                        &state,
+                        &push.owner,
+                        &push.repo,
+                        push.repo_path,
+                        push.ref_updates,
+                        push.actor_id,
+                        Vec::new(),
+                    );
+                };
+                if let Err(e) = rg_ssh::start_ssh_server_with_post_push(ssh_config, post_push).await
+                {
+                    tracing::error!("SSH server error (HTTP unaffected): {e:#}");
+                }
+            });
+        };
+        if let Err(e) = rg_http::run_with_state(http_config, start_ssh).await {
+            tracing::error!("HTTP server error: {e:#}");
         }
     });
 
@@ -2867,22 +2892,48 @@ async fn run_serve(
     Ok(())
 }
 
+async fn wait_for_external_job_stop(client: &reqwest::Client, job_url: &str, auth_header: &str) {
+    let url = format!("{job_url}/start");
+    loop {
+        if let Ok(response) = client
+            .get(&url)
+            .header(reqwest::header::AUTHORIZATION, auth_header)
+            .timeout(std::time::Duration::from_secs(3))
+            .send()
+            .await
+        {
+            match response.status() {
+                reqwest::StatusCode::CONFLICT
+                | reqwest::StatusCode::FORBIDDEN
+                | reqwest::StatusCode::UNAUTHORIZED => return,
+                reqwest::StatusCode::NOT_FOUND | reqwest::StatusCode::METHOD_NOT_ALLOWED => {
+                    // Older servers only expose POST on this path.
+                    std::future::pending::<()>().await;
+                }
+                _ => {}
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 /// Execute a job script locally via platform-appropriate shell.
 async fn run_job_local(script: &str) -> (i32, String) {
     #[cfg(unix)]
-    let output = tokio::process::Command::new("sh")
-        .arg("-c")
-        .arg(script)
-        .output()
-        .await;
+    let mut command = {
+        let mut command = tokio::process::Command::new("sh");
+        command.args(["-c", script]);
+        command
+    };
 
     #[cfg(windows)]
-    let output = tokio::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .output()
-        .await;
+    let mut command = {
+        let mut command = tokio::process::Command::new("powershell.exe");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", script]);
+        command
+    };
 
-    match output {
+    match rg_ci_isolation::process::job_output(&mut command).await {
         Ok(o) => {
             let code = o.status.code().unwrap_or(-1);
             let mut log = String::new();
@@ -2918,10 +2969,11 @@ fn host_runner_allowed() -> bool {
 /// on the host shell just because the Docker daemon is down. The other two
 /// runners (the `rg-ci` PipelineRunner and the `rg-runner` daemon) already
 /// behave this way — this inline runner was the odd one out.
-async fn run_job_docker(image: &str, script: &str) -> (i32, String) {
+async fn run_job_docker(image: &str, script: &str, name: &str) -> (i32, String) {
     // Check if Docker is available
     let docker_check = tokio::process::Command::new("docker")
         .arg("info")
+        .kill_on_drop(true)
         .output()
         .await;
 
@@ -2954,7 +3006,12 @@ async fn run_job_docker(image: &str, script: &str) -> (i32, String) {
 
     // Same resource/capability limits as the server-side runners: drop all
     // capabilities, no-new-privileges, memory/cpu/pid caps.
-    let mut args: Vec<String> = vec!["run".to_string(), "--rm".to_string()];
+    let mut args: Vec<String> = vec![
+        "run".to_string(),
+        "--rm".to_string(),
+        "--name".to_string(),
+        name.to_string(),
+    ];
     args.extend(rg_ci_isolation::DockerLimits::default().hardening_args());
     // `--` ends option parsing so the validated image cannot be mistaken for a
     // flag even if a future Docker version accepts new options.
@@ -2966,10 +3023,9 @@ async fn run_job_docker(image: &str, script: &str) -> (i32, String) {
         script.to_string(),
     ]);
 
-    let output = tokio::process::Command::new("docker")
-        .args(&args)
-        .output()
-        .await;
+    let mut command = tokio::process::Command::new("docker");
+    command.args(&args);
+    let output = rg_ci_isolation::process::job_output(&mut command).await;
 
     match output {
         Ok(o) => {

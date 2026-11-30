@@ -192,6 +192,14 @@ pub struct HttpServerConfig {
 
 /// Start the HTTP server and run forever.
 pub async fn run(config: HttpServerConfig) -> Result<()> {
+    run_with_state(config, |_| {}).await
+}
+
+/// Start the HTTP server and pass the initialized state to a companion transport.
+pub async fn run_with_state(
+    config: HttpServerConfig,
+    on_state: impl FnOnce(AppState) + Send,
+) -> Result<()> {
     let rate_limiter = rate_limit::RateLimiter::with_trusted_proxies(
         config.rate_limit_max,
         config.rate_limit_window_secs,
@@ -271,6 +279,7 @@ pub async fn run(config: HttpServerConfig) -> Result<()> {
     };
 
     let app = create_router(state.clone(), rate_limiter.clone());
+    on_state(state.clone());
 
     tokio::spawn(rg_core::task_supervisor::supervise(
         "repo_events.cleanup",
@@ -656,7 +665,7 @@ fn build_routes(
         .route("/runners/{id}/jobs/poll", get(api::runners::poll_job))
         .route(
             "/runners/{id}/jobs/{job_id}/start",
-            post(api::runners::start_job),
+            post(api::runners::start_job).get(api::runners::job_execution_status),
         )
         .route(
             "/runners/{id}/jobs/{job_id}/log",
@@ -3253,7 +3262,7 @@ async fn handle_git_receive_pack(
         let repo_path = repo_path.clone();
         let headers = headers.clone();
         let actor = actor_id;
-        move |refname: String| -> std::pin::Pin<
+        move |refname: String, expected_sha: Option<String>| -> std::pin::Pin<
                 Box<dyn std::future::Future<Output = Result<(), String>> + Send>,
             > {
                 let db = db.clone();
@@ -3267,7 +3276,7 @@ async fn handle_git_receive_pack(
                         .unwrap_or(&refname)
                         .to_string();
                     match rg_core::repo::branch::delete_branch(
-                        &db, &repo, &repo_path, &branch, None, false,
+                        &db, &repo, &repo_path, &branch, expected_sha.as_deref(), false,
                     )
                     .await
                     {
@@ -3512,10 +3521,9 @@ async fn record_secret_scan_events(
 }
 
 /// Run the post-push hooks (PR head sync, CI, webhooks, event log) for ref
-/// updates that were already applied, in a background task. A push over git and a
-/// file commit through the REST API both end here, so a branch moved either way
-/// has the same effects.
-pub(crate) fn spawn_post_push_hooks(
+/// updates that were already applied. Git pushes over HTTP and SSH and REST
+/// file commits share the same post-push processing.
+pub fn spawn_post_push_hooks(
     state: &AppState,
     owner: &str,
     repo: &str,

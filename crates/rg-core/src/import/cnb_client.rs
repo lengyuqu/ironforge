@@ -52,6 +52,11 @@ impl CnbRepo {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct CnbRepoInfo {
+    visibility_level: String,
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct CnbUser {
     pub username: String,
@@ -386,6 +391,11 @@ impl CnbClient {
             all.extend(batch);
         }
         Ok(dedupe_by_number(all, |issue| issue.number.clone()))
+    }
+
+    pub async fn is_public(&self, repo: &CnbRepo) -> Result<bool> {
+        let info: CnbRepoInfo = self.get_json(&format!("/{}", repo.path())).await?;
+        Ok(info.visibility_level == "Public")
     }
 
     /// Fetch one issue, which is where its `body` lives.

@@ -6,8 +6,10 @@
 //! production code uses (`<repo parent>/.ironforge/actions`).
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use rg_ci::{trigger_pipeline, TriggerPipelineParams};
+use rg_db::ops::pipeline_ops as pipelines;
 use rg_db::sea_orm::{NotSet, Set};
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -139,6 +141,166 @@ async fn trigger(
         external_url: None,
     })
     .await
+}
+
+#[tokio::test]
+async fn native_pipeline_without_stages_runs_the_default_job() {
+    let root = tempfile::tempdir().unwrap();
+    let (repo, sha) = seed_repository(
+        root.path(),
+        &[(
+            ".ironforge-ci.yml",
+            "build:\n  script: [echo default-stage-ran]\n",
+        )],
+    );
+    let db = database(root.path()).await;
+    let repo_id = create_repo_row(&db, root.path()).await;
+    let id = trigger_pipeline(TriggerPipelineParams {
+        db: &db,
+        repo_path: &repo,
+        repo_id,
+        commit_sha: &sha,
+        ref_name: "refs/heads/main",
+        trigger_type: "push",
+        triggered_by: None,
+        docker_enabled: false,
+        external_runners: false,
+        allow_host_execution: true,
+        jwt_secret: None,
+        external_url: None,
+    })
+    .await
+    .unwrap();
+    let stages = pipelines::list_stages_by_pipeline(&db, id).await.unwrap();
+    assert_eq!(stages.len(), 1);
+    assert_eq!(stages[0].name, "default");
+
+    let job = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let pipeline = pipelines::get_pipeline(&db, id).await.unwrap().unwrap();
+            if pipeline.finished_at.is_some() {
+                assert_eq!(pipeline.status, "success");
+                break pipelines::list_jobs_by_pipeline(&db, id)
+                    .await
+                    .unwrap()
+                    .remove(0);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("embedded runner never finished");
+    assert_eq!(job.status, "success");
+    assert!(job.log.unwrap().contains("default-stage-ran"));
+}
+
+#[tokio::test]
+async fn invalid_stage_layout_cannot_create_a_green_empty_pipeline() {
+    let db_root = tempfile::tempdir().unwrap();
+    let db = database(db_root.path()).await;
+    let repo_id = create_repo_row(&db, db_root.path()).await;
+    for (config, message) in [
+        ("stages: [test]\n", "declares no jobs"),
+        (
+            "stages: [test]\nbuild:\n  stage: missing\n  script: [echo build]\n",
+            "references undeclared stage",
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (repo, sha) = seed_repository(root.path(), &[(".ironforge-ci.yml", config)]);
+        let error = trigger(&db, repo_id, &repo, &sha).await.unwrap_err();
+        assert!(error.to_string().contains(message), "{error:#}");
+        assert!(pipelines::list_by_repo_and_commit(&db, repo_id, &sha, 10)
+            .await
+            .unwrap()
+            .is_empty());
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn embedded_cancel_stops_the_running_process_tree_and_preserves_a_reopened_pipeline() {
+    let root = tempfile::tempdir().unwrap();
+    let marker_dir = serde_json::to_string(&root.path().to_str().unwrap()).unwrap();
+    let config = format!(
+        r#"stages: [build, later]
+build:
+  stage: build
+  script:
+    - sh -c 'touch "$MARKER_DIR/started"; sleep 3; touch "$MARKER_DIR/late"'
+    - touch "$MARKER_DIR/continued"
+  variables:
+    MARKER_DIR: {marker_dir}
+later:
+  stage: later
+  script:
+    - echo later
+"#
+    );
+    let (repo, sha) = seed_repository(root.path(), &[(".ironforge-ci.yml", &config)]);
+    let db = database(root.path()).await;
+    let repo_id = create_repo_row(&db, root.path()).await;
+    let id = trigger_pipeline(TriggerPipelineParams {
+        db: &db,
+        repo_path: &repo,
+        repo_id,
+        commit_sha: &sha,
+        ref_name: "refs/heads/main",
+        trigger_type: "push",
+        triggered_by: None,
+        docker_enabled: false,
+        external_runners: false,
+        allow_host_execution: true,
+        jwt_secret: None,
+        external_url: None,
+    })
+    .await
+    .unwrap();
+
+    let started = root.path().join("started");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while !started.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("real job script never started");
+    assert!(pipelines::cancel_pipeline_chain(&db, id).await.unwrap());
+    let jobs = pipelines::list_jobs_by_pipeline(&db, id).await.unwrap();
+    assert_eq!(jobs.len(), 2);
+    assert!(jobs.iter().all(|job| job.status == "canceled"));
+
+    // Reopen while the worker can still be waiting for its process. The
+    // worker from the canceled run must neither finish nor claim these jobs.
+    let job = jobs.iter().find(|job| job.name == "build").unwrap();
+    pipelines::rerun_failed_job(&db, job.id).await.unwrap();
+    let workspace = root
+        .path()
+        .join("_ci_workspaces")
+        .join(repo_id.to_string())
+        .join(id.to_string());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while workspace.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("canceled runner did not exit and release its workspace");
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(!root.path().join("late").exists(), "child command survived");
+    assert!(!root.path().join("continued").exists(), "script continued");
+    let pipeline = pipelines::get_pipeline(&db, id).await.unwrap().unwrap();
+    assert_eq!(pipeline.status, "pending");
+    assert!(pipelines::list_stages_by_pipeline(&db, id)
+        .await
+        .unwrap()
+        .into_iter()
+        .all(|stage| stage.status == "pending"));
+    assert!(pipelines::list_jobs_by_pipeline(&db, id)
+        .await
+        .unwrap()
+        .into_iter()
+        .all(|job| job.status == "pending"));
 }
 
 /// A workflow with a repository-local composite Action and a cached remote

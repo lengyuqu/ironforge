@@ -22,8 +22,8 @@ pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<ci_en
         .await
         .context("db: find CI environment")
 }
-pub async fn find_by_name(
-    db: &DatabaseConnection,
+pub async fn find_by_name<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     name: &str,
 ) -> Result<Option<ci_environment::Model>> {
@@ -54,8 +54,8 @@ pub async fn delete(db: &DatabaseConnection, id: i64) -> Result<()> {
     Ok(())
 }
 
-pub async fn attach_job(
-    db: &DatabaseConnection,
+pub async fn attach_job<C: ConnectionTrait>(
+    db: &C,
     job_id: i64,
     environment: Option<&ci_environment::Model>,
     environment_name: &str,

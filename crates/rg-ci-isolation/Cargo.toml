@@ -8,6 +8,7 @@ repository.workspace = true
 
 [dependencies]
 anyhow = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
 
 # `getuid`/`getgid` for the default `--user`. Declared here rather than in

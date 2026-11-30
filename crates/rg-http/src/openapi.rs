@@ -412,6 +412,7 @@ pub struct PaginatedRepoResponse {
         crate::api::runners::deregister,
         crate::api::runners::heartbeat,
         crate::api::runners::poll_job,
+        crate::api::runners::job_execution_status,
         crate::api::runners::start_job,
         crate::api::runners::upload_log,
         crate::api::runners::finish_job,

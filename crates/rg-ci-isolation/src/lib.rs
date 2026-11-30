@@ -27,6 +27,8 @@ use std::sync::Once;
 
 use anyhow::{bail, Result};
 
+pub mod process;
+
 /// Overrides the user the job container runs as.
 ///
 /// - unset / empty — run as the calling process's `uid:gid` (the default)

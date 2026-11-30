@@ -21,7 +21,7 @@ use crate::AppState;
 /// Request body for starting a new import.
 #[derive(Deserialize, ToSchema)]
 pub struct StartImportRequest {
-    /// Source platform: "github", "gitlab", "gitea", or "git"
+    /// Source platform: "github", "gitlab", "gitea", "cnb", or "git"
     pub platform: String,
     /// Source repository URL (e.g., https://github.com/user/repo)
     pub source_url: String,
@@ -71,6 +71,8 @@ fn default_true() -> bool {
         (status = 201, description = "Import started", body = serde_json::Value),
         (status = 400, description = "Bad request", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Import target is not writable", body = serde_json::Value),
+        (status = 404, description = "Target namespace not found", body = serde_json::Value),
     ),
 )]
 pub async fn start_import(

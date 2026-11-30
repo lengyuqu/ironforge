@@ -305,22 +305,13 @@ pub async fn poll_job(
             .await
             {
                 Ok(Some(job)) => {
-                    // Found a job — assign it to this runner
-                    if let Err(e) =
-                        rg_db::ops::pipeline_ops::assign_job(&state.db, job.id, runner_id).await
-                    {
-                        eprintln!("[poll_job] failed to assign job {}: {}", job.id, e);
-                        tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                        continue;
-                    }
-                    // Mark job as assigned
-                    let now = Some(chrono::Utc::now().naive_utc());
-                    if let Err(e) = rg_db::ops::pipeline_ops::update_job_result(
-                        &state.db, job.id, "assigned", None, None, now, None,
-                    )
-                    .await
-                    {
-                        tracing::error!(job_id = job.id, error = %e, "Failed to update job result to assigned");
+                    match rg_db::ops::pipeline_ops::assign_job(&state.db, job.id, runner_id).await {
+                        Ok(true) => {}
+                        Ok(false) => continue,
+                        Err(error) => {
+                            tracing::error!(job_id = job.id, %error, "failed to claim runner job");
+                            return Err(AppError::internal(error).into_response());
+                        }
                     }
 
                     // Fetch stage to get pipeline_id
@@ -476,6 +467,38 @@ pub async fn poll_job(
     }
 }
 
+/// Check whether this runner should continue its assigned job.
+#[utoipa::path(
+    get,
+    path = "/runners/{id}/jobs/{job_id}/start",
+    tag = "Runners",
+    params(
+        ("id" = i64, Path, description = "Runner ID"),
+        ("job_id" = i64, Path, description = "Job ID"),
+    ),
+    responses(
+        (status = 204, description = "Job remains active"),
+        (status = 401, description = "Runner token required"),
+        (status = 403, description = "Job is no longer assigned to this runner"),
+        (status = 409, description = "Job is no longer active"),
+    ),
+)]
+pub async fn job_execution_status(
+    State(state): State<AppState>,
+    Path((runner_id, job_id)): Path<(i64, i64)>,
+) -> impl IntoResponse {
+    match rg_db::ops::pipeline_ops::get_job(&state.db, job_id).await {
+        Ok(Some(job)) if job.runner_id != Some(runner_id) => {
+            AppError::forbidden("job not assigned to this runner").into_response()
+        }
+        Ok(Some(job)) if matches!(job.status.as_str(), "assigned" | "running") => {
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Ok(_) => AppError::conflict("job is no longer active").into_response(),
+        Err(error) => AppError::internal(error).into_response(),
+    }
+}
+
 /// POST /api/v1/runners/:id/jobs/:job_id/start
 /// Notify server that the runner has started executing a job.
 #[utoipa::path(
@@ -512,14 +535,15 @@ pub async fn start_job(
         return AppError::forbidden("job not assigned to this runner").into_response();
     }
 
-    let now = Some(chrono::Utc::now().naive_utc());
-    if let Err(e) = rg_db::ops::pipeline_ops::update_job_result(
-        &state.db, job_id, "running", None, None, now, None,
-    )
-    .await
-    {
-        tracing::error!(%e, "start_job: update_job_result failed");
-        return AppError::internal(e).into_response();
+    match rg_db::ops::pipeline_ops::start_assigned_job(&state.db, job_id, runner_id).await {
+        Ok(true) => {}
+        Ok(false) if job.status == "running" => {
+            return job_execution_status(State(state), Path((runner_id, job_id)))
+                .await
+                .into_response();
+        }
+        Ok(false) => return AppError::conflict("job is no longer assigned").into_response(),
+        Err(error) => return AppError::internal(error).into_response(),
     }
 
     // Mark runner as busy
@@ -886,40 +910,57 @@ pub async fn finish_job(
         return AppError::forbidden("job not assigned to this runner").into_response();
     }
 
-    let now = Some(chrono::Utc::now().naive_utc());
-    // log is managed via upload_log; not updated on finish
-    if let Err(e) = rg_db::ops::pipeline_ops::update_job_result(
-        &state.db,
-        job_id,
-        &req.status,
-        Some(req.exit_code),
-        None,
-        None,
-        now,
-    )
-    .await
-    {
-        tracing::error!(%e, "finish_job: update_job_result failed");
-        return AppError::internal(e).into_response();
-    }
-
-    // Outputs are stored whatever the status: a failed job's partial values are
-    // exactly what an `always()` cleanup job in a later stage needs.
-    if let Some(outputs) = req.outputs {
-        if !outputs.is_empty() {
-            match serde_json::to_string(&outputs) {
-                Ok(json) => {
-                    if let Err(e) =
-                        rg_db::ops::pipeline_ops::set_job_outputs(&state.db, job_id, &json).await
-                    {
-                        // Not fatal: the job itself is already recorded, and
-                        // losing outputs is a smaller harm than losing the result.
-                        tracing::error!(%e, job_id, "finish_job: storing outputs failed");
-                    }
-                }
-                Err(e) => tracing::error!(%e, job_id, "finish_job: serializing outputs failed"),
+    let finished = match req.status.as_str() {
+        "success" | "failure" | "failed" | "error" => {
+            let outputs = match req
+                .outputs
+                .filter(|outputs| !outputs.is_empty())
+                .map(|outputs| serde_json::to_string(&outputs))
+                .transpose()
+            {
+                Ok(outputs) => outputs,
+                Err(error) => return AppError::internal(error).into_response(),
+            };
+            match rg_db::ops::pipeline_ops::finish_assigned_job(
+                &state.db,
+                job_id,
+                runner_id,
+                &req.status,
+                req.exit_code,
+                outputs,
+            )
+            .await
+            {
+                Ok(finished) => finished,
+                Err(error) => return AppError::internal(error).into_response(),
             }
         }
+        "canceled" => false,
+        _ => return AppError::bad_request("invalid job result status").into_response(),
+    };
+
+    if !finished {
+        // An upgraded runner acknowledges cancellation after terminating the job.
+        // A legacy runner's late result also releases the assignment, without
+        // allowing it to overwrite the canceled status, exit code, or outputs.
+        match rg_db::ops::pipeline_ops::release_canceled_assignment(&state.db, job_id, runner_id)
+            .await
+        {
+            Ok(true) => {
+                if let Err(error) =
+                    rg_db::ops::runner_ops::update_status(&state.db, runner_id, "online").await
+                {
+                    tracing::error!(runner_id, %error, "failed to release runner after cancellation");
+                }
+            }
+            Ok(false) => {}
+            Err(error) => return AppError::internal(error).into_response(),
+        }
+        return if req.status == "canceled" {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            AppError::conflict("job is no longer active").into_response()
+        };
     }
 
     // Mark runner as online (ready for next job)

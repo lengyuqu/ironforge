@@ -22,6 +22,11 @@ pub struct GitLabProject {
     pub path_with_namespace: String,
     pub description: Option<String>,
     pub visibility: String,
+    pub repository_access_level: Option<String>,
+    pub issues_access_level: Option<String>,
+    pub merge_requests_access_level: Option<String>,
+    pub wiki_access_level: Option<String>,
+    pub releases_access_level: Option<String>,
     pub default_branch: String,
     pub web_url: String,
     pub http_url_to_repo: String,
@@ -175,10 +180,12 @@ impl GitLabClient {
         // (what `POST /oauth/token` returns) is rejected by it with a bare 401,
         // while `Authorization: Bearer` accepts both — so this uses the form
         // that works with either kind of credential.
-        headers.insert(
-            header::AUTHORIZATION,
-            header::HeaderValue::from_str(&format!("Bearer {token}")).expect("invalid token"),
-        );
+        if !token.is_empty() {
+            headers.insert(
+                header::AUTHORIZATION,
+                header::HeaderValue::from_str(&format!("Bearer {token}")).expect("invalid token"),
+            );
+        }
 
         let client = Client::builder()
             .default_headers(headers)

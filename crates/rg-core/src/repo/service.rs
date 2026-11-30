@@ -946,7 +946,7 @@ pub fn deleted_repo_retention() -> chrono::Duration {
 /// Process-wide guard for operations that move or create repository
 /// directories. Without it a create racing another create (or a delete) can
 /// quarantine or remove a directory the other side has just made.
-fn lifecycle_lock() -> &'static tokio::sync::Mutex<()> {
+pub(crate) fn lifecycle_lock() -> &'static tokio::sync::Mutex<()> {
     static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
