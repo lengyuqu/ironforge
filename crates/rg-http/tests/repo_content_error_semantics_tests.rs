@@ -48,24 +48,27 @@ async fn configured_default_branch_is_browsable_with_an_unborn_legacy_head() {
         .await;
     assert_eq!(status, StatusCode::OK);
     std::fs::write(&head, "ref: refs/heads/legacy-unborn\n").unwrap();
-    assert!(std::process::Command::new("git")
-        .arg("--git-dir")
-        .arg(head.parent().unwrap())
-        .args([
-            "-c",
-            "user.name=Repository Fixture",
-            "-c",
-            "user.email=fixture@example.test",
-            "tag",
-            "-a",
-            "workflow-tag",
-            "-m",
-            "Workflow fixture",
-            "refs/heads/trunk",
-        ])
-        .status()
+    rg_git::cli_gateway::global_gateway()
+        .as_ref()
         .unwrap()
-        .success());
+        .run_or_bail(
+            &[
+                "--git-dir",
+                head.parent().unwrap().to_str().unwrap(),
+                "-c",
+                "user.name=Repository Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "tag",
+                "-a",
+                "workflow-tag",
+                "-m",
+                "Workflow fixture",
+                "refs/heads/trunk",
+            ],
+            None,
+        )
+        .unwrap();
 
     for (endpoint, expected) in [
         ("tree", "README.md"),

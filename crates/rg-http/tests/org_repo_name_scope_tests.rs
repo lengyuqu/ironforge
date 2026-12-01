@@ -98,14 +98,14 @@ async fn creating_an_org_repo_commits_all_selected_gitignore_templates() {
         .unwrap();
     assert_eq!(response.status(), 201);
 
-    let gitignore = std::process::Command::new("git")
-        .arg("--git-dir")
-        .arg(repo_root.join("template-team/combined-ignore.git"))
-        .args(["show", "HEAD:.gitignore"])
-        .output()
-        .unwrap();
-    assert!(gitignore.status.success());
-    let content = String::from_utf8(gitignore.stdout).unwrap();
+    let (_, gitignore) = rg_git::ops::blob_at(
+        &repo_root.join("template-team/combined-ignore.git"),
+        "HEAD",
+        ".gitignore",
+    )
+    .unwrap()
+    .unwrap();
+    let content = String::from_utf8(gitignore).unwrap();
     assert_eq!(
         content.lines().filter(|line| *line == "/target/").count(),
         1
