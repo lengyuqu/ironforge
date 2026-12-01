@@ -178,6 +178,7 @@ export interface BlameResult {
 export interface BlobContent {
   path: string;
   sha: string;
+  commit_sha?: string;
   size: number;
   content: string;
   encoding: string; // "utf-8" | "base64"

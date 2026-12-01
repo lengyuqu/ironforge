@@ -4,7 +4,7 @@
   // Copy actions are self-contained clipboard operations.
   import { browser } from '$app/environment';
   import { createT } from '$lib/i18n';
-  import { buildBlobHref, buildHistoryHref } from '$lib/utils/repoUrls';
+  import { buildBlobHref, buildEditHref, buildHistoryHref } from '$lib/utils/repoUrls';
 
   interface Props {
     owner: string;
@@ -19,6 +19,8 @@
     canDelete?: boolean;
     viewMode: 'rendered' | 'source';
     sha?: string;
+    commitSha?: string;
+    lineHash?: string;
     blameActive?: boolean;
     onToggleView: () => void;
     onToggleBlame?: () => void;
@@ -38,6 +40,8 @@
     canDelete = true,
     viewMode,
     sha,
+    commitSha,
+    lineHash = '',
     blameActive = false,
     onToggleView,
     onToggleBlame,
@@ -48,16 +52,7 @@
 
   let copyStatus = $state('');
 
-  const editHref = $derived.by(() => {
-    const params = new URLSearchParams();
-    if (sha) params.set('sha', sha);
-    if (ref) params.set('ref', ref);
-    const qs = params.toString();
-    return `/${owner}/${repo}/edit/${filePath
-      .split('/')
-      .map(encodeURIComponent)
-      .join('/')}${qs ? `?${qs}` : ''}`;
-  });
+  const editHref = $derived(buildEditHref(owner, repo, ref, filePath, sha));
 
   function formatFileSize(value: number) {
     if (value < 1024) return value + t('repo.file_size.b');
@@ -81,8 +76,8 @@
     copyText(filePath, t('repo.blob.copied'));
   }
 
-  function copyLink() {
-    const href = buildBlobHref(owner, repo, ref, filePath);
+  function copyLink(gitRef: string) {
+    const href = buildBlobHref(owner, repo, gitRef, filePath) + lineHash;
     const absolute = browser ? `${window.location.origin}${href}` : href;
     copyText(absolute, t('repo.blob.copied'));
   }
@@ -120,9 +115,14 @@
     <button type="button" class="btn-outline btn-sm" onclick={copyPath}>
       {t('repo.blob.copy_path')}
     </button>
-    <button type="button" class="btn-outline btn-sm" onclick={copyLink}>
+    <button type="button" class="btn-outline btn-sm" onclick={() => copyLink(ref)}>
       {t('repo.blob.copy_link')}
     </button>
+    {#if commitSha}
+      <button type="button" class="btn-outline btn-sm" onclick={() => copyLink(commitSha)}>
+        {t('repo.blob.copy_permalink')}
+      </button>
+    {/if}
     {#if canEdit}
       <a href={editHref} class="btn-outline btn-sm">
         {t('repo.edit_file')}
@@ -141,7 +141,7 @@
 </div>
 
 {#if copyStatus}
-  <div class="copy-status">{copyStatus}</div>
+  <div class="copy-status" role="status">{copyStatus}</div>
 {/if}
 
 <style>

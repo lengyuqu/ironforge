@@ -42,11 +42,12 @@ async fn configured_default_branch_is_browsable_with_an_unborn_legacy_head() {
         "ref: refs/heads/trunk"
     );
     let path = "/repos/branchowner/branchrepo";
-    let (status, _) = app
+    let (status, initialized) = app
         .post(&format!("{path}/contents/README.md"), &owner,
             json!({"branch":"trunk", "message":"Initialize trunk", "content":"Repository workflow"}))
         .await;
     assert_eq!(status, StatusCode::OK);
+    let initialized: Value = serde_json::from_str(&initialized).unwrap();
     std::fs::write(&head, "ref: refs/heads/legacy-unborn\n").unwrap();
     rg_git::cli_gateway::global_gateway()
         .as_ref()
@@ -87,6 +88,11 @@ async fn configured_default_branch_is_browsable_with_an_unborn_legacy_head() {
             .await;
         assert_eq!(status, StatusCode::OK, "tag {endpoint}: {body}");
         assert!(body.contains(expected), "tag {endpoint}: {body}");
+        if endpoint.starts_with("blob/") {
+            let blob: Value = serde_json::from_str(&body).unwrap();
+            assert_eq!(blob["commit_sha"], initialized["commit_sha"]);
+            assert_ne!(blob["sha"], blob["commit_sha"]);
+        }
     }
     let archive = app
         .client

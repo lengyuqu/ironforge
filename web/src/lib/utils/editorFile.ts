@@ -94,3 +94,10 @@ export function isConflictError(message: string): boolean {
   const normalized = message.toLowerCase();
   return normalized.includes('sha mismatch') || normalized.includes('conflict');
 }
+
+/** Split code into actual source lines, including blank lines before the final newline. */
+export function splitSourceLines(content: string): string[] {
+  const lines = content.split('\n');
+  if (lines.at(-1) === '') lines.pop();
+  return lines;
+}

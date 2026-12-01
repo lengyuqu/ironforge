@@ -3,9 +3,10 @@
   // code with line numbers + selective highlight.js, binary or empty placeholders.
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { createT } from '$lib/i18n';
-  import { languageFromPath } from '$lib/utils/editorFile';
+  import { languageFromPath, splitSourceLines } from '$lib/utils/editorFile';
   import { highlightCodeToLines } from '$lib/utils/highlight';
   import { renderMarkdown } from '$lib/utils/markdown';
+  import type { FileLineRange } from '$lib/utils/repoUrls';
   import type { BlobContent } from '$lib/types/entities';
 
   interface Props {
@@ -15,15 +16,15 @@
     isMarkdown: boolean;
     viewMode: 'rendered' | 'source';
     resolveLink?: (href: string) => string;
+    selectedLines?: FileLineRange | null;
+    onSelectLine?: (event: MouseEvent, line: number) => void;
   }
 
-  let { blob, filePath, isText, isMarkdown, viewMode, resolveLink }: Props = $props();
+  let { blob, filePath, isText, isMarkdown, viewMode, resolveLink, selectedLines, onSelectLine }: Props = $props();
 
   const t = createT();
 
-  const contentLines = $derived(
-    isText && blob ? blob.content.split('\n').map((line, i) => ({ num: i + 1, text: line })) : []
-  );
+  const contentLines = $derived(isText ? splitSourceLines(blob.content) : []);
 
   const renderedMarkdown = $derived(
     isMarkdown && isText && blob?.content ? renderMarkdown(blob.content, resolveLink) : ''
@@ -31,7 +32,12 @@
 
   const lang = $derived(languageFromPath(filePath));
   let highlightedLines = $state<string[] | null>(null);
+  let table = $state<HTMLTableElement>();
   let highlightRequestId = 0;
+
+  $effect(() => {
+    if (selectedLines) table?.querySelector(`#L${selectedLines.start}`)?.scrollIntoView({ block: 'nearest' });
+  });
 
   $effect(() => {
     const content = blob?.content;
@@ -64,13 +70,18 @@
     </div>
   {:else if blob.content}
     <div class="code-view">
-      <table class="code-table">
+      <table class="code-table" bind:this={table}>
         <tbody>
-          {#each contentLines as line, index (line.num)}
-            <tr>
-              <td class="line-number">{line.num}</td>
+          {#each contentLines as line, index (index)}
+            {@const number = index + 1}
+            <tr id={`L${number}`} class:line-selected={selectedLines && number >= selectedLines.start && number <= selectedLines.end}>
+              <td class="line-number">
+                <a href={`#L${number}`} aria-label={t('repo.blob.line_link', { line: number })}
+                  aria-current={number === selectedLines?.start ? 'location' : undefined}
+                  onclick={(event) => onSelectLine?.(event, number)}>{number}</a>
+              </td>
               <td class="line-content">
-                <code class="hljs hljs-code {lang ? `language-${lang}` : ''}">{#if highlightedLines && highlightedLines[index] !== undefined}{@html highlightedLines[index] || ' '}{:else}{line.text || ' '}{/if}</code>
+                <code class="hljs hljs-code {lang ? `language-${lang}` : ''}">{#if highlightedLines && highlightedLines[index] !== undefined}{@html highlightedLines[index] || ' '}{:else}{line || ' '}{/if}</code>
               </td>
             </tr>
           {/each}
@@ -105,6 +116,10 @@
     background: rgba(128, 128, 128, 0.05);
   }
 
+  .code-table tr.line-selected {
+    background: var(--accent-subtle);
+  }
+
   .line-number {
     padding: 0 12px 0 16px;
     text-align: right;
@@ -116,6 +131,9 @@
     vertical-align: top;
     width: 1%;
   }
+
+  .line-number a { color: inherit; }
+  .line-number a:hover, .line-number a[aria-current='location'] { color: var(--accent); }
 
   .line-content {
     padding: 0 16px;

@@ -139,8 +139,8 @@ export const repos = {
   tree: (owner: string, repo: string, ref?: string, path?: string) => {
     return request<{ entries: RepoTreeEntry[] }>(`/repos/${owner}/${repo}/tree${qs({ ref, path })}`);
   },
-  blob: (owner: string, repo: string, path: string, ref?: string) => {
-    return request<BlobContent>(`/repos/${owner}/${repo}/blob/${encodeRepoPath(path)}${qs({ ref })}`);
+  blob: (owner: string, repo: string, path: string, ref?: string, options?: RequestOptions) => {
+    return request<BlobContent>(`/repos/${owner}/${repo}/blob/${encodeRepoPath(path)}${qs({ ref })}`, options);
   },
   blame: (owner: string, repo: string, path: string, ref?: string) => {
     return request<BlameResult>(`/repos/${owner}/${repo}/blame/${encodeRepoPath(path)}${qs({ ref })}`);

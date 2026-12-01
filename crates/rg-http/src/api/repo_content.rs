@@ -171,6 +171,9 @@ pub struct TreeEntry {
 pub struct BlobContent {
     pub path: String,
     pub sha: String,
+    /// The commit whose tree supplied this blob, when browsing a commitish.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
     pub size: i64,
     pub content: String,
     pub encoding: String, // "utf-8" | "base64"
@@ -950,7 +953,9 @@ fn get_blob_content(
 ) -> CoreResult<BlobContent> {
     let repo = open_repo(repo_path)?;
 
-    let target = format!("{}:{}", git_ref, path);
+    let commit_sha = resolve_commit_id(&repo, git_ref).map(|id| id.to_string());
+    let resolved_ref = commit_sha.as_deref().unwrap_or(git_ref);
+    let target = format!("{resolved_ref}:{path}");
 
     // Resolve ref:path to object ID. Any failure to resolve means the ref or
     // the path does not exist; the gix error text is only logged.
@@ -1009,6 +1014,7 @@ fn get_blob_content(
     Ok(BlobContent {
         path: path.to_string(),
         sha: object_id.to_string(),
+        commit_sha,
         size,
         content,
         encoding,
@@ -1031,6 +1037,13 @@ fn get_blob_size(repo_path: &std::path::Path, sha: &str) -> CoreResult<i64> {
         .map_err(|e| CoreError::internal(format!("not a blob: {e}")))?;
 
     Ok(blob.data.len() as i64)
+}
+
+fn resolve_commit_id(repo: &gix::Repository, git_ref: &str) -> Option<gix::ObjectId> {
+    let revision = format!("{git_ref}^{{commit}}");
+    repo.rev_parse_single(revision.as_str())
+        .ok()
+        .map(|id| id.detach())
 }
 
 fn get_commit_log(

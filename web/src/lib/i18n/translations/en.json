@@ -472,6 +472,8 @@
       "rendered": "Rendered",
       "copy_path": "Copy path",
       "copy_link": "Copy link",
+      "copy_permalink": "Copy permalink",
+      "line_link": "Line {line}",
       "copied": "Copied",
       "blame": "Blame",
       "history": "History",
