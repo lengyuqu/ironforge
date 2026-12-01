@@ -87,6 +87,7 @@
     {/each}
   </div>
   <div class="toolbar-actions">
+    <a href={`/${owner}/${repo}/search`} class="btn-outline btn-sm">{t('repo.code_search.title')}</a>
     <a href={`/${owner}/${repo}/branches`} class="btn-outline btn-sm">{t('repo.browser.branches')}</a>
     <a href={`/${owner}/${repo}/tags`} class="btn-outline btn-sm">{t('repo.browser.tags')}</a>
     {#if isBranchBrowseRef(ref)}

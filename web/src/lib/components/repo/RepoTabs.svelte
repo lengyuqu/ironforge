@@ -24,6 +24,7 @@
     { id: 'time_tracking', label: t('repo.tabs.time_tracking'), icon: 'clock' },
     { id: 'collaboration', label: t('repo.tabs.collaboration'), icon: 'agents' },
     { id: 'commits', label: t('repo.tabs.commits'), icon: 'git-commit' },
+    { id: 'activity', label: t('repo.activity.title'), icon: 'activity' },
     { id: 'settings', label: t('repo.tabs.settings'), icon: 'settings' },
   ]);
 

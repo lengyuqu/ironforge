@@ -613,6 +613,43 @@
       "no_tags": "No tags yet.",
       "archive": "Download {ref} as {format}"
     },
+    "code_search": {
+      "title": "Search code",
+      "query": "Search this repository's code",
+      "branch": "Searching the default branch ({branch})",
+      "default_branch": "Searching the default branch",
+      "empty": "No matching code found.",
+      "pagination": "Code search result pages"
+    },
+    "activity": {
+      "title": "Activity",
+      "filter": "Event type",
+      "retention": "Events are retained for {days} days.",
+      "empty": "No recent events match this filter.",
+      "more": "Load more events",
+      "filters": {
+        "all": "All events",
+        "push": "Pushes",
+        "issues": "Issues",
+        "pulls": "Pull requests",
+        "releases": "Releases"
+      },
+      "events": {
+        "push": "Push",
+        "issue_opened": "Issue opened",
+        "issue_closed": "Issue closed",
+        "issue_comment": "Issue comment",
+        "pull_request_opened": "Pull request opened",
+        "pull_request_closed": "Pull request closed",
+        "pull_request_merged": "Pull request merged",
+        "release_created": "Release created",
+        "release_deleted": "Release deleted",
+        "branch_created": "Branch created",
+        "branch_deleted": "Branch deleted",
+        "tag_created": "Tag created",
+        "tag_deleted": "Tag deleted"
+      }
+    },
     "lines_count": "{count} lines",
     "file_size": {
       "b": "B",

@@ -18,10 +18,21 @@ export interface SearchResponse {
   per_page: number;
 }
 
+export interface CodeSearchResult {
+  file_path: string;
+  language: string;
+  snippet: string;
+}
+
 export const search = {
   search: (q: string, type?: string, page?: number, perPage?: number, init?: RequestOptions) =>
     request<SearchResponse>(
       `/search${qs({ q, type: type || 'all', page, per_page: perPage })}`,
+      init,
+    ),
+  code: (owner: string, repo: string, q: string, limit: number, offset: number, init?: RequestOptions) =>
+    request<CodeSearchResult[]>(
+      `/ai/repos/${owner}/${repo}/search/code${qs({ q, limit, offset })}`,
       init,
     ),
 };

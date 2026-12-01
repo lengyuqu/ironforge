@@ -548,6 +548,43 @@
       "no_tags": "暂无标签。",
       "archive": "下载 {ref} 的 {format} 源码包"
     },
+    "code_search": {
+      "title": "搜索代码",
+      "query": "搜索当前仓库的代码",
+      "branch": "搜索范围为默认分支（{branch}）",
+      "default_branch": "搜索范围为默认分支",
+      "empty": "没有匹配的代码。",
+      "pagination": "代码搜索结果分页"
+    },
+    "activity": {
+      "title": "动态",
+      "filter": "事件类型",
+      "retention": "事件保留 {days} 天。",
+      "empty": "近期没有符合筛选条件的事件。",
+      "more": "加载更多事件",
+      "filters": {
+        "all": "全部事件",
+        "push": "推送",
+        "issues": "议题",
+        "pulls": "拉取请求",
+        "releases": "发布"
+      },
+      "events": {
+        "push": "推送",
+        "issue_opened": "新建议题",
+        "issue_closed": "关闭议题",
+        "issue_comment": "议题评论",
+        "pull_request_opened": "新建拉取请求",
+        "pull_request_closed": "关闭拉取请求",
+        "pull_request_merged": "合并拉取请求",
+        "release_created": "创建发布",
+        "release_deleted": "删除发布",
+        "branch_created": "创建分支",
+        "branch_deleted": "删除分支",
+        "tag_created": "创建标签",
+        "tag_deleted": "删除标签"
+      }
+    },
     "packages": {
       "title": "包",
       "subtitle": "{format} 的包注册表",

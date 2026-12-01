@@ -40,6 +40,7 @@
     if (subpath === 'time_tracking' || subpath.startsWith('time_tracking/')) return 'time_tracking';
     if (subpath === 'collaboration' || subpath.startsWith('collaboration/')) return 'collaboration';
     if (subpath === 'commits' || subpath.startsWith('commits/')) return 'commits';
+    if (subpath === 'activity') return 'activity';
     if (subpath === 'settings' || subpath.startsWith('settings/')) return 'settings';
     return 'code';
   });
