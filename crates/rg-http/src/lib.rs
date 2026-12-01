@@ -1920,7 +1920,10 @@ fn build_routes(
             "/admin/runners/{id}",
             get(api::runners::get_runner_admin).delete(api::runners::delete_runner_admin),
         )
-        .route("/admin/users", get(api::admin::list_users))
+        .route(
+            "/admin/users",
+            get(api::admin::list_users).post(api::admin::create_user),
+        )
         .route("/admin/users/{id}", get(api::admin::get_user))
         .route("/admin/users/{id}", patch(api::admin::update_user))
         .route("/admin/users/{id}", delete(api::admin::delete_user))

@@ -440,6 +440,7 @@ pub struct PaginatedRepoResponse {
         crate::api::audit::list_login_attempts,
         // Admin
         crate::api::admin::list_users,
+        crate::api::admin::create_user,
         crate::api::admin::get_user,
         crate::api::admin::update_user,
         crate::api::admin::delete_user,
@@ -538,6 +539,7 @@ pub struct PaginatedRepoResponse {
             crate::api::collab_capabilities::RepoCapabilitiesResponse,
             crate::api::collab_capabilities::CapabilityEntry,
             crate::api::users::RegisterRequest,
+            crate::api::admin::CreateUserRequest,
             crate::api::users::LoginRequest,
             crate::api::users::AuthResponse,
             crate::api::users::UserProfile,

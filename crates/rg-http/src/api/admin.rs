@@ -3,6 +3,7 @@
 //! All endpoints require is_admin=true on the authenticated user.
 //!
 //! GET    /api/v1/admin/users          -- list all users (paginated)
+//! POST   /api/v1/admin/users          -- create a local user
 //! GET    /api/v1/admin/users/:id      -- get a single user
 //! PATCH  /api/v1/admin/users/:id      -- update user (display_name, bio, is_admin, is_active)
 //! DELETE /api/v1/admin/users/:id      -- delete a user
@@ -62,6 +63,14 @@ async fn record_audit(
 
 // ── Request / Response types ────────────────────────────────────────
 
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct CreateUserRequest {
+    username: String,
+    email: String,
+    #[schema(write_only, format = Password)]
+    password: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct UpdateUserRequest {
     pub display_name: Option<String>,
@@ -112,6 +121,54 @@ pub async fn list_users(
         Ok(paginated) => {
             let resp = PaginatedResponse::new(paginated.users, &params, paginated.total as u64);
             (StatusCode::OK, Json(resp)).into_response()
+        }
+        Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+/// POST /api/v1/admin/users
+#[utoipa::path(
+    post,
+    path = "/admin/users",
+    tag = "Admin",
+    request_body = CreateUserRequest,
+    responses(
+        (status = 201, description = "Local user created", body = serde_json::Value),
+        (status = 400, description = "Invalid user details", body = serde_json::Value),
+        (status = 403, description = "Admin required", body = serde_json::Value),
+        (status = 409, description = "Username or email already registered", body = serde_json::Value),
+    ),
+)]
+pub async fn create_user(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateUserRequest>,
+) -> impl IntoResponse {
+    let Some(current_id) = require_admin(&state, &headers).await else {
+        return AppError::forbidden("admin required").into_response();
+    };
+    match rg_core::user::service::create_user_admin(
+        &state.db,
+        &body.username,
+        &body.email,
+        &body.password,
+    )
+    .await
+    {
+        Ok(user) => {
+            record_audit(
+                &state.db,
+                current_id,
+                "",
+                "admin.create_user",
+                Some("user"),
+                Some(user.id),
+                Some(&user.username),
+                &headers,
+                None,
+            )
+            .await;
+            (StatusCode::CREATED, Json(user)).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
     }

@@ -10,6 +10,7 @@
   import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
   import { admin, type AdminUser } from '$lib/api/client.svelte';
   import AdminUserTable from '$lib/components/admin/AdminUserTable.svelte';
+  import UserCreateModal from '$lib/components/admin/UserCreateModal.svelte';
   import UserEditModal from '$lib/components/admin/UserEditModal.svelte';
   import UserDeleteModal from '$lib/components/admin/UserDeleteModal.svelte';
 
@@ -23,6 +24,7 @@
   let total = $state(0);
   let loading = $state(true);
   let error = $state('');
+  let showCreate = $state(false);
   let editTarget = $state<AdminUser | null>(null);
   let deleteTarget = $state<AdminUser | null>(null);
 
@@ -65,12 +67,24 @@
 </svelte:head>
 
 <div class="header">
-  <h1>{t('admin.users.title')}</h1>
-  <p class="meta">{total} {t('admin.users.total')}</p>
+  <div>
+    <h1>{t('admin.users.title')}</h1>
+    <p class="meta">{total} {t('admin.users.total')}</p>
+  </div>
+  <button type="button" class="btn-primary" onclick={() => (showCreate = true)}>
+    {t('admin.users.create')}
+  </button>
 </div>
 
 {#if error}
   <ErrorBanner message={error} />
+{/if}
+
+{#if showCreate}
+  <UserCreateModal
+    onClose={() => (showCreate = false)}
+    onCreated={() => currentPage === 1 ? loadUsers() : handlePageChange(1)}
+  />
 {/if}
 
 {#if loading}
@@ -104,7 +118,14 @@
 {/if}
 
 <style>
-  .header { margin-bottom: 1.5rem; }
+  .header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.75rem;
+    margin-bottom: 1.5rem;
+  }
   h1 { margin: 0 0 0.25rem; }
   .meta { color: var(--text-secondary); margin: 0; }
 </style>

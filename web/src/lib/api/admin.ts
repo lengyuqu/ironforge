@@ -34,6 +34,12 @@ export interface UpdateUserData {
   is_active?: boolean;
 }
 
+export interface CreateUserData {
+  username: string;
+  email: string;
+  password: string;
+}
+
 export interface AuditLogEntry {
   id: number;
   user_id: number | null;
@@ -150,6 +156,11 @@ export interface SsoProviderPayload {
 export const admin = {
   listUsers: (page?: number, perPage?: number) =>
     request<PaginatedResponse<AdminUser>>(`/admin/users${qs({ page, per_page: perPage })}`),
+  createUser: (data: CreateUserData) =>
+    request<AdminUser>('/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    }),
   getUser: (id: number) =>
     request<AdminUser>(`/admin/users/${id}`),
   updateUser: (id: number, data: UpdateUserData) =>
