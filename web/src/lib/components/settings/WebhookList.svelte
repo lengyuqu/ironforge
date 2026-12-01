@@ -66,6 +66,9 @@
           </div>
         </div>
         <div class="hook-actions">
+          <a class="btn-outline" href={`/${owner}/${repo}/settings/webhooks/${hook.id}/deliveries`}>
+            {t('settings.webhooks.delivery_history')}
+          </a>
           <label class="checkbox-row compact">
             <input type="checkbox" checked={hook.active} onchange={(e) => setActive(hook, e.currentTarget.checked)} />
             <span>{hook.active ? t('settings.webhooks.enabled', 'Enabled') : t('settings.webhooks.disabled', 'Disabled')}</span>

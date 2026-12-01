@@ -37,7 +37,7 @@
     { path: `/${owner}/${repo}/settings/runners`, label: t('admin.runners.title'), icon: 'cpu' },
   ]);
 
-  const currentSection = $derived(navItems.find((item) => item.path === currentPath));
+  const currentSection = $derived(navItems.findLast((item) => item.path === currentPath || currentPath.startsWith(`${item.path}/`)));
 </script>
 
 <div class="settings-layout">
@@ -47,8 +47,8 @@
         <a
           href={item.path}
           class="nav-item"
-          class:active={currentPath === item.path}
-          aria-current={currentPath === item.path ? 'page' : undefined}
+          class:active={currentSection?.path === item.path}
+          aria-current={currentSection?.path === item.path ? 'page' : undefined}
         >
           <span class="nav-icon"><Icon name={item.icon} size={16} /></span>
           <span class="nav-label">{item.label}</span>
