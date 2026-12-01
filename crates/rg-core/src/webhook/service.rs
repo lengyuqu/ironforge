@@ -19,12 +19,14 @@ use rg_db::ops::webhook_ops;
 use crate::agent::ActorRef;
 use crate::error::{CoreError, CoreResult};
 
+use super::channel::{self, Channel, Format};
+
 // ── API types ─────────────────────────────────────────────────────────────
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct CreateWebhookRequest {
     pub url: String,
-    pub content_type: Option<String>, // "json" (default) or "form"
+    pub content_type: Option<String>, // legacy json/form or a channel encoder
     pub secret: Option<String>,
     pub active: Option<bool>,
     pub events: Vec<String>,
@@ -69,29 +71,50 @@ fn normalize_events(events: &[String]) -> CoreResult<String> {
     Ok(selected.join(","))
 }
 
+async fn validate_configuration(
+    url: &str,
+    format: Format,
+    secret: Option<&str>,
+    events: &str,
+    check_destination: bool,
+) -> CoreResult<()> {
+    let endpoint = crate::net_guard::webhook_endpoint(url).map_err(CoreError::invalid_input)?;
+    let source = channel::validate_options(format.channel, &endpoint, secret, events)?;
+    if check_destination {
+        crate::net_guard::validate_webhook_url(url)
+            .await
+            .map_err(|error| CoreError::invalid_input(format!("invalid webhook URL: {error}")))?;
+    }
+    if let Some(source) = source {
+        crate::net_guard::validate_webhook_url(&source)
+            .await
+            .map_err(|error| {
+                CoreError::invalid_input(format!("invalid Packagist repository URL: {error}"))
+            })?;
+    }
+    Ok(())
+}
+
 /// Register a new webhook for a repository.
 pub async fn create_webhook(
     db: &DatabaseConnection,
     repo_id: i64,
     req: &CreateWebhookRequest,
 ) -> CoreResult<webhook::Model> {
-    // SSRF guard: only public http/https endpoints may receive payloads.
-    crate::net_guard::validate_webhook_url(&req.url)
-        .await
-        .map_err(|e| CoreError::invalid_input(format!("invalid webhook URL: {e}")))?;
+    let events_str = normalize_events(&req.events)?;
+    let stored_format = req.content_type.as_deref().unwrap_or("json");
+    let format = Format::parse(stored_format)
+        .ok_or_else(|| CoreError::invalid_input("unsupported webhook payload format"))?;
+    let secret = req.secret.clone().filter(|secret| !secret.is_empty());
+    validate_configuration(&req.url, format, secret.as_deref(), &events_str, true).await?;
 
     let now = Utc::now();
-    let events_str = normalize_events(&req.events)?;
     let model = webhook::ActiveModel {
         id: sea_orm::NotSet,
         repo_id: sea_orm::Set(repo_id),
         url: sea_orm::Set(req.url.clone()),
-        content_type: sea_orm::Set(
-            req.content_type
-                .clone()
-                .unwrap_or_else(|| "json".to_string()),
-        ),
-        secret: sea_orm::Set(req.secret.clone()),
+        content_type: sea_orm::Set(stored_format.to_string()),
+        secret: sea_orm::Set(secret),
         active: sea_orm::Set(req.active.unwrap_or(true)),
         events: sea_orm::Set(events_str),
         created_at: sea_orm::Set(now),
@@ -119,31 +142,57 @@ pub async fn update_webhook(
     existing: &webhook::Model,
     req: &UpdateWebhookRequest,
 ) -> CoreResult<webhook::Model> {
-    if let Some(url) = &req.url {
-        // SSRF guard on updated endpoint.
-        crate::net_guard::validate_webhook_url(url)
-            .await
-            .map_err(|e| CoreError::invalid_input(format!("invalid webhook URL: {e}")))?;
+    let old_format = Format::stored(&existing.content_type);
+    let stored_format = req
+        .content_type
+        .as_deref()
+        .unwrap_or(&existing.content_type);
+    let format = match req.content_type {
+        Some(_) => Format::parse(stored_format)
+            .ok_or_else(|| CoreError::invalid_input("unsupported webhook payload format"))?,
+        None => old_format,
+    };
+    let channel_changed = format.channel != old_format.channel;
+    if channel_changed && req.url.is_none() {
+        return Err(CoreError::invalid_input(
+            "changing the webhook channel requires a target URL",
+        ));
+    }
+    let url = req.url.as_deref().unwrap_or(&existing.url);
+    let events = match &req.events {
+        Some(events) => normalize_events(events)?,
+        None => existing.events.clone(),
+    };
+    let secret = match &req.secret {
+        Some(secret) => Some(secret.clone()).filter(|secret| !secret.is_empty()),
+        None if channel_changed => None,
+        None => existing.secret.clone(),
+    };
+    if format.channel == Channel::Matrix && req.url.is_some() && req.secret.is_none() {
+        let previous = channel::destination_origin(&existing.url);
+        let next = channel::destination_origin(url);
+        if previous != next {
+            return Err(CoreError::invalid_input(
+                "changing the Matrix homeserver requires a new access token",
+            ));
+        }
+    }
+    if req.url.is_some()
+        || req.content_type.is_some()
+        || req.secret.is_some()
+        || req.events.is_some()
+    {
+        validate_configuration(url, format, secret.as_deref(), &events, req.url.is_some()).await?;
     }
 
     let model = webhook::ActiveModel {
         id: sea_orm::Set(existing.id),
         repo_id: sea_orm::Set(existing.repo_id),
-        url: sea_orm::Set(req.url.clone().unwrap_or_else(|| existing.url.clone())),
-        content_type: sea_orm::Set(
-            req.content_type
-                .clone()
-                .unwrap_or_else(|| existing.content_type.clone()),
-        ),
-        secret: sea_orm::Set(req.secret.clone().or_else(|| existing.secret.clone())),
+        url: sea_orm::Set(url.to_string()),
+        content_type: sea_orm::Set(stored_format.to_string()),
+        secret: sea_orm::Set(secret),
         active: sea_orm::Set(req.active.unwrap_or(existing.active)),
-        events: sea_orm::Set(
-            req.events
-                .as_ref()
-                .map(|events| normalize_events(events))
-                .transpose()?
-                .unwrap_or_else(|| existing.events.clone()),
-        ),
+        events: sea_orm::Set(events),
         created_at: sea_orm::Set(existing.created_at),
         updated_at: sea_orm::Set(Utc::now()),
     };
@@ -653,42 +702,85 @@ static HTTP_CLIENT: std::sync::LazyLock<Option<reqwest::Client>> = std::sync::La
 });
 
 async fn deliver(
+    db: &DatabaseConnection,
     hook: &webhook::Model,
     payload: &str,
     event: &str,
     delivery_id: &str,
 ) -> Result<(i32, Option<String>)> {
+    let format = Format::stored(&hook.content_type);
     let endpoint = crate::net_guard::webhook_endpoint(&hook.url).map_err(anyhow::Error::msg)?;
+    let repository = if format.channel == Channel::Ironforge {
+        None
+    } else {
+        crate::repo::service::repo_owner_and_name_by_id(db, hook.repo_id)
+            .await
+            .context("could not resolve webhook repository")?
+            .map(|(owner, repo)| format!("{owner}/{repo}"))
+    };
+    let request = channel::prepare_delivery(
+        format,
+        endpoint,
+        hook.secret.as_deref(),
+        payload,
+        event,
+        delivery_id,
+        repository.as_deref(),
+    )?;
     let client = HTTP_CLIENT
         .as_ref()
         .context("failed to initialise webhook HTTP client")?;
-    let content_type = if hook.content_type == "form" {
-        "application/x-www-form-urlencoded"
-    } else {
-        "application/json"
-    };
     let mut builder = client
-        .post(endpoint)
+        .request(request.method, request.url)
         .header(HEADER_EVENT, event)
         .header(HEADER_DELIVERY, delivery_id)
-        .header("Content-Type", content_type);
-    if let Some(secret) = &hook.secret {
-        use hmac::{Hmac, Mac};
-        let mut mac =
-            Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes()).context("HMAC init failed")?;
-        mac.update(payload.as_bytes());
-        let digest = hex::encode(mac.finalize().into_bytes());
-        builder = builder.header("X-Hub-Signature-256", format!("sha256={digest}"));
+        .header("Content-Type", format.mime());
+
+    let compatibility = match format.channel {
+        Channel::Gitea => Some(("X-Gitea-Event", "X-Gitea-Delivery", "X-Gitea-Signature")),
+        Channel::Gogs => Some(("X-Gogs-Event", "X-Gogs-Delivery", "X-Gogs-Signature")),
+        _ => None,
+    };
+    if let (Some((event_header, delivery_header, _)), Some(kind)) =
+        (compatibility, &request.compatibility_event)
+    {
+        builder = builder
+            .header(event_header, kind)
+            .header(delivery_header, delivery_id);
+        if format.channel == Channel::Gitea {
+            builder = builder.header("X-Gitea-Event-Type", kind);
+        }
+    }
+    if let Some(token) = request.bearer {
+        builder = builder.bearer_auth(token);
+    }
+    if matches!(
+        format.channel,
+        Channel::Ironforge | Channel::Gitea | Channel::Gogs
+    ) {
+        if let Some(secret) = &hook.secret {
+            use hmac::{Hmac, Mac};
+            let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
+                .context("HMAC init failed")?;
+            mac.update(request.body.as_bytes());
+            let digest = hex::encode(mac.finalize().into_bytes());
+            builder = builder.header("X-Hub-Signature-256", format!("sha256={digest}"));
+            if let Some((_, _, signature_header)) = compatibility {
+                builder = builder.header(signature_header, digest);
+            }
+        }
     }
     let response = builder
-        .body(payload.to_string())
+        .body(request.body)
         .send()
         .await
+        // Provider credentials commonly appear in the URL. Delivery details
+        // and logs must never repeat them, even on a transport failure.
         .map_err(reqwest::Error::without_url)
         .context("webhook request failed")?;
     let status = i32::from(response.status().as_u16());
     let problem = if (200..300).contains(&status) {
-        None
+        channel::receipt_error(format.channel, response).await
     } else if retryable_status(status) {
         Some(format!("retryable receiver status {status}"))
     } else {
@@ -708,7 +800,8 @@ async fn record_attempt(
 ) -> Result<bool> {
     let delivery_id = uuid::Uuid::new_v4().to_string();
     let start = std::time::Instant::now();
-    let (status, response, should_retry) = match deliver(hook, body, event, &delivery_id).await {
+    let (status, response, should_retry) = match deliver(db, hook, body, event, &delivery_id).await
+    {
         Ok((status, problem)) => (Some(status), problem, retryable_status(status)),
         Err(error) => {
             tracing::warn!(webhook_id = hook.id, event, %error, "webhook delivery failed");

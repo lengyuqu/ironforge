@@ -4,21 +4,33 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
-use rg_core::webhook::channel::destination_origin;
+use rg_core::webhook::{
+    channel::{destination_origin, Channel, Format},
+    service::{CreateWebhookRequest, UpdateWebhookRequest},
+};
 use sea_orm::DatabaseConnection;
+use serde::Deserialize;
 
 use crate::api::repo_access::{require_read, require_write};
 use crate::error::AppError;
 use crate::AppState;
 
+#[derive(Deserialize)]
+pub struct ChannelRequest<T> {
+    #[serde(flatten)]
+    webhook: T,
+    channel: Option<Channel>,
+}
+
 // An incoming webhook URL is often a credential. Only its origin is returned,
 // including on writes, so the channel can be identified without revealing the
 // endpoint's path, query, or embedded credentials.
 fn webhook_response(hook: rg_db::entities::webhook::Model) -> serde_json::Value {
+    let format = Format::stored(&hook.content_type);
     let origin = destination_origin(&hook.url);
     serde_json::json!({
         "id": hook.id, "repo_id": hook.repo_id, "url": origin.unwrap_or_default(),
-        "content_type": hook.content_type,
+        "channel": format.channel, "content_type": format.content_type(),
         "secret": null, "has_secret": hook.secret.is_some_and(|secret| !secret.is_empty()),
         "active": hook.active, "events": hook.events,
         "created_at": hook.created_at, "updated_at": hook.updated_at,
@@ -69,7 +81,7 @@ pub async fn list_webhooks(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
     ),
-    request_body(content = serde_json::Value),
+    request_body(content = serde_json::Value, description = "Provide a target URL, subscribed events and an optional channel (ironforge, gitea, gogs, slack, discord, dingtalk, telegram, msteams, feishu, matrix, wechatwork or packagist). The response includes the destination origin only."),
     responses(
         (status = 201, description = "Created", body = serde_json::Value),
         (status = 400, description = "Bad request", body = serde_json::Value),
@@ -81,7 +93,10 @@ pub async fn create_webhook(
     State(state): State<AppState>,
     Path((owner, repo)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(body): Json<rg_core::webhook::service::CreateWebhookRequest>,
+    Json(ChannelRequest {
+        mut webhook,
+        channel,
+    }): Json<ChannelRequest<CreateWebhookRequest>>,
 ) -> impl IntoResponse {
     let (repo_model, _user_id) = match require_write(&state, &headers, &owner, &repo).await {
         Ok(r) => r,
@@ -89,14 +104,17 @@ pub async fn create_webhook(
     };
 
     // Input validation
-    if let Err(e) = super::validation::validate_webhook_url(&body.url) {
+    if let Err(e) = super::validation::validate_webhook_url(&webhook.url) {
         return e.into_response();
     }
-    if body.events.is_empty() {
-        return AppError::bad_request("webhook events cannot be empty").into_response();
+    if let Some(channel) = channel {
+        match channel.format(webhook.content_type.as_deref().unwrap_or("json")) {
+            Ok(format) => webhook.content_type = Some(format),
+            Err(error) => return AppError::from(error).into_response(),
+        }
     }
 
-    match rg_core::webhook::service::create_webhook(&state.db, repo_model.id, &body).await {
+    match rg_core::webhook::service::create_webhook(&state.db, repo_model.id, &webhook).await {
         Ok(hook) => (StatusCode::CREATED, Json(webhook_response(hook))).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
@@ -144,7 +162,7 @@ pub async fn get_webhook(
         ("name" = String, Path, description = "name"),
         ("id" = i64, Path, description = "id"),
     ),
-    request_body(content = serde_json::Value),
+    request_body(content = serde_json::Value, description = "Omit the URL and secret to keep them. An empty secret clears it. Changing channels requires a new target URL."),
     responses(
         (status = 200, description = "Updated", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
@@ -155,7 +173,10 @@ pub async fn update_webhook(
     State(state): State<AppState>,
     Path((owner, repo, id)): Path<(String, String, i64)>,
     headers: HeaderMap,
-    Json(body): Json<rg_core::webhook::service::UpdateWebhookRequest>,
+    Json(ChannelRequest {
+        mut webhook,
+        channel,
+    }): Json<ChannelRequest<UpdateWebhookRequest>>,
 ) -> impl IntoResponse {
     let (repo_model, _user_id) = match require_write(&state, &headers, &owner, &repo).await {
         Ok(r) => r,
@@ -167,7 +188,25 @@ pub async fn update_webhook(
         Err(e) => return e.into_response(),
     };
 
-    match rg_core::webhook::service::update_webhook(&state.db, &existing, &body).await {
+    if let Some(url) = &webhook.url {
+        if let Err(error) = super::validation::validate_webhook_url(url) {
+            return error.into_response();
+        }
+    }
+    let current = Format::stored(&existing.content_type);
+    if channel.is_some() || matches!(webhook.content_type.as_deref(), Some("json" | "form")) {
+        let channel = channel.unwrap_or(current.channel);
+        let encoding = if channel == current.channel {
+            current.content_type()
+        } else {
+            "json"
+        };
+        match channel.format(webhook.content_type.as_deref().unwrap_or(encoding)) {
+            Ok(format) => webhook.content_type = Some(format),
+            Err(error) => return AppError::from(error).into_response(),
+        }
+    }
+    match rg_core::webhook::service::update_webhook(&state.db, &existing, &webhook).await {
         Ok(hook) => Json(webhook_response(hook)).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }

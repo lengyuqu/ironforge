@@ -6,6 +6,7 @@
 //! them in their own binary means that escape hatch cannot leak into the
 //! `net_guard` unit tests, which assert loopback *is* rejected.
 
+use rg_core::webhook::channel::Channel;
 use rg_core::webhook::service::{
     create_webhook, deliver_retry_job, looks_like_envelope, redeliver, trigger_event,
     trigger_event_quietly, trigger_tag_created, CreateWebhookRequest, EVENT_SCHEMA_VERSION,
@@ -198,6 +199,10 @@ struct Receiver {
 
 impl Receiver {
     async fn spawn(status: u16) -> Self {
+        Self::with_receipt(status, "").await
+    }
+
+    async fn with_receipt(status: u16, body: &'static str) -> Self {
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("bind a loopback port");
@@ -214,7 +219,7 @@ impl Receiver {
                     let _ = socket
                         .write_all(
                             format!(
-                                "HTTP/1.1 {status} Receiver\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                                "HTTP/1.1 {status} Receiver\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
                             )
                             .as_bytes(),
                         )
@@ -621,5 +626,163 @@ async fn webhook_redelivery_reuses_the_envelope_instead_of_wrapping_it_twice() {
         events.len(),
         1,
         "replaying a delivery does not publish a second event"
+    );
+}
+
+#[tokio::test]
+async fn each_gitea_channel_sends_its_own_wire_format() {
+    let (db, _dir, repo_id, owner_id) = test_db().await;
+    let mut hooks = Vec::new();
+    for channel in [
+        Channel::Gitea,
+        Channel::Gogs,
+        Channel::Slack,
+        Channel::Discord,
+        Channel::Dingtalk,
+        Channel::Telegram,
+        Channel::Msteams,
+        Channel::Feishu,
+        Channel::Matrix,
+        Channel::Wechatwork,
+        Channel::Packagist,
+    ] {
+        // Use the actual connector hostname for one case so the vetted resolver
+        // path is exercised as well as literal loopback test addresses.
+        let receiver = Receiver::spawn(200).await;
+        let endpoint = match channel {
+            Channel::Telegram => format!("{}?chat_id=-123&message_thread_id=4", receiver.url()),
+            Channel::Matrix => format!("{}/send/m.room.message", receiver.url()),
+            Channel::Packagist => format!(
+                "{}?repository_url=https%3A%2F%2Fexample.test%2Fdemo.git",
+                receiver.url()
+            ),
+            Channel::Slack => receiver.url().replace("127.0.0.1", "localhost"),
+            _ => receiver.url(),
+        };
+        create_webhook(
+            &db,
+            repo_id,
+            &CreateWebhookRequest {
+                url: endpoint,
+                content_type: Some(channel.format("json").unwrap()),
+                secret: Some("fixture-signing-key".into()),
+                active: Some(true),
+                events: vec!["push".into()],
+            },
+        )
+        .await
+        .unwrap();
+        hooks.push((channel, receiver));
+    }
+
+    trigger_event(
+        &db,
+        repo_id,
+        "push",
+        &serde_json::json!({
+            "ref": "refs/heads/main", "after": "fixture", "pushed_by": owner_id,
+        }),
+    )
+    .await
+    .unwrap();
+
+    for (channel, mut receiver) in hooks {
+        let request = receiver.next().await;
+        let body = request.json();
+        assert_eq!(
+            request.header("Content-Type").as_deref(),
+            Some("application/json")
+        );
+        match channel {
+            Channel::Gitea | Channel::Gogs => {
+                let kind = if channel == Channel::Gitea {
+                    "X-Gitea-Event"
+                } else {
+                    "X-Gogs-Event"
+                };
+                assert_eq!(request.header(kind).as_deref(), Some("push"));
+                assert_eq!(body["after"], "fixture");
+                assert_eq!(body["repository"]["owner"]["login"], "hook-owner");
+                assert!(body.get("schema").is_none());
+            }
+            Channel::Slack => {
+                assert!(body["text"].as_str().unwrap().contains("refs/heads/main"));
+                assert_eq!(body["mrkdwn"], false);
+            }
+            Channel::Discord => {
+                assert_eq!(body["allowed_mentions"]["parse"], serde_json::json!([]))
+            }
+            Channel::Dingtalk => {
+                assert_eq!(body["msgtype"], "text");
+                assert_eq!(body["at"]["isAtAll"], false);
+                assert!(request.head.lines().next().unwrap().contains("timestamp="));
+            }
+            Channel::Telegram => {
+                assert_eq!(body["chat_id"], -123);
+                assert_eq!(body["message_thread_id"], 4);
+                assert!(!request.head.lines().next().unwrap().contains("chat_id"));
+            }
+            Channel::Msteams => {
+                assert_eq!(body["attachments"][0]["content"]["type"], "AdaptiveCard")
+            }
+            Channel::Feishu => {
+                assert_eq!(body["msg_type"], "text");
+                assert!(body["sign"].is_string());
+            }
+            Channel::Matrix => {
+                assert!(request.head.starts_with("PUT /hook/send/m.room.message/"));
+                assert_eq!(
+                    request.header("Authorization").as_deref(),
+                    Some("Bearer fixture-signing-key")
+                );
+                assert_eq!(body["msgtype"], "m.text");
+            }
+            Channel::Wechatwork => {
+                assert_eq!(body["text"]["mentioned_list"], serde_json::json!([]))
+            }
+            Channel::Packagist => {
+                assert_eq!(body["repository"]["url"], "https://example.test/demo.git");
+                assert!(!request
+                    .head
+                    .lines()
+                    .next()
+                    .unwrap()
+                    .contains("repository_url"));
+            }
+            Channel::Ironforge => unreachable!("native format has its own contract tests"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn provider_receipt_errors_are_recorded_without_echoing_the_response() {
+    let (db, _dir, repo_id, _) = test_db().await;
+    let mut receiver = Receiver::with_receipt(
+        200,
+        r#"{"errcode":310000,"errmsg":"receiver's internal details"}"#,
+    )
+    .await;
+    let hook = create_webhook(
+        &db,
+        repo_id,
+        &CreateWebhookRequest {
+            url: receiver.url(),
+            content_type: Some(Channel::Wechatwork.format("json").unwrap()),
+            secret: None,
+            active: Some(true),
+            events: vec!["push".into()],
+        },
+    )
+    .await
+    .unwrap();
+    trigger_event(&db, repo_id, "push", &serde_json::json!({}))
+        .await
+        .unwrap();
+    receiver.next().await;
+    let attempts = wait_for_delivery(&db, hook.id).await;
+    assert_eq!(attempts[0].response_status, Some(200));
+    assert_eq!(
+        attempts[0].response_body.as_deref(),
+        Some("receiver rejected the event (code 310000)")
     );
 }
