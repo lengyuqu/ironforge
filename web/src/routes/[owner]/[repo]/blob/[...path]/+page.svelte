@@ -132,7 +132,7 @@
     <BlobDeletePanel
       {owner}
       {repo}
-      {ref}
+      ref={ref.replace(/^refs\/heads\//, '')}
       {filePath}
       sha={blobData.sha}
       onClose={() => (deleteOpen = false)}

@@ -171,10 +171,10 @@ export const repos = {
   log: (owner: string, repo: string, ref?: string, path?: string) => {
     return request<{ commits: RepoCommitEntry[] }>(`/repos/${owner}/${repo}/log${qs({ ref, path })}`);
   },
-  branches: (owner: string, repo: string) =>
-    request<BranchRefResponse[]>(`/repos/${owner}/${repo}/branches`).then((branches) => branches.map(normalizeBranchRef)),
-  tags: (owner: string, repo: string) =>
-    request<TagRefResponse[]>(`/repos/${owner}/${repo}/tags`).then((tags) => tags.map(normalizeTagRef)),
+  branches: (owner: string, repo: string, options?: RequestOptions) =>
+    request<BranchRefResponse[]>(`/repos/${owner}/${repo}/branches`, options).then((branches) => branches.map(normalizeBranchRef)),
+  tags: (owner: string, repo: string, options?: RequestOptions) =>
+    request<TagRefResponse[]>(`/repos/${owner}/${repo}/tags`, options).then((tags) => tags.map(normalizeTagRef)),
   commitSignature: (owner: string, repo: string, sha: string) =>
     request<{ verified: boolean; signer_key: string | null; signer_name: string | null; signer_email: string | null; status: string }>(`/repos/${owner}/${repo}/commits/${sha}/signature`),
   star: (owner: string, repo: string) =>

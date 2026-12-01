@@ -30,6 +30,15 @@ export function buildBlobHref(owner: string, repo: string, ref: string, filePath
   return `/${owner}/${repo}/blob/${encodeRepoPath(filePath)}${buildRepoQuery(ref, '')}`;
 }
 
+/** A full object ID names an immutable revision in a browse URL. */
+export function isCommitRef(ref: string): boolean {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref);
+}
+
+export function isBranchBrowseRef(ref: string): boolean {
+  return !ref.startsWith('refs/tags/') && !isCommitRef(ref);
+}
+
 /** Resolve a Markdown document's relative links inside its repository revision. */
 export function resolveRepoDocumentLink(
   href: string,

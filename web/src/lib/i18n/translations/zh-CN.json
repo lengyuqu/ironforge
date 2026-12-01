@@ -533,6 +533,12 @@
       "recent_commits": "最近提交",
       "no_diff": "无差异可用。"
     },
+    "refs": {
+      "navigation": "仓库分支和标签",
+      "no_branches": "暂无分支。",
+      "no_tags": "暂无标签。",
+      "archive": "下载 {ref} 的 {format} 源码包"
+    },
     "packages": {
       "title": "包",
       "subtitle": "{format} 的包注册表",

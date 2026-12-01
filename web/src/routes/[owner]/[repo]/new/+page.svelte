@@ -8,7 +8,7 @@
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
-  import { buildBlobHref, buildTreeHref } from '$lib/utils/repoUrls';
+  import { buildBlobHref, buildTreeHref, isBranchBrowseRef } from '$lib/utils/repoUrls';
 
   const t = createT();
   const latest = createLatest();
@@ -31,10 +31,11 @@
     loading = true;
     error = '';
     try {
+      if (!isBranchBrowseRef(reqRef)) throw new Error(t('repo.blob.edit_unavailable'));
       const resolved = reqRef || (await repos.get(reqOwner, reqRepo)).default_branch;
       if (!isCurrent()) return;
       if (!resolved) throw new Error(t('repo.editor.branch_required'));
-      branch = resolved;
+      branch = reqRef ? resolved.replace(/^refs\/heads\//, '') : resolved;
     } catch (err) {
       if (isCurrent()) error = toErrorMessage(err, t('errors.load_failed'));
     } finally {
@@ -43,7 +44,8 @@
   }
 
   async function saveFile(payload: { path: string; content: string; message: string; branch: string }) {
-    const destination = buildBlobHref(owner, repo, payload.branch, payload.path);
+    const destinationRef = ref.startsWith('refs/heads/') ? `refs/heads/${payload.branch}` : payload.branch;
+    const destination = buildBlobHref(owner, repo, destinationRef, payload.path);
     await repos.saveContent(owner, repo, payload.path, {
       branch: payload.branch,
       content: payload.content,
@@ -69,7 +71,7 @@
       mode="create"
       initialPath={path}
       {branch}
-      cancelHref={buildTreeHref(owner, repo, branch, directory)}
+      cancelHref={buildTreeHref(owner, repo, ref || branch, directory)}
       onSave={saveFile}
     />
   {/key}

@@ -598,6 +598,12 @@
       "recent_commits": "Recent commits",
       "no_diff": "No diff available."
     },
+    "refs": {
+      "navigation": "Repository branches and tags",
+      "no_branches": "No branches yet.",
+      "no_tags": "No tags yet.",
+      "archive": "Download {ref} as {format}"
+    },
     "lines_count": "{count} lines",
     "file_size": {
       "b": "B",
