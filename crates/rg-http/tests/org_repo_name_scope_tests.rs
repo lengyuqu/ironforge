@@ -79,6 +79,40 @@ async fn repo_root_app() -> (String, std::path::PathBuf) {
     (base, repo_root)
 }
 
+#[tokio::test]
+async fn creating_an_org_repo_commits_all_selected_gitignore_templates() {
+    let (base, repo_root) = repo_root_app().await;
+    let (token, _) = register_full(&base, "template-owner", "template-owner@example.com").await;
+    make_org(&base, &token, "template-team").await;
+    let response = reqwest::Client::new()
+        .post(format!("{base}/api/v1/repos"))
+        .bearer_auth(token)
+        .json(&serde_json::json!({
+            "name": "combined-ignore",
+            "org": "template-team",
+            "auto_init": true,
+            "gitignores": "rust, python, rust",
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+
+    let (_, gitignore) = rg_git::ops::blob_at(
+        &repo_root.join("template-team/combined-ignore.git"),
+        "HEAD",
+        ".gitignore",
+    )
+    .unwrap()
+    .unwrap();
+    let content = String::from_utf8(gitignore).unwrap();
+    assert_eq!(
+        content.lines().filter(|line| *line == "/target/").count(),
+        1
+    );
+    assert!(content.lines().any(|line| line == "__pycache__/"));
+}
+
 /// Two org members creating the same repo name: the second is a conflict, and
 /// the first repository is left completely untouched.
 #[tokio::test]

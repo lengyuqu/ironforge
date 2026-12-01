@@ -1,9 +1,11 @@
 //! Database operations for issues.
 
 use anyhow::{Context, Result};
+use sea_orm::sea_query::Query;
 use sea_orm::*;
 
 use crate::entities::issue::{self, ActiveModel, Entity as IssueEntity, Model as Issue};
+use crate::entities::{issue_assignee, issue_label};
 
 /// Find an issue by (repo_id, number).
 pub async fn find_by_repo_and_number(
@@ -52,6 +54,14 @@ pub enum MilestoneFilter {
     None,
 }
 
+#[derive(Default)]
+pub struct IssueFilters<'a> {
+    pub state: Option<&'a str>,
+    pub milestone: Option<MilestoneFilter>,
+    pub label_ids: &'a [i64],
+    pub assignee_id: Option<i64>,
+}
+
 /// List issues for a repo, optionally filtered by state.
 pub async fn list_by_repo(
     db: &DatabaseConnection,
@@ -81,20 +91,66 @@ pub async fn list_by_repo_paginated(
     offset: u64,
     limit: u64,
 ) -> Result<(Vec<Issue>, i64)> {
+    list_by_repo_filtered(
+        db,
+        repo_id,
+        IssueFilters {
+            state,
+            milestone,
+            ..Default::default()
+        },
+        offset,
+        limit,
+    )
+    .await
+}
+
+/// Apply all filters before counting and paging the matching repository issues.
+pub async fn list_by_repo_filtered(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    filters: IssueFilters<'_>,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<Issue>, i64)> {
     let mut base = IssueEntity::find().filter(issue::Column::RepoId.eq(repo_id));
-    if let Some(s) = state {
+    if let Some(s) = filters.state {
         if !super::state_means_every_state(s) {
             base = base.filter(issue::Column::State.eq(s));
         }
     }
-    if let Some(m) = milestone {
+    if let Some(m) = filters.milestone {
         base = match m {
             MilestoneFilter::Id(id) => base.filter(issue::Column::MilestoneId.eq(id)),
             MilestoneFilter::Any => base.filter(issue::Column::MilestoneId.is_not_null()),
             MilestoneFilter::None => base.filter(issue::Column::MilestoneId.is_null()),
         };
     }
-    let query = base.order_by_desc(issue::Column::CreatedAt);
+    for &label in filters.label_ids {
+        base = base.filter(
+            issue::Column::Id.in_subquery(
+                Query::select()
+                    .column(issue_label::Column::IssueId)
+                    .from(issue_label::Entity)
+                    .and_where(issue_label::Column::LabelId.eq(label))
+                    .to_owned(),
+            ),
+        );
+    }
+    if let Some(assignee) = filters.assignee_id {
+        base = base.filter(
+            issue::Column::Id.in_subquery(
+                Query::select()
+                    .column(issue_assignee::Column::IssueId)
+                    .from(issue_assignee::Entity)
+                    .and_where(issue_assignee::Column::UserId.eq(assignee))
+                    .to_owned(),
+            ),
+        );
+    }
+    let query = base
+        .order_by_desc(issue::Column::CreatedAt)
+        .order_by_desc(issue::Column::Id);
 
     let total = query
         .clone()

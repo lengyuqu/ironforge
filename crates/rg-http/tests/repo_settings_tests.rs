@@ -100,6 +100,7 @@ async fn settings_require_admin_and_guard_against_stale_writes() {
     .unwrap()
     .ensure_success()
     .unwrap();
+    std::fs::write(bare.join("HEAD"), "ref: refs/heads/legacy-unborn\n").unwrap();
     let changed = client.patch(&url).bearer_auth(&owner).json(&serde_json::json!({"expected_version":version, "default_branch":"develop", "description":null})).send().await.unwrap();
     assert_eq!(changed.status(), 200);
     let changed: serde_json::Value = changed.json().await.unwrap();

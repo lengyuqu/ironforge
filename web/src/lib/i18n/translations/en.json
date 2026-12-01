@@ -275,6 +275,7 @@
     "new_repo": "New Repository",
     "create_form": {
       "title": "Create a new repository",
+      "owner": "Repository owner",
       "name": "Repository name",
       "name_placeholder": "my-project",
       "name_required": "Repository name is required",
@@ -287,7 +288,9 @@
       "auto_init": "Initialize repository",
       "auto_init_hint": "Initialize this repository with template files (README, LICENSE, .gitignore).",
       "default_branch": "Default branch",
-      "gitignore_template": ".gitignore template",
+      "gitignore_template": ".gitignore templates",
+      "gitignore_search": "Search .gitignore templates",
+      "gitignore_no_matches": "No matching templates",
       "license_template": "License template",
       "readme_template": "README template",
       "label_set": "Default label set",
@@ -325,6 +328,9 @@
     "list_title": "My organizations ({count})",
     "create_action": "New organization",
     "create_title": "Create Organization",
+    "settings": "Organization Settings",
+    "delete": "Delete Organization",
+    "delete_warning": "Deleting {name} removes its teams and memberships. Transfer or delete its repositories first.",
     "name": "Name",
     "name_placeholder": "e.g. acme-corp",
     "display_name": "Display Name",
@@ -348,6 +354,7 @@
     "private": "Private",
     "new_team": "New team name",
     "create_repo": "Create Repo",
+    "import_repo": "Import Repository",
     "create_team": "Create",
     "permission": {
       "read": "Read",
@@ -550,6 +557,10 @@
       "offline": "Offline"
     },
     "browser": {
+      "search_refs": "Find a branch or tag",
+      "branches": "Branches",
+      "tags": "Tags",
+      "no_matching_refs": "No matching branches or tags",
       "branch": "Branch",
       "default_branch": "(default)",
       "recent_commits": "Recent commits",
@@ -566,7 +577,7 @@
     "copy_clone_url": "Copy URL to clipboard",
     "download_zip": "Download ZIP",
     "clone_url": "Clone URL",
-    "select_branch": "Select branch",
+    "select_branch": "Select a branch or tag",
     "login_to_star": "Login to star",
     "login_to_watch": "Login to watch",
     "download_started": "Archive download started",
@@ -577,6 +588,8 @@
     "clone_ssh_tab": "SSH clone"
   },
   "issues": {
+    "filter_label": "Label",
+    "assigned_to_me": "Assigned to me",
     "title": "Issues",
     "tabs": {
       "open": "● Open",
@@ -667,6 +680,7 @@
     },
     "new": "New Pull Request",
     "create_form": {
+      "same_branch": "The source and target branches must be different",
       "title": "Create Pull Request",
       "from": "From (head)",
       "into": "Into (base)",
@@ -799,6 +813,9 @@
     "page_title_number": "PR #{number}"
   },
   "wiki": {
+    "home": "Wiki home",
+    "search_pages": "Find a Wiki page",
+    "no_matching_pages": "No matching Wiki pages",
     "title": "Wiki",
     "pages": "Wiki Pages",
     "new": "New Page",
@@ -926,6 +943,8 @@
     "keyboard_hint": "Tip: Press Ctrl+K to focus search"
   },
   "releases": {
+    "source_zip": "Source code (ZIP)",
+    "source_targz": "Source code (TAR.GZ)",
     "title": "Releases",
     "new": "New release",
     "no_releases": "No releases yet.",
@@ -1024,6 +1043,8 @@
       "empty": "No protected tag patterns."
     },
     "repository_info": {
+      "default_branch": "Default branch",
+      "saved": "Repository settings saved.",
       "title": "Repository information",
       "name": "Name",
       "description": "Description",
@@ -1341,6 +1362,8 @@
       "title": "User Management",
       "desc": "View and manage all users on this instance",
       "total": "users total",
+      "create": "New User",
+      "created": "Created user {username}.",
       "edit": "Edit User: {username}",
       "is_admin": "Site Admin",
       "is_active": "Active",
@@ -1367,8 +1390,6 @@
       "title": "Organization Management",
       "desc": "View and manage all organizations",
       "total": "organizations total",
-      "delete_confirm": "Delete Organization",
-      "delete_warning": "Are you sure you want to delete organization \"{name}\"? All associated data will be lost.",
       "col": {
         "name": "Name",
         "visibility": "Visibility",
@@ -1623,6 +1644,9 @@
     "platform": "Platform",
     "source_url": "Source repository URL",
     "target_owner": "Target owner",
+    "owner_personal": "Personal (@{username})",
+    "owner_other": "Enter another owner",
+    "owner_manual": "Username or organization name",
     "target_repo": "Target repository",
     "source_token": "Source access token",
     "target_repo_placeholder": "Derived from source URL",

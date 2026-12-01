@@ -8,9 +8,10 @@
     activeTab?: string;
     starsCount?: number;
     defaultBranch?: string;
+    selectedRef?: string;
   }
 
-  let { owner, repo, activeTab = 'code', starsCount = 0, defaultBranch }: Props = $props();
+  let { owner, repo, activeTab = 'code', starsCount = 0, defaultBranch, selectedRef }: Props = $props();
 </script>
 
 <div class="repo-header">
@@ -21,7 +22,7 @@
       <a href={`/${owner}/${repo}`}>{repo}</a>
     </div>
 
-    <RepoActions {owner} {repo} {starsCount} {defaultBranch} />
+    <RepoActions {owner} {repo} {starsCount} {defaultBranch} {selectedRef} />
   </div>
 
   <RepoTabs {owner} {repo} {activeTab} />

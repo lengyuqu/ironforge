@@ -60,6 +60,87 @@ async fn test_create_and_list_issues() {
 }
 
 #[tokio::test]
+async fn label_assignee_and_state_filters_compose_before_pagination() {
+    let (base, token, owner, repo) = setup("filters").await;
+    let client = reqwest::Client::new();
+    let root = format!("{base}/api/v1/repos/{owner}/{repo}");
+    let issues = format!("{root}/issues");
+    let label: serde_json::Value = client
+        .post(format!("{root}/labels"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({"name":"documentation", "color":"#3874de"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let label_id = label["id"].as_i64().unwrap().to_string();
+    for title in ["Unassigned documentation", "Assigned documentation"] {
+        let assignees = if title.starts_with("Assigned") {
+            vec![&owner]
+        } else {
+            Vec::new()
+        };
+        let issue: serde_json::Value = client
+            .post(&issues).bearer_auth(&token)
+            .json(&serde_json::json!({"title":title, "labels":["documentation"], "assignees":assignees}))
+            .send().await.unwrap().error_for_status().unwrap().json().await.unwrap();
+        if !assignees.is_empty() {
+            client
+                .patch(format!("{issues}/{}", issue["number"]))
+                .bearer_auth(&token)
+                .json(&serde_json::json!({"state":"closed"}))
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap();
+        }
+    }
+    let filtered: serde_json::Value = client
+        .get(&issues)
+        .query(&[
+            ("label_id", label_id.as_str()),
+            ("assignee", owner.as_str()),
+            ("state", "all"),
+            ("milestone", "none"),
+            ("per_page", "1"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(filtered["pagination"]["total"], 1);
+    assert_eq!(filtered["data"][0]["title"], "Assigned documentation");
+    assert_eq!(filtered["data"][0]["state"], "closed");
+
+    let all_labelled: serde_json::Value = client
+        .get(&issues)
+        .query(&[
+            ("labels", "documentation"),
+            ("state", "all"),
+            ("per_page", "1"),
+        ])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(all_labelled["pagination"]["total"], 2);
+    assert_eq!(all_labelled["data"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
 async fn test_close_and_reopen_issue() {
     let (base, token, owner, repo) = setup("2").await;
     let client = reqwest::Client::new();

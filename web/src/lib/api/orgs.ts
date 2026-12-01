@@ -1,5 +1,5 @@
 import { request } from './_base.svelte';
-import type { Organization, OrgMember, OrgSummary, OrganizationTeam, TeamMember } from '$lib/types/entities';
+import type { Organization, OrganizationDetails, OrgMember, OrgSummary, OrganizationTeam, TeamMember } from '$lib/types/entities';
 
 /** 创建成员 / 添加成员的精简响应（后端只回传关联字段） */
 interface MemberCreated {
@@ -12,7 +12,7 @@ export const orgs = {
   list: (userId?: number) =>
     request<Organization[]>(`/orgs${userId ? `?user_id=${userId}` : ''}`),
   get: (name: string) =>
-    request<Organization>(`/orgs/${name}`),
+    request<OrganizationDetails>(`/orgs/${name}`),
   create: (name: string, displayName?: string, description?: string, visibility?: string) =>
     request<OrgSummary>('/orgs', {
       method: 'POST',

@@ -134,6 +134,28 @@ pub async fn register(
     plaintext_password: &str,
     jwt_secret: &str,
 ) -> CoreResult<AuthResponse> {
+    let user = insert_local_user(db, username, email, plaintext_password).await?;
+    // Bootstrap: a fresh instance has no administrator and the admin API needs
+    // one, so the first account ever registered becomes the admin. Only this
+    // local registration path does it; LDAP/SSO provisioning never does.
+    if user_ops::promote_if_first_user(db, user.id).await? {
+        tracing::info!(user_id = user.id, username = %user.username, "first registered user promoted to admin");
+    }
+    let token = jwt::generate_token(user.id, &user.username, jwt_secret, 7, user.token_version)?;
+
+    Ok(AuthResponse {
+        token,
+        user_id: user.id,
+        username: user.username,
+    })
+}
+
+async fn insert_local_user(
+    db: &DatabaseConnection,
+    username: &str,
+    email: &str,
+    plaintext_password: &str,
+) -> CoreResult<rg_db::entities::user::Model> {
     // Validate inputs
     if user_ops::find_by_username(db, username).await?.is_some() {
         return Err(CoreError::conflict(format!(
@@ -186,28 +208,13 @@ pub async fn register(
     // The pre-checks above are not atomic with this insert: the loser of a
     // concurrent registration trips the unique index and must see a conflict,
     // not a 500.
-    let user = match user_ops::create(db, model).await {
-        Ok(user) => user,
-        Err(error) if is_unique_violation(&error) => {
-            return Err(CoreError::conflict(
-                "username or email is already registered",
-            ))
-        }
-        Err(error) => return Err(error.into()),
-    };
-    // Bootstrap: a fresh instance has no administrator and the admin API needs
-    // one, so the first account ever registered becomes the admin. Only this
-    // local registration path does it; LDAP/SSO provisioning never does.
-    if user_ops::promote_if_first_user(db, user.id).await? {
-        tracing::info!(user_id = user.id, username = %user.username, "first registered user promoted to admin");
+    match user_ops::create(db, model).await {
+        Ok(user) => Ok(user),
+        Err(error) if is_unique_violation(&error) => Err(CoreError::conflict(
+            "username or email is already registered",
+        )),
+        Err(error) => Err(error.into()),
     }
-    let token = jwt::generate_token(user.id, &user.username, jwt_secret, 7, user.token_version)?;
-
-    Ok(AuthResponse {
-        token,
-        user_id: user.id,
-        username: user.username,
-    })
 }
 
 /// A fixed PHC hash used to spend the same Argon2 work when there is nothing to
@@ -635,6 +642,17 @@ pub async fn list_users_admin(
         users: users.into_iter().map(Into::into).collect(),
         total,
     })
+}
+
+/// Provision an active local user without creating a session.
+pub async fn create_user_admin(
+    db: &DatabaseConnection,
+    username: &str,
+    email: &str,
+    plaintext_password: &str,
+) -> CoreResult<UserInfo> {
+    let user = insert_local_user(db, username, email, plaintext_password).await?;
+    Ok(user.into())
 }
 
 /// Update any user's profile fields (admin only).

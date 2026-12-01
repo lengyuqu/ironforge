@@ -73,6 +73,88 @@ async fn test_create_and_list_org() {
 }
 
 #[tokio::test]
+async fn org_management_reports_permissions_and_protects_active_repositories() {
+    let base = spawn_test_app().await;
+    let owner = register_user(&base, "settingsowner", "settingsowner@example.com", PW).await;
+    let outsider = register_user(&base, "settingsviewer", "settingsviewer@example.com", PW).await;
+    let client = reqwest::Client::new();
+    let root = format!("{base}/api/v1");
+    let org = format!("{root}/orgs/settings-org");
+    let created = client
+        .post(format!("{root}/orgs"))
+        .bearer_auth(&owner)
+        .json(&serde_json::json!({"name": "settings-org"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 201);
+
+    for (token, allowed) in [(&owner, true), (&outsider, false)] {
+        let details: serde_json::Value = client
+            .get(&org)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(details["can_edit"], allowed);
+        assert_eq!(details["can_delete"], allowed);
+    }
+
+    let updated: serde_json::Value = client
+        .patch(&org)
+        .bearer_auth(&owner)
+        .json(&serde_json::json!({"display_name": "Renamed organization", "visibility": "private"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated["display_name"], "Renamed organization");
+    assert_eq!(updated["visibility"], "private");
+
+    let repo = client
+        .post(format!("{root}/repos"))
+        .bearer_auth(&owner)
+        .json(&serde_json::json!({"name": "existing", "org": "settings-org", "is_private": true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(repo.status(), 201);
+
+    let blocked = client
+        .delete(&org)
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(blocked.status(), 409);
+
+    let repo_deleted = client
+        .delete(format!("{root}/repos/settings-org/existing"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert!(repo_deleted.status().is_success());
+
+    let deleted = client
+        .delete(&org)
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(deleted.status(), 200);
+}
+
+#[tokio::test]
 async fn test_add_org_member() {
     let base = spawn_test_app().await;
     let owner_token = register_user(&base, "memowner", "memowner@example.com", PW).await;

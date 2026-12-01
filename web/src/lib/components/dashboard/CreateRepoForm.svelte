@@ -1,28 +1,36 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { repos } from '$lib/api/client.svelte';
+  import { orgs, repos } from '$lib/api/client.svelte';
+  import GitignoreTemplatePicker from '$lib/components/dashboard/GitignoreTemplatePicker.svelte';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createT } from '$lib/i18n';
+  import type { Organization } from '$lib/types/entities';
 
   const t = createT();
 
   let {
     owner,
+    organization = '',
     onCreated,
     onCancel,
   }: {
     owner: string;
-    onCreated: (repoName: string) => void | Promise<void>;
+    organization?: string;
+    onCreated: (repoName: string, repoOwner: string) => void | Promise<void>;
     onCancel: () => void;
   } = $props();
 
   let newName = $state('');
   let newDesc = $state('');
   let newPrivate = $state(false);
-  let autoInit = $state(true);
+  let initChoice = $state<boolean | null>(null);
+  let autoInit = $derived(initChoice ?? !organization);
   let defaultBranch = $state('main');
-  let selectedGitignore = $state('');
+  let selectedGitignores = $state<string[]>([]);
+  let organizations = $state<Organization[]>([]);
+  let selectedOrg = $state('');
+  let orgError = $state('');
   let selectedLicense = $state('');
   let selectedReadme = $state('default');
   let selectedLabels = $state('default');
@@ -47,8 +55,7 @@
   let descError = $derived(newDesc.length > MAX_DESC_LEN ? t('dashboard.create_form.desc_too_long', { max: MAX_DESC_LEN }) : '');
   let canSubmit = $derived(nameError === '' && descError === '');
 
-  // Errors appear once a field was edited/left or a submit was attempted —
-  // never on a pristine form.
+  // Show errors after editing a field or attempting to submit.
   let attempted = $state(false);
   let touched = $state({ name: false, desc: false });
   let showNameError = $derived(nameError !== '' && (attempted || touched.name));
@@ -71,8 +78,17 @@
   >([]);
 
   $effect(() => {
-    loadTemplates();
+    void loadTemplates();
+    if (!organization) void loadOrganizations();
   });
+
+  async function loadOrganizations() {
+    try {
+      organizations = await orgs.list();
+    } catch (e) {
+      orgError = toErrorMessage(e, t('errors.load_failed'));
+    }
+  }
 
   async function loadTemplates() {
     try {
@@ -109,19 +125,22 @@
       // the server ignores them anyway, and sending them would suggest a
       // combination that does not exist.
       const fromTemplate = selectedTemplate > 0;
+      const targetOrg = organization || selectedOrg;
+      const name = newName;
       await repos.create({
-        name: newName,
+        name,
+        ...(targetOrg ? { org: targetOrg } : {}),
         description: newDesc || undefined,
         is_private: newPrivate,
         auto_init: fromTemplate ? false : autoInit,
         default_branch: defaultBranch || undefined,
-        gitignores: fromTemplate || !autoInit ? undefined : selectedGitignore || undefined,
+        gitignores: fromTemplate || !autoInit ? undefined : selectedGitignores.join(',') || undefined,
         license: fromTemplate || !autoInit ? undefined : selectedLicense || undefined,
         readme: !fromTemplate && autoInit ? selectedReadme : undefined,
         issue_labels: !fromTemplate && autoInit ? selectedLabels : undefined,
         template_repo_id: fromTemplate ? selectedTemplate : undefined,
       });
-      await onCreated(newName);
+      await onCreated(name, targetOrg || owner);
     } catch (e) {
       toast.error(toErrorMessage(e, t('errors.create_failed')));
     } finally {
@@ -133,6 +152,24 @@
 <div class="create-form surface">
   <h2>{t('dashboard.create_form.title')}</h2>
   <form onsubmit={handleCreate} bind:this={formEl} novalidate>
+    {#if organization}
+      <label>
+        {t('dashboard.create_form.owner')}
+        <input type="text" value={organization} readonly />
+      </label>
+    {:else}
+      <label>
+        {t('dashboard.create_form.owner')}
+        <select value={selectedOrg} onchange={(event) => { selectedOrg = event.currentTarget.value; }}>
+          <option value="">{t('imports.owner_personal', { username: owner })}</option>
+          {#each organizations as org (org.id)}
+            <option value={org.name}>{org.display_name ? `${org.display_name} (@${org.name})` : org.name}</option>
+          {/each}
+        </select>
+      </label>
+      {#if orgError}<span class="field-error" role="alert">{orgError}</span>{/if}
+    {/if}
+
     <!-- Repository name -->
     <label>
       {t('dashboard.create_form.name')} <span class="required">*</span>
@@ -143,7 +180,6 @@
         maxlength={MAX_REPO_NAME_LEN}
         placeholder={t('dashboard.create_form.name_placeholder')}
         oninput={() => (touched.name = true)}
-        onblur={() => (touched.name = true)}
         aria-invalid={showNameError ? 'true' : undefined}
         aria-describedby={showNameError ? 'repo-name-error' : undefined}
         bind:this={nameEl}
@@ -160,7 +196,6 @@
         maxlength={MAX_DESC_LEN}
         placeholder={t('common.no_description')}
         oninput={() => (touched.desc = true)}
-        onblur={() => (touched.desc = true)}
         aria-invalid={showDescError ? 'true' : undefined}
         aria-describedby={showDescError ? 'repo-desc-error' : undefined}
       />
@@ -196,7 +231,12 @@
 
     <!-- Auto-initialize -->
     <label class="checkbox-label" class:disabled={selectedTemplate > 0}>
-      <input type="checkbox" bind:checked={autoInit} disabled={selectedTemplate > 0} />
+      <input
+        type="checkbox"
+        checked={autoInit}
+        onchange={(event) => { initChoice = event.currentTarget.checked; }}
+        disabled={selectedTemplate > 0}
+      />
       <span>
         <strong>{t('dashboard.create_form.auto_init')}</strong>
         <span class="hint">{t('dashboard.create_form.auto_init_hint')}</span>
@@ -211,16 +251,7 @@
           <input type="text" bind:value={defaultBranch} placeholder="main" />
         </label>
 
-        <!-- .gitignore template -->
-        <label>
-          {t('dashboard.create_form.gitignore_template')}
-          <select bind:value={selectedGitignore}>
-            <option value="">{t('dashboard.create_form.none')}</option>
-            {#each gitignoreOptions as opt}
-              <option value={opt.key}>{opt.name}</option>
-            {/each}
-          </select>
-        </label>
+        <GitignoreTemplatePicker options={gitignoreOptions} bind:selected={selectedGitignores} />
 
         <!-- LICENSE template -->
         <label>

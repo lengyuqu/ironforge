@@ -30,6 +30,39 @@ export function buildBlobHref(owner: string, repo: string, ref: string, filePath
   return `/${owner}/${repo}/blob/${encodeRepoPath(filePath)}${buildRepoQuery(ref, '')}`;
 }
 
+/** Resolve a Markdown document's relative links inside its repository revision. */
+export function resolveRepoDocumentLink(
+  href: string,
+  owner: string,
+  repo: string,
+  ref: string,
+  documentPath = '',
+): string {
+  if (!href || /^[#/\\?]|^[a-z][a-z\d+.-]*:/i.test(href)) return href;
+
+  try {
+    const directory = documentPath.split('/').slice(0, -1).map(encodeURIComponent).join('/');
+    const origin = 'https://repository.invalid';
+    const link = new URL(href, `${origin}/${directory ? directory + '/' : ''}`);
+    if (link.origin !== origin) return href;
+    const path = link.pathname.slice(1).split('/').map(decodeURIComponent).join('/');
+    const destination = link.pathname.endsWith('/')
+      ? buildTreeHref(owner, repo, ref, path.replace(/\/$/, ''))
+      : buildBlobHref(owner, repo, ref, path);
+    const target = new URL(destination, origin);
+    for (const [key, value] of link.searchParams) {
+      if (key !== 'ref' && key !== 'path') target.searchParams.append(key, value);
+    }
+    return `${target.pathname}${target.search}${link.hash}`;
+  } catch {
+    return href;
+  }
+}
+
+export function buildArchiveApiPath(owner: string, repo: string, ref: string, format: 'zip' | 'tar.gz'): string {
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/archive/${encodeURIComponent(ref)}.${format}`;
+}
+
 /** Link to the commit list, optionally limited to the history of a file or directory. */
 export function buildHistoryHref(owner: string, repo: string, ref: string, path: string): string {
   return `/${owner}/${repo}/commits${buildRepoQuery(ref, path)}`;

@@ -88,7 +88,7 @@ describe('ImportForm.svelte', () => {
     importsStart.mockResolvedValue(undefined);
     render(ImportForm, { initialOwner: 'alice', onStarted: () => {} });
 
-    await fireEvent.change(screen.getByRole('combobox'), { target: { value: 'cnb' } });
+    await fireEvent.change(screen.getByLabelText('imports.platform'), { target: { value: 'cnb' } });
     const source = screen.getByLabelText('imports.source_url');
     expect(source).toHaveAttribute('placeholder', 'https://cnb.cool/example/project');
     await fireEvent.input(source, { target: { value: 'https://cnb.cool/example/project' } });
@@ -112,6 +112,64 @@ describe('ImportForm.svelte', () => {
       import_labels: true,
       import_milestones: false,
     }));
+  });
+
+  it('submits the chosen organization slug as the target owner', async () => {
+    importsStart.mockResolvedValue(undefined);
+    render(ImportForm, {
+      initialOwner: 'alice',
+      organizations: [{ name: 'platform-team', display_name: 'Platform Team' }],
+      onStarted: () => {},
+    });
+
+    expect(screen.getByRole('option', { name: 'Platform Team (@platform-team)' })).toBeInTheDocument();
+    await fireEvent.change(screen.getByLabelText('imports.target_owner'), {
+      target: { value: 'platform-team' },
+    });
+    await fireEvent.input(screen.getByLabelText('imports.source_url'), {
+      target: { value: 'https://github.com/example/project' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'imports.start' }));
+
+    await waitFor(() => expect(importsStart).toHaveBeenCalledWith(expect.objectContaining({
+      target_owner: 'platform-team',
+    })));
+  });
+
+  it('prefills a joined organization and offers supported Gitea metadata', async () => {
+    render(ImportForm, {
+      initialOwner: 'alice',
+      preferredOwner: 'platform-team',
+      organizations: [{ name: 'platform-team', display_name: 'Platform Team' }],
+      onStarted: () => {},
+    });
+
+    expect(screen.getByLabelText('imports.target_owner')).toHaveValue('platform-team');
+    await fireEvent.change(screen.getByLabelText('imports.platform'), { target: { value: 'gitea' } });
+    for (const kind of ['issues', 'pulls', 'labels', 'releases', 'milestones']) {
+      expect(screen.getByRole('checkbox', { name: `imports.content_${kind}` })).toBeEnabled();
+    }
+    expect(screen.getByRole('checkbox', { name: 'imports.content_wiki' })).toBeDisabled();
+  });
+
+  it('keeps manual entry for another writable namespace', async () => {
+    importsStart.mockResolvedValue(undefined);
+    render(ImportForm, { initialOwner: 'alice', onStarted: () => {} });
+
+    await fireEvent.change(screen.getByLabelText('imports.target_owner'), {
+      target: { value: ':manual' },
+    });
+    await fireEvent.input(screen.getByLabelText('imports.owner_manual'), {
+      target: { value: ' shared-owner ' },
+    });
+    await fireEvent.input(screen.getByLabelText('imports.source_url'), {
+      target: { value: 'https://github.com/example/project' },
+    });
+    await fireEvent.click(screen.getByRole('button', { name: 'imports.start' }));
+
+    await waitFor(() => expect(importsStart).toHaveBeenCalledWith(expect.objectContaining({
+      target_owner: 'shared-owner',
+    })));
   });
 
   it('toasts when the import cannot be started', async () => {

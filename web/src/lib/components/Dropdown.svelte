@@ -6,11 +6,12 @@
     placement?: 'left' | 'right';
     ariaLabel?: string;
     triggerClass?: string;
+    popupRole?: 'menu' | 'dialog';
     trigger: Snippet<[() => void]>;
     menu: Snippet<[() => void]>;
   }
 
-  let { open = $bindable(false), placement = 'right', ariaLabel, triggerClass = '', trigger, menu }: Props = $props();
+  let { open = $bindable(false), placement = 'right', ariaLabel, triggerClass = '', popupRole = 'menu', trigger, menu }: Props = $props();
 
   let triggerId = $state(`dropdown-trigger-${Math.random().toString(36).slice(2, 9)}`);
   let menuId = $state(`dropdown-menu-${Math.random().toString(36).slice(2, 9)}`);
@@ -46,7 +47,7 @@
       document.addEventListener('keydown', handleKeydown);
       // Focus first focusable menu item after opening
       tick().then(() => {
-        const first = menuEl?.querySelector<HTMLElement>('a, button, [tabindex]:not([tabindex="-1"])');
+        const first = menuEl?.querySelector<HTMLElement>('input, a, button, [tabindex]:not([tabindex="-1"])');
         first?.focus();
       });
     } else {
@@ -66,7 +67,7 @@
     id={triggerId}
     type="button"
     class="dropdown-trigger {triggerClass}"
-    aria-haspopup="true"
+    aria-haspopup={popupRole === 'dialog' ? 'dialog' : 'true'}
     aria-expanded={open}
     aria-controls={menuId}
     aria-label={ariaLabel}
@@ -80,7 +81,7 @@
       bind:this={menuEl}
       id={menuId}
       class="dropdown-menu {placement}"
-      role="menu"
+      role={popupRole}
       aria-labelledby={triggerId}
       tabindex="-1"
     >

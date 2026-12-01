@@ -52,6 +52,63 @@ async fn admin_users_list_requires_admin() {
 }
 
 #[tokio::test]
+async fn admin_can_create_a_local_user_without_signing_in_as_them() {
+    let (base, _db) = spawn_test_app_with_db().await;
+    let client = reqwest::Client::new();
+    let (admin_token, _) = register_full(&base, "provisioner", "provisioner@example.com").await;
+    let (member_token, _) = register_full(&base, "member", "member@example.com").await;
+    let users_url = format!("{base}/api/v1/admin/users");
+    let body = serde_json::json!({
+        "username": "provisioned",
+        "email": "provisioned@example.com",
+        "password": "Qz7$wRtm",
+    });
+
+    let forbidden = client
+        .post(&users_url)
+        .bearer_auth(&member_token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(forbidden.status(), 403);
+
+    let response = client
+        .post(&users_url)
+        .bearer_auth(&admin_token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    assert!(response.headers().get("set-cookie").is_none());
+    let user: serde_json::Value = response.json().await.unwrap();
+    assert_eq!(user["username"], "provisioned");
+    assert_eq!(user["auth_provider"], "local");
+    assert_eq!(user["is_active"], true);
+    assert_eq!(user["is_admin"], false);
+    assert!(user.get("password_hash").is_none());
+    assert!(user.get("token").is_none());
+
+    let login = client
+        .post(format!("{base}/api/v1/users/login"))
+        .json(&serde_json::json!({"login": "provisioned", "password": "Qz7$wRtm"}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(login.status(), 200);
+
+    let duplicate = client
+        .post(&users_url)
+        .bearer_auth(&admin_token)
+        .json(&body)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(duplicate.status(), 409);
+}
+
+#[tokio::test]
 async fn admin_users_get_and_update() {
     let (base, db) = spawn_test_app_with_db().await;
     let client = reqwest::Client::new();

@@ -12,12 +12,14 @@
   let {
     owner,
     repo,
+    defaultBranch,
     onCreated,
     onCancel,
   }: {
     owner: string;
     repo: string;
-    onCreated: () => void | Promise<void>;
+    defaultBranch?: string;
+    onCreated: (number: number) => void | Promise<void>;
     onCancel: () => void;
   } = $props();
 
@@ -29,10 +31,12 @@
   let newBody = $state('');
   let baselineBody = $state('');
   let newHead = $state('');
-  let newBase = $state('main');
+  let baseChoice = $state('');
   let newDraft = $state(false);
   let newMilestone = $state<number | ''>('');
   let branches = $state<{ name: string; is_default: boolean }[]>([]);
+  let newBase = $derived(baseChoice || branches.find((branch) => branch.name === defaultBranch)?.name
+    || branches.find((branch) => branch.is_default)?.name || branches[0]?.name || '');
   let milestoneOptions = $state<Milestone[]>([]);
   let templateLoaded = $state(false);
   let submitting = $state(false);
@@ -49,8 +53,11 @@
         : ''
   );
   let bodyError = $derived(newBody.length > MAX_BODY_LEN ? t('pulls.create_form.body_too_long', { max: MAX_BODY_LEN }) : '');
-  let headError = $derived(newHead ? '' : t('pulls.create_form.head_required'));
-  let canSubmit = $derived(titleError === '' && bodyError === '' && headError === '');
+  let headError = $derived(
+    !newHead ? t('pulls.create_form.head_required')
+      : newHead === newBase ? t('pulls.create_form.same_branch') : ''
+  );
+  let canSubmit = $derived(!!newBase && titleError === '' && bodyError === '' && headError === '');
 
   // Errors appear once a field was edited/left or a submit was attempted —
   // never on a pristine form.
@@ -58,7 +65,7 @@
   let touched = $state({ title: false, body: false });
   let showTitleError = $derived(titleError !== '' && (attempted || touched.title));
   let showBodyError = $derived(bodyError !== '' && (attempted || touched.body));
-  let showHeadError = $derived(headError !== '' && attempted);
+  let showHeadError = $derived(headError !== '' && (attempted || !!newHead));
   let formEl = $state<HTMLFormElement | null>(null);
 
   $effect(() => {
@@ -115,7 +122,7 @@
       submitting = true;
       error = '';
       await guard.suspend(async () => {
-        await pulls.create(owner, repo, {
+        const pull = await pulls.create(owner, repo, {
           title: newTitle,
           body: newBody || undefined,
           head_branch: newHead,
@@ -123,7 +130,7 @@
           draft: newDraft,
           ...(newMilestone === '' ? {} : { milestone_id: newMilestone }),
         });
-        await onCreated();
+        await onCreated(pull.number);
       });
     } catch (err) {
       error = toErrorMessage(err, t('errors.create_failed', 'Create failed'));
@@ -145,12 +152,13 @@
       <label>
         {t('pulls.create_form.from')}
         <select
-          bind:value={newHead}
+          value={newHead}
+          onchange={(event) => { newHead = event.currentTarget.value; }}
           required
           aria-invalid={showHeadError ? 'true' : undefined}
           aria-describedby={showHeadError ? 'pr-head-error' : undefined}
         >
-          <option value="" disabled selected>{t('pulls.create_form.select_branch')}</option>
+          <option value="" disabled>{t('pulls.create_form.select_branch')}</option>
           {#each branches as b (b.name)}
             <option value={b.name}>{b.name}</option>
           {/each}
@@ -160,9 +168,9 @@
       <span class="arrow">→</span>
       <label>
         {t('pulls.create_form.into')}
-        <select bind:value={newBase} required>
+        <select value={newBase} onchange={(event) => { baseChoice = event.currentTarget.value; }} required>
           {#each branches as b (b.name)}
-            <option value={b.name}>{b.name} {b.is_default ? t('repo.browser.default_branch') : ''}</option>
+            <option value={b.name}>{b.name} {b.is_default || b.name === defaultBranch ? t('repo.browser.default_branch') : ''}</option>
           {/each}
         </select>
       </label>

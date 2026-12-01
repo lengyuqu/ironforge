@@ -79,7 +79,7 @@ pub struct CreateRepoRequest {
     /// Repository to copy into the new one. Takes precedence over `auto_init`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template_repo_id: Option<i64>,
-    /// .gitignore template key (e.g., "go", "rust", "python")
+    /// One or more comma-separated .gitignore template keys, e.g. "rust,python".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gitignores: Option<String>,
     /// LICENSE template key (e.g., "mit", "apache-2.0", "gpl-3.0")
@@ -404,8 +404,7 @@ pub struct UpdateRepoSettingsRequest {
     pub default_branch: Option<String>,
 }
 
-/// Change the bare repository's symbolic HEAD. Return an error if its current
-/// target does not match the database, so an external change is not overwritten.
+/// Change the bare repository's symbolic HEAD with a compare-and-swap.
 fn set_default_head(path: &std::path::Path, old: &str, new: &str) -> Result<(), String> {
     use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
     let branch_ref = format!("refs/heads/{new}");
@@ -419,11 +418,26 @@ fn set_default_head(path: &std::path::Path, old: &str, new: &str) -> Result<(), 
     }
     let current = std::fs::read_to_string(path.join("HEAD"))
         .map_err(|_| "cannot read repository HEAD".to_string())?;
-    if current.trim() != format!("ref: refs/heads/{old}") {
+    let current_branch = current
+        .trim()
+        .strip_prefix("ref: ")
+        .filter(|reference| reference.starts_with("refs/heads/"))
+        .ok_or_else(|| "repository HEAD does not point to a branch".to_string())?;
+    let configured = format!("refs/heads/{old}");
+    // A legacy empty repository could initialize HEAD to an unborn branch
+    // different from the database default. A live, externally moved HEAD
+    // still represents a concurrent state change and must not be overwritten.
+    if current_branch != configured
+        && (repo
+            .try_find_reference(current_branch)
+            .map_err(|_| "cannot inspect repository HEAD".to_string())?
+            .is_some()
+            || repo.rev_parse_single(configured.as_str()).is_err())
+    {
         return Err("repository HEAD differs from the configured default branch".into());
     }
     let head: gix::refs::FullName = "HEAD".try_into().map_err(|_| "invalid HEAD".to_string())?;
-    let previous: gix::refs::FullName = format!("refs/heads/{old}")
+    let previous: gix::refs::FullName = current_branch
         .try_into()
         .map_err(|_| "invalid existing default branch".to_string())?;
     repo.edit_reference(RefEdit {

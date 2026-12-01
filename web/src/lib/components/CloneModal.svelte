@@ -3,6 +3,7 @@
   import { buildSshCloneUrl, downloadApiFile, withBackendBase } from '$lib/api/_base.svelte';
   import { browser } from '$app/environment';
   import { createT } from '$lib/i18n';
+  import { buildArchiveApiPath } from '$lib/utils/repoUrls';
   import { toast } from './toast.svelte';
 
   interface Props {
@@ -40,8 +41,8 @@
     try {
       downloadingArchive = true;
       await downloadApiFile(
-        `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/archive/${encodeURIComponent(archiveRef)}.zip`,
-        `${repo}-${archiveRef || 'archive'}.zip`
+        buildArchiveApiPath(owner, repo, archiveRef, 'zip'),
+        `${repo}-${archiveRef.replace(/^refs\/(heads|tags)\//, '').replaceAll('/', '-') || 'archive'}.zip`
       );
       toast.success(t('repo.download_started', 'Archive download started'));
     } catch (e: unknown) {

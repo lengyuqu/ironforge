@@ -94,6 +94,13 @@ export const repos = {
     ),
   get: (owner: string, name: string) =>
     request<RepoInfo>(`/repos/${owner}/${name}`),
+  updateSettings: (owner: string, name: string, data: {
+    expected_version: string;
+    description?: string | null;
+    is_private?: boolean;
+    default_branch?: string;
+  }) =>
+    request<RepoInfo>(`/repos/${owner}/${name}`, { method: 'PATCH', body: JSON.stringify(data) }),
   create: (opts: {
     name: string;
     description?: string;

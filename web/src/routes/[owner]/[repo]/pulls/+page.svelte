@@ -4,6 +4,7 @@
   import Pagination from '$lib/components/Pagination.svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
+  import { getRepoContext } from '$lib/stores/repoContext.svelte';
   import { pulls } from '$lib/api/client.svelte';
   import type { PullRequest } from '$lib/types/entities';
   import PullFilterTabs from '$lib/components/pulls/PullFilterTabs.svelte';
@@ -14,6 +15,7 @@
   import { buildQueryHref, readEnumParam, readPageParam } from '$lib/utils/urlQuery';
 
   const t = createT();
+  const repoContext = getRepoContext();
   const PER_PAGE = 20;
   const PULL_STATES = ['open', 'closed', 'merged'] as const;
 
@@ -77,9 +79,9 @@
     });
   }
 
-  async function handleCreated() {
+  async function handleCreated(number: number) {
     showCreate = false;
-    await loadPRs();
+    await goto(`/${owner}/${repo}/pulls/${number}`);
   }
 </script>
 
@@ -98,7 +100,8 @@
 </div>
 
 {#if showCreate}
-  <PullCreateForm {owner} {repo} onCreated={handleCreated} onCancel={() => (showCreate = false)} />
+  <PullCreateForm {owner} {repo} defaultBranch={repoContext?.repoInfo?.default_branch}
+    onCreated={handleCreated} onCancel={() => (showCreate = false)} />
 {/if}
 
 {#if error}

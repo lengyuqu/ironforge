@@ -28,7 +28,7 @@ pub struct CreateRepoOptions {
     pub default_branch: Option<String>,
     /// Whether to auto-initialize the repo with initial files
     pub auto_init: bool,
-    /// .gitignore template key (e.g., "go", "rust")
+    /// Comma-separated .gitignore template keys, e.g. "rust,python".
     pub gitignores: Option<String>,
     /// LICENSE template key (e.g., "mit", "apache-2.0")
     pub license: Option<String>,
@@ -510,6 +510,7 @@ pub async fn create_repo_with_opts(
     repo_root: &std::path::Path,
 ) -> CoreResult<rg_db::entities::repository::Model> {
     let default_branch = opts.default_branch.as_deref().unwrap_or("main");
+    validate_branch_name(default_branch)?;
     let owner_id = opts.owner_id;
     let name = &opts.name;
     // Agents own nothing: a repository belongs to a person or an organization.
@@ -527,6 +528,10 @@ pub async fn create_repo_with_opts(
         )));
     }
 
+    // Serialize namespace resolution and directory changes against other
+    // repository lifecycle operations and organization deletion.
+    let _lifecycle = lifecycle_lock().lock().await;
+
     // Determine path prefix: org name or user name
     let path_prefix = if let Some(oid) = opts.org_id {
         let org = rg_db::ops::org_ops::get_org(db, oid)
@@ -539,11 +544,6 @@ pub async fn create_repo_with_opts(
             .ok_or_else(|| CoreError::not_found("owner not found"))?;
         owner_user.username
     };
-
-    // Serialize directory creation/quarantine/cleanup against other lifecycle
-    // operations: the leftover check and the compensation below would otherwise
-    // act on a directory a concurrent create has just made.
-    let _lifecycle = lifecycle_lock().lock().await;
 
     // Create bare git repo on disk using gix
     let git_path = repo_root.join(format!("{}/{}.git", path_prefix, name));
@@ -575,6 +575,13 @@ pub async fn create_repo_with_opts(
         gix::create::Options::default(),
     )
     .with_context(|| format!("gix init --bare failed for {:?}", git_path))?;
+    // A first push to a custom default branch must make the newly created
+    // repository browsable and cloneable without specifying a branch.
+    std::fs::write(
+        git_path.join("HEAD"),
+        format!("ref: refs/heads/{default_branch}\n"),
+    )
+    .context("could not set the initial default branch")?;
 
     // A template carries the files, so it replaces `auto_init` rather than
     // stacking on top of it.
@@ -721,7 +728,7 @@ fn auto_init_repo(
     repo_name: &str,
     description: &str,
     default_branch: &str,
-    gitignores_key: Option<&str>,
+    gitignore_keys: Option<&str>,
     license_key: Option<&str>,
     readme_key: Option<&str>,
     owner_name: &str,
@@ -731,12 +738,8 @@ fn auto_init_repo(
     // Collect the template files to seed. All templates live at the tree root.
     let mut files: Vec<(&'static str, Vec<u8>)> = Vec::new();
 
-    if let Some(key) = gitignores_key {
-        if !key.is_empty() {
-            if let Some(tmpl) = templates::gitignore_content(key) {
-                files.push((".gitignore", tmpl.content.as_bytes().to_vec()));
-            }
-        }
+    if let Some(content) = gitignore_keys.and_then(templates::merge_gitignore) {
+        files.push((".gitignore", content.into_bytes()));
     }
     if let Some(key) = license_key {
         if !key.is_empty() {

@@ -131,6 +131,7 @@ export interface RepoInfo {
   created_at: string;
   /** Optional in older responses; treat absence as false. */
   is_template?: boolean;
+  settings_version?: string | null;
 }
 
 export interface RepoTreeEntry {
@@ -543,6 +544,11 @@ export interface Organization {
   visibility: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface OrganizationDetails extends Organization {
+  can_edit: boolean;
+  can_delete: boolean;
 }
 
 export interface OrgSummary {

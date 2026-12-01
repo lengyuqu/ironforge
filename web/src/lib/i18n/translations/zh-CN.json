@@ -275,6 +275,7 @@
     "new_repo": "新建仓库",
     "create_form": {
       "title": "创建新仓库",
+      "owner": "仓库归属",
       "name": "仓库名称",
       "name_placeholder": "my-project",
       "name_required": "仓库名称为必填项",
@@ -288,6 +289,8 @@
       "auto_init_hint": "使用模板文件（README、LICENSE、.gitignore）初始化此仓库。",
       "default_branch": "默认分支",
       "gitignore_template": ".gitignore 模板",
+      "gitignore_search": "搜索 .gitignore 模板",
+      "gitignore_no_matches": "没有匹配的模板",
       "license_template": "许可证模板",
       "readme_template": "README 模板",
       "label_set": "默认标签集",
@@ -325,6 +328,9 @@
     "list_title": "我的组织 ({count})",
     "create_action": "新建组织",
     "create_title": "创建组织",
+    "settings": "组织设置",
+    "delete": "删除组织",
+    "delete_warning": "删除“{name}”会移除组织的团队和成员关系。组织中有仓库时，请先转移或删除仓库。",
     "name": "名称",
     "name_placeholder": "例如：acme-corp",
     "display_name": "显示名称",
@@ -348,6 +354,7 @@
     "private": "私有",
     "new_team": "新团队名称",
     "create_repo": "创建仓库",
+    "import_repo": "导入仓库",
     "create_team": "创建",
     "permission": {
       "read": "读取",
@@ -400,7 +407,7 @@
     "code": "代码",
     "copy_clone_url": "复制 URL 到剪贴板",
     "download_zip": "下载 ZIP",
-    "select_branch": "选择分支",
+    "select_branch": "切换分支或标签",
     "new_file": "新建文件",
     "edit_file": "编辑文件",
     "editor": {
@@ -485,6 +492,10 @@
       "existing": "已有仓库？"
     },
     "browser": {
+      "search_refs": "搜索分支或 Git 标签",
+      "branches": "分支",
+      "tags": "Git 标签",
+      "no_matching_refs": "没有匹配的分支或标签",
       "branch": "分支",
       "default_branch": "（默认）",
       "recent_commits": "最近提交",
@@ -577,6 +588,8 @@
     "clone_ssh_tab": "SSH 克隆"
   },
   "issues": {
+    "filter_label": "标签",
+    "assigned_to_me": "指派给我",
     "title": "问题",
     "tabs": {
       "open": "● 开放",
@@ -667,6 +680,7 @@
     },
     "new": "新建拉取请求",
     "create_form": {
+      "same_branch": "源分支和目标分支必须不同",
       "title": "创建拉取请求",
       "from": "从（head）",
       "into": "并入（base）",
@@ -799,6 +813,9 @@
     "page_title_number": "合并请求 #{number}"
   },
   "wiki": {
+    "home": "Wiki 首页",
+    "search_pages": "搜索 Wiki 页面",
+    "no_matching_pages": "没有匹配的 Wiki 页面",
     "title": "Wiki",
     "pages": "Wiki 页面",
     "new": "新建页面",
@@ -926,6 +943,8 @@
     "keyboard_hint": "提示：按 Ctrl+K 聚焦搜索框"
   },
   "releases": {
+    "source_zip": "源代码（ZIP）",
+    "source_targz": "源代码（TAR.GZ）",
     "title": "发布",
     "new": "新发布",
     "no_releases": "暂无发布。",
@@ -1024,6 +1043,8 @@
       "empty": "暂无受保护的标签规则。"
     },
     "repository_info": {
+      "default_branch": "默认分支",
+      "saved": "仓库设置已保存。",
       "title": "仓库信息",
       "name": "名称",
       "description": "描述",
@@ -1341,6 +1362,8 @@
       "title": "用户管理",
       "desc": "查看和管理此实例上的所有用户",
       "total": "用户总数",
+      "create": "新建用户",
+      "created": "已创建用户 {username}。",
       "edit": "编辑用户：{username}",
       "is_admin": "站点管理员",
       "is_active": "活跃",
@@ -1367,8 +1390,6 @@
       "title": "组织管理",
       "desc": "查看和管理所有组织",
       "total": "组织总数",
-      "delete_confirm": "删除组织",
-      "delete_warning": "确定要删除组织 \"{name}\" 吗？所有关联数据将丢失。",
       "col": {
         "name": "名称",
         "visibility": "可见性",
@@ -1623,6 +1644,9 @@
     "platform": "平台",
     "source_url": "源仓库 URL",
     "target_owner": "目标所有者",
+    "owner_personal": "个人（@{username}）",
+    "owner_other": "手动指定其他所有者",
+    "owner_manual": "用户名或组织名称",
     "target_repo": "目标仓库",
     "source_token": "源访问令牌",
     "target_repo_placeholder": "默认取自源 URL",

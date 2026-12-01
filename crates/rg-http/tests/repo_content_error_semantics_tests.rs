@@ -24,6 +24,85 @@ struct App {
     _dir: tempfile::TempDir,
 }
 
+#[tokio::test]
+async fn configured_default_branch_is_browsable_with_an_unborn_legacy_head() {
+    let app = spawn().await;
+    let owner = app.user("branchowner").await;
+    let (status, _) = app
+        .post(
+            "/repos",
+            &owner,
+            json!({"name":"branchrepo", "default_branch":"trunk"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let head = app.repo_root.join("branchowner/branchrepo.git/HEAD");
+    assert_eq!(
+        std::fs::read_to_string(&head).unwrap().trim(),
+        "ref: refs/heads/trunk"
+    );
+    let path = "/repos/branchowner/branchrepo";
+    let (status, _) = app
+        .post(&format!("{path}/contents/README.md"), &owner,
+            json!({"branch":"trunk", "message":"Initialize trunk", "content":"Repository workflow"}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    std::fs::write(&head, "ref: refs/heads/legacy-unborn\n").unwrap();
+    rg_git::cli_gateway::global_gateway()
+        .as_ref()
+        .unwrap()
+        .run_or_bail(
+            &[
+                "--git-dir",
+                head.parent().unwrap().to_str().unwrap(),
+                "-c",
+                "user.name=Repository Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "tag",
+                "-a",
+                "workflow-tag",
+                "-m",
+                "Workflow fixture",
+                "refs/heads/trunk",
+            ],
+            None,
+        )
+        .unwrap();
+
+    for (endpoint, expected) in [
+        ("tree", "README.md"),
+        ("blob/README.md", "Repository workflow"),
+        ("log", "Initialize trunk"),
+        ("blame/README.md", "Repository workflow"),
+    ] {
+        let (status, body) = app.get(&format!("{path}/{endpoint}"), None).await;
+        assert_eq!(status, StatusCode::OK, "{endpoint}: {body}");
+        assert!(body.contains(expected), "{endpoint}: {body}");
+        let (status, body) = app
+            .get(
+                &format!("{path}/{endpoint}?ref=refs%2Ftags%2Fworkflow-tag"),
+                None,
+            )
+            .await;
+        assert_eq!(status, StatusCode::OK, "tag {endpoint}: {body}");
+        assert!(body.contains(expected), "tag {endpoint}: {body}");
+    }
+    let archive = app
+        .client
+        .get(app.url(&format!("{path}/archive/refs%2Ftags%2Fworkflow-tag.zip")))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(archive.headers()["content-disposition"]
+        .to_str()
+        .unwrap()
+        .contains("branchrepo-workflow-tag.zip"));
+    assert!(archive.bytes().await.unwrap().starts_with(b"PK"));
+}
+
 async fn spawn() -> App {
     let (db, dir) = common::setup_test_db().await;
     let repo_root = dir.path().join("repos");

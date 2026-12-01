@@ -7,12 +7,21 @@ import {
   buildEditHref,
   buildHistoryHref,
   encodeRepoPath,
+  resolveRepoDocumentLink,
 } from './repoUrls';
 
 // These builders keep tree/blob/commit/edit links consistent across the
 // repo overview and sub-components — a regression here breaks navigation
 // everywhere at once.
 describe('repoUrls', () => {
+  it('opens relative Markdown links inside the current ref and document folder', () => {
+    expect(resolveRepoDocumentLink('../guide%20intro.md#start', 'alice', 'demo', 'feature/docs', 'docs/api/deep.md'))
+      .toBe('/alice/demo/blob/docs/guide%20intro.md?ref=feature%2Fdocs#start');
+    expect(resolveRepoDocumentLink('docs/', 'alice', 'demo', 'trunk'))
+      .toBe('/alice/demo?ref=trunk&path=docs');
+    expect(resolveRepoDocumentLink('https://example.test/file', 'alice', 'demo', 'trunk'))
+      .toBe('https://example.test/file');
+  });
   describe('buildRepoQuery', () => {
     it('serializes ref and path', () => {
       expect(buildRepoQuery('main', 'src')).toBe('?ref=main&path=src');

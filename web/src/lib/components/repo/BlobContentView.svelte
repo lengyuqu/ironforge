@@ -14,9 +14,10 @@
     isText: boolean;
     isMarkdown: boolean;
     viewMode: 'rendered' | 'source';
+    resolveLink?: (href: string) => string;
   }
 
-  let { blob, filePath, isText, isMarkdown, viewMode }: Props = $props();
+  let { blob, filePath, isText, isMarkdown, viewMode, resolveLink }: Props = $props();
 
   const t = createT();
 
@@ -25,7 +26,7 @@
   );
 
   const renderedMarkdown = $derived(
-    isMarkdown && isText && blob?.content ? renderMarkdown(blob.content) : ''
+    isMarkdown && isText && blob?.content ? renderMarkdown(blob.content, resolveLink) : ''
   );
 
   const lang = $derived(languageFromPath(filePath));

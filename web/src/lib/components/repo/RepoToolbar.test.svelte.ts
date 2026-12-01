@@ -72,6 +72,17 @@ describe('RepoToolbar.svelte', () => {
     expect(active?.textContent).toContain('repo.browser.default_branch');
   });
 
+  it('filters tags and opens an explicit tag reference', async () => {
+    const onSelectBranch = vi.fn();
+    const tags = [{ name: 'v1.0.0' }, { name: 'v2.0.0' }];
+    render(RepoToolbar, { ...baseProps, tags, onSelectBranch });
+    await fireEvent.click(screen.getByLabelText('repo.select_branch'));
+    await fireEvent.input(screen.getByRole('searchbox'), { target: { value: 'v2' } });
+    expect(screen.queryByRole('button', { name: 'v1.0.0' })).not.toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'v2.0.0' }));
+    expect(onSelectBranch).toHaveBeenCalledWith('refs/tags/v2.0.0');
+  });
+
   it('splits a nested path into breadcrumb parts', () => {
     render(RepoToolbar, { ...baseProps, path: 'src/lib' });
 

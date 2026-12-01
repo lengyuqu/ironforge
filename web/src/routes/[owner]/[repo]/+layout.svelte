@@ -86,6 +86,7 @@
       {activeTab}
       starsCount={repoInfo?.stars_count || 0}
       defaultBranch={repoInfo?.default_branch}
+      selectedRef={activeTab === 'code' || activeTab === 'commits' ? page.url.searchParams.get('ref') ?? undefined : undefined}
     />
     {@render children()}
   </div>

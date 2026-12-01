@@ -195,7 +195,12 @@ export function sanitizeHtml(html: string): string {
     .replace(/<[^>]+>/g, stripDangerousAttributes);
 }
 
-export function renderMarkdown(content: string): string {
-  const html = marked.parse(content || '', { async: false }) as string;
+export function renderMarkdown(content: string, resolveLink?: (href: string) => string): string {
+  const html = marked.parse(content || '', {
+    async: false,
+    walkTokens: resolveLink ? (token) => {
+      if (token.type === 'link' && 'href' in token) token.href = resolveLink(token.href);
+    } : undefined,
+  }) as string;
   return sanitizeHtml(html);
 }

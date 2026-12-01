@@ -61,6 +61,14 @@ struct OrgResponse {
 }
 
 #[derive(Serialize)]
+struct OrgDetails {
+    #[serde(flatten)]
+    org: OrgResponse,
+    can_edit: bool,
+    can_delete: bool,
+}
+
+#[derive(Serialize)]
 struct OrgMemberResponse {
     id: i64,
     org_id: i64,
@@ -221,7 +229,21 @@ pub async fn get_org(
     // Private orgs are indistinguishable from missing ones for non-members.
     let actor_id = super::auth::extract_user_id(&headers, &state.jwt_secret);
     match rg_core::org::require_org_read(&state.db, &name, actor_id).await {
-        Ok(org) => Json(org_to_response(&org)).into_response(),
+        Ok(org) => {
+            let can_edit = match actor_id {
+                Some(id) => match rg_core::org::can_admin_org(&state.db, org.id, id).await {
+                    Ok(allowed) => allowed,
+                    Err(error) => return org_error(error).into_response(),
+                },
+                None => false,
+            };
+            Json(OrgDetails {
+                org: org_to_response(&org),
+                can_edit,
+                can_delete: actor_id == Some(org.owner_id),
+            })
+            .into_response()
+        }
         Err(e) => match org_read_error(&e) {
             Some(error) => error.into_response(),
             None => AppError::not_found("organization not found").into_response(),
@@ -339,6 +361,7 @@ pub async fn update_org(
         (status = 200, description = "Deleted", body = serde_json::Value),
         (status = 204, description = "No content"),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 409, description = "Organization still contains repositories", body = serde_json::Value),
     ),
 )]
 pub async fn delete_org(
@@ -379,7 +402,7 @@ pub async fn delete_org(
             .await;
             Json(serde_json::json!({"deleted": true})).into_response()
         }
-        Err(e) => AppError::forbidden(e).into_response(),
+        Err(e) => org_error(e).into_response(),
     }
 }
 
