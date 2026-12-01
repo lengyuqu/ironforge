@@ -113,7 +113,7 @@ async fn branch_preview_and_related_runs_use_the_correct_commits() {
     .await;
     assert_eq!(preview["diff"], diff);
 
-    let _trunk_run = rg_db::ops::pipeline_ops::create_pipeline(
+    let released = rg_db::ops::pipeline_ops::create_pipeline(
         &db,
         repo_id,
         &trunk,
@@ -145,6 +145,25 @@ async fn branch_preview_and_related_runs_use_the_correct_commits() {
     )
     .await;
     assert_eq!(checks, json!([{"id": checked.id, "status": "failed"}]));
+    update_ref(&path, "refs/tags/v1.0.0", &trunk, "fixture").unwrap();
+    let release = json_response(
+        client.post(format!("{repo}/releases")).bearer_auth(&owner)
+            .json(&json!({"title": "Workflow release", "tag_name": "v1.0.0", "target_commitish": "trunk"})),
+        StatusCode::CREATED,
+    ).await;
+    let release_id = release["id"].as_i64().unwrap();
+    let release_runs = json_response(
+        client
+            .get(format!("{repo}/releases/{release_id}/pipelines"))
+            .bearer_auth(&owner),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        release_runs,
+        json!([{"id": released.id, "status": "pending"}])
+    );
+
     json_response(
         client
             .post(format!("{repo}/collaborators"))

@@ -991,6 +991,8 @@
     "keyboard_hint": "提示：按 Ctrl+K 聚焦搜索框"
   },
   "releases": {
+    "build_artifacts": "构建制品",
+    "no_tag_runs": "此发布标签暂无对应的流水线。",
     "source_zip": "源代码（ZIP）",
     "source_targz": "源代码（TAR.GZ）",
     "title": "发布",
@@ -1615,6 +1617,10 @@
     "columnLabel": "列"
   },
   "packages": {
+    "all_versions": "全部版本",
+    "no_versions": "没有匹配的软件包版本",
+    "copy_version_link": "复制版本链接",
+    "copy_checksum": "复制 {filename} 的 SHA-256",
     "upload": "上传包",
     "format": "格式",
     "no_packages": "暂无包",

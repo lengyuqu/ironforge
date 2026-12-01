@@ -4,6 +4,8 @@
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createT } from '$lib/i18n';
+  import { createLatest } from '$lib/utils/latest';
+  import { onMount } from 'svelte';
   import type { Artifact } from '$lib/types/entities';
 
   const t = createT();
@@ -20,12 +22,14 @@
     status: string;
   } = $props();
 
-  const TERMINAL_STATUSES = ['success', 'failed', 'cancelled'];
+  const TERMINAL_STATUSES = ['success', 'failed', 'failure', 'error', 'canceled', 'cancelled', 'skipped'];
+  const latest = createLatest();
 
   let list = $state<Artifact[]>([]);
   let loading = $state(false);
   let error = $state('');
   let downloadingId = $state<number | null>(null);
+  let panel = $state<HTMLElement>();
 
   const isTerminal = $derived(TERMINAL_STATUSES.includes(status));
 
@@ -49,22 +53,29 @@
     }
   });
 
+  onMount(() => {
+    if (window.location.hash === '#artifacts') panel?.scrollIntoView({ block: 'start' });
+    return latest.invalidate;
+  });
+
   async function loadArtifacts(id: number) {
+    const current = latest.begin();
     loading = true;
     error = '';
     try {
-      list = await artifacts.listByPipeline(owner, repo, id);
+      const result = await artifacts.listByPipeline(owner, repo, id);
+      if (current()) list = result;
     } catch (e) {
-      error = toErrorMessage(e, t('pipeline.artifacts_load_failed', 'Failed to load artifacts'));
+      if (current()) error = toErrorMessage(e, t('pipeline.artifacts_load_failed', 'Failed to load artifacts'));
     } finally {
-      loading = false;
+      if (current()) loading = false;
     }
   }
 
   async function handleDownload(a: Artifact) {
     downloadingId = a.id;
     try {
-      await downloadApiFile(`/artifacts/${a.id}`, a.name);
+      await downloadApiFile(`/artifacts/${a.id}/download`, a.name);
       toast.success(t('pipeline.artifact_download_started', 'Download started'));
     } catch (e) {
       toast.error(toErrorMessage(e, t('pipeline.artifact_download_failed', 'Download failed')));
@@ -107,7 +118,7 @@
   }
 </script>
 
-<section class="artifacts-panel surface">
+<section id="artifacts" bind:this={panel} class="artifacts-panel surface">
   <h3>{t('pipeline.artifacts', 'Artifacts')}</h3>
 
   {#if error}

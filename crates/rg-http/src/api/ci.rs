@@ -130,6 +130,47 @@ pub async fn list_pull_pipelines(
     Ok(Json(runs_for_commit(&state.db, repo.id, &head_sha).await?))
 }
 
+/// Recent runs for the commit identified by the release tag.
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/releases/{id}/pipelines",
+    tag = "CI/CD",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+        ("id" = i64, Path, description = "Release ID"),
+    ),
+    responses(
+        (status = 200, description = "Recent runs for the release tag commit", body = [PipelineRunSummary]),
+        (status = 404, description = "Release or repository not found"),
+    ),
+)]
+pub async fn list_release_pipelines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name, id)): Path<(String, String, i64)>,
+) -> Result<Json<Vec<PipelineRunSummary>>, AppError> {
+    let repo = repo_access::require_read(&state, &headers, &owner, &name).await?;
+    let release = rg_core::release::service::get_release(&state.db, repo.id, id).await?;
+    if release.is_draft {
+        return Ok(Json(Vec::new()));
+    }
+    let namespace = rg_core::repo::service::repo_namespace(&state.db, &repo).await?;
+    let path = state
+        .repo_root
+        .join(namespace)
+        .join(format!("{}.git", repo.name));
+    let sha = crate::api::repo_content::run_blocking(move || {
+        rg_git::ops::try_rev_parse(&path, &format!("refs/tags/{}^{{commit}}", release.tag_name))
+            .map_err(rg_core::error::CoreError::internal)
+    })
+    .await?;
+    match sha {
+        Some(sha) => Ok(Json(runs_for_commit(&state.db, repo.id, &sha).await?)),
+        None => Ok(Json(Vec::new())),
+    }
+}
+
 async fn runs_for_commit(
     db: &rg_db::DatabaseConnection,
     repo_id: i64,

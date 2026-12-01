@@ -441,6 +441,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/releases").idem(),
     repo("/repos/{owner}/{name}/releases/tags/{tag}").idem(),
     repo("/repos/{owner}/{name}/releases/{id}").idem(),
+    repo("/repos/{owner}/{name}/releases/{id}/pipelines"),
     repo("/repos/{owner}/{name}/releases/{release_id}/assets").idem(),
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}").idem(),
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}/download").idem(),

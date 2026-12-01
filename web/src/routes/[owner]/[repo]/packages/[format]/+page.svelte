@@ -53,7 +53,6 @@
     const name = pkg.name;
     const version = pkg.latest_version || '';
 
-    if (f === 'cargo') return `cargo add ${name}`;
     if (f === 'npm') return `npm install ${name}`;
     if (f === 'pypi') return `pip install ${name}`;
     if (f === 'maven') return `<dependency>\n  <groupId>...</groupId>\n  <artifactId>${name}</artifactId>\n  <version>${version}</version>\n</dependency>`;
@@ -106,12 +105,14 @@
           <p class="package-desc">{pkg.description}</p>
         {/if}
 
-        <div class="install-section">
-          <pre><code>{getInstallCommand(pkg)}</code></pre>
-          <button class="copy-btn surface" onclick={() => navigator.clipboard.writeText(getInstallCommand(pkg))}>
-            {t('common.copy') || 'Copy'}
-          </button>
-        </div>
+        {#if format !== 'cargo'}
+          <div class="install-section">
+            <pre><code>{getInstallCommand(pkg)}</code></pre>
+            <button class="copy-btn surface" onclick={() => navigator.clipboard.writeText(getInstallCommand(pkg))}>
+              {t('common.copy') || 'Copy'}
+            </button>
+          </div>
+        {/if}
       </div>
     {/each}
   </div>

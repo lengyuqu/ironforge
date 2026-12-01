@@ -1735,6 +1735,10 @@ fn build_routes(
                 .patch(api::releases::update_release)
                 .delete(api::releases::delete_release),
         )
+        .route(
+            "/repos/{owner}/{name}/releases/{id}/pipelines",
+            get(api::ci::list_release_pipelines),
+        )
         // Release Assets
         .route(
             "/repos/{owner}/{name}/releases/{release_id}/assets",

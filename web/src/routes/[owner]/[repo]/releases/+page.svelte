@@ -90,7 +90,10 @@
 
 <div class="page-header">
   <h1>{t('releases.title')}</h1>
-  <a href={newReleaseHref} class="btn-primary">{t('releases.new')}</a>
+  <div class="release-header-actions">
+    <a href={`/${owner}/${repo}/packages`} class="btn-secondary">{t('repo.tabs.packages')}</a>
+    <a href={newReleaseHref} class="btn-primary">{t('releases.new')}</a>
+  </div>
 </div>
 
 {#if error}
@@ -117,6 +120,7 @@
 {/if}
 
 <style>
+  .release-header-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
   @media (max-width: 600px) {
     .page-header {

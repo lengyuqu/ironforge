@@ -991,6 +991,8 @@
     "keyboard_hint": "Tip: Press Ctrl+K to focus search"
   },
   "releases": {
+    "build_artifacts": "Build artifacts",
+    "no_tag_runs": "No pipelines found for this release tag.",
     "source_zip": "Source code (ZIP)",
     "source_targz": "Source code (TAR.GZ)",
     "title": "Releases",
@@ -1615,6 +1617,10 @@
     "columnLabel": "Column"
   },
   "packages": {
+    "all_versions": "All versions",
+    "no_versions": "No matching package version",
+    "copy_version_link": "Copy version link",
+    "copy_checksum": "Copy SHA-256 for {filename}",
     "upload": "Upload Package",
     "format": "Format",
     "no_packages": "No packages yet",

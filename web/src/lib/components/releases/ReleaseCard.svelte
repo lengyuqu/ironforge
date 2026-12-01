@@ -2,14 +2,17 @@
   // Release card — renders one release with badges, body preview, assets and
   // actions. Delete confirmation and asset download are self-contained
   // (API + toast); edit/browse links are built from owner/repo.
-  import { releases } from '$lib/api/client.svelte';
+  import { pipelines, releases } from '$lib/api/client.svelte';
   import { withApiBase } from '$lib/api/_base.svelte';
   import { createT, formatDate } from '$lib/i18n';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { buildArchiveApiPath, buildTreeHref } from '$lib/utils/repoUrls';
   import { renderMarkdown } from '$lib/utils/markdown';
-  import type { Release } from '$lib/types/entities';
+  import type { Pipeline, Release } from '$lib/types/entities';
+  import ErrorBanner from '$lib/components/ErrorBanner.svelte';
+  import PipelineBadge from '$lib/components/PipelineBadge.svelte';
+  import { createLatest } from '$lib/utils/latest';
   import type { ReleaseAsset } from '$lib/api/releases';
 
   interface Props {
@@ -30,6 +33,35 @@
   let deleting = $state(false);
   let downloadingAssetId = $state<number | null>(null);
   let tagRef = $derived(`refs/tags/${release.tag_name}`);
+  const latest = createLatest();
+  let showRuns = $state(false);
+  let loadingRuns = $state(false);
+  let runsError = $state('');
+  let releaseRuns = $state<Pick<Pipeline, 'id' | 'status'>[]>([]);
+
+  $effect(() => {
+    owner;
+    repo;
+    release.id;
+    showRuns = false;
+    return latest.invalidate;
+  });
+
+  async function toggleRuns() {
+    showRuns = !showRuns;
+    if (!showRuns) return;
+    const current = latest.begin();
+    loadingRuns = true;
+    runsError = '';
+    try {
+      const result = await pipelines.listForRelease(owner, repo, release.id, current.signal);
+      if (current()) releaseRuns = result;
+    } catch (e) {
+      if (current()) runsError = toErrorMessage(e);
+    } finally {
+      if (current()) loadingRuns = false;
+    }
+  }
 
   function buildEditReleaseLink(id: number) {
     return `/${owner}/${repo}/releases/edit/${id}`;
@@ -113,6 +145,7 @@
     {#if !release.is_draft}
       <a href={withApiBase(buildArchiveApiPath(owner, repo, tagRef, 'zip'))} class="action-link">{t('releases.source_zip')}</a>
       <a href={withApiBase(buildArchiveApiPath(owner, repo, tagRef, 'tar.gz'))} class="action-link">{t('releases.source_targz')}</a>
+      <button type="button" class="action-link" aria-expanded={showRuns} onclick={toggleRuns}>{t('releases.build_artifacts')}</button>
     {/if}
     <a href={buildEditReleaseLink(release.id)} class="action-link">{t('releases.edit')}</a>
 
@@ -128,12 +161,33 @@
       <button class="action-link danger" onclick={() => (confirmDelete = true)}>{t('releases.delete')}</button>
     {/if}
   </div>
+  {#if showRuns}
+    <div class="release-runs">
+      {#if loadingRuns}
+        <p role="status">{t('common.loading')}</p>
+      {:else if runsError}
+        <ErrorBanner message={runsError} />
+      {:else if releaseRuns.length}
+        {#each releaseRuns as run (run.id)}
+          <div class="release-run">
+            <PipelineBadge status={run.status} />
+            <a href={`/${owner}/${repo}/pipelines?run=${run.id}#artifacts`}>{t('pipeline.detail_title', { id: run.id })}</a>
+          </div>
+        {/each}
+      {:else}
+        <p>{t('releases.no_tag_runs')}</p>
+      {/if}
+    </div>
+  {/if}
 </div>
 
 <style>
   .release-card {
     padding: 20px;
   }
+
+  .release-runs { padding-top: 8px; }
+  .release-run { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
 
   .release-header {
     margin-bottom: 12px;

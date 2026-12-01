@@ -10,6 +10,8 @@ export const pipelines = {
     request<PaginatedResponse<Pipeline>>(`/repos/${owner}/${repo}/pipelines${qs({ page, per_page: perPage })}`),
   listForPull: (owner: string, repo: string, number: number, signal?: AbortSignal) =>
     request<Pick<Pipeline, 'id' | 'status'>[]>(`/repos/${owner}/${repo}/pulls/${number}/pipelines`, { signal }),
+  listForRelease: (owner: string, repo: string, id: number, signal?: AbortSignal) =>
+    request<Pick<Pipeline, 'id' | 'status'>[]>(`/repos/${owner}/${repo}/releases/${id}/pipelines`, { signal }),
   get: (owner: string, repo: string, id: number) =>
     request<PipelineDetailResponse>(`/repos/${owner}/${repo}/pipelines/${id}`),
   trigger: (owner: string, repo: string, ref?: string) =>

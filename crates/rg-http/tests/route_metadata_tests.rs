@@ -172,7 +172,8 @@ mod legacy {
         // The comparison and related-run endpoints only serve reads.
         if matches!(
             segments.as_slice(),
-            ["repos", _, _, "pulls", "compare"] | ["repos", _, _, "pulls", _, "pipelines"]
+            ["repos", _, _, "pulls", "compare"]
+                | ["repos", _, _, "pulls" | "releases", _, "pipelines"]
         ) {
             return false;
         }
