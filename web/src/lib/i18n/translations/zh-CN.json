@@ -726,6 +726,18 @@
     },
     "filter_label": "标签",
     "assigned_to_me": "指派给我",
+    "list_search": {
+      "keyword": "搜索议题标题和描述",
+      "sort_by": "排序方式",
+      "clear": "清空搜索",
+      "empty": "没有符合搜索条件的议题。",
+      "sort": {
+        "newest": "最近创建",
+        "oldest": "最早创建",
+        "recently_updated": "最近更新",
+        "least_recently_updated": "最早更新"
+      }
+    },
     "title": "问题",
     "tabs": {
       "open": "● 开放",

@@ -12,12 +12,14 @@
     issues,
     loading,
     filter,
+    emptyTitle,
   }: {
     owner: string;
     repo: string;
     issues: Issue[];
     loading: boolean;
     filter: string;
+    emptyTitle?: string;
   } = $props();
 
   function emptyStateLabel(): string {
@@ -29,7 +31,7 @@
 {#if loading}
   <LoadingState />
 {:else if issues.length === 0}
-  <EmptyState title={t('issues.empty', { state: emptyStateLabel() })} />
+  <EmptyState title={emptyTitle ?? t('issues.empty', { state: emptyStateLabel() })} />
 {:else}
   <div class="issue-list gh-list">
     {#each issues as issue (issue.id)}

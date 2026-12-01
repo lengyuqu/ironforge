@@ -1,7 +1,7 @@
 //! Database operations for issues.
 
 use anyhow::{Context, Result};
-use sea_orm::sea_query::Query;
+use sea_orm::sea_query::{Expr, Func, LikeExpr, Query};
 use sea_orm::*;
 
 use crate::entities::issue::{self, ActiveModel, Entity as IssueEntity, Model as Issue};
@@ -60,6 +60,18 @@ pub struct IssueFilters<'a> {
     pub milestone: Option<MilestoneFilter>,
     pub label_ids: &'a [i64],
     pub assignee_id: Option<i64>,
+    pub keyword: Option<&'a str>,
+    pub sort: IssueSort,
+}
+
+#[derive(Clone, Copy, Debug, Default, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum IssueSort {
+    #[default]
+    Newest,
+    Oldest,
+    RecentlyUpdated,
+    LeastRecentlyUpdated,
 }
 
 /// List issues for a repo, optionally filtered by state.
@@ -113,7 +125,9 @@ pub async fn list_by_repo_filtered(
     offset: u64,
     limit: u64,
 ) -> Result<(Vec<Issue>, i64)> {
-    let mut base = IssueEntity::find().filter(issue::Column::RepoId.eq(repo_id));
+    let mut base = IssueEntity::find()
+        .filter(issue::Column::RepoId.eq(repo_id))
+        .filter(issue::Column::DeletedAt.is_null());
     if let Some(s) = filters.state {
         if !super::state_means_every_state(s) {
             base = base.filter(issue::Column::State.eq(s));
@@ -148,23 +162,42 @@ pub async fn list_by_repo_filtered(
             ),
         );
     }
-    let query = base
-        .order_by_desc(issue::Column::CreatedAt)
-        .order_by_desc(issue::Column::Id);
+    if let Some(keyword) = filters.keyword {
+        let pattern = super::like_pattern(keyword);
+        let matches = |column| {
+            Expr::expr(Func::lower(Expr::col(column))).like(LikeExpr::new(&pattern).escape('!'))
+        };
+        base = base.filter(
+            Condition::any()
+                .add(matches(issue::Column::Title))
+                .add(matches(issue::Column::Body)),
+        );
+    }
 
-    let total = query
+    let total = base
         .clone()
         .count(db)
         .await
-        .context("db: count issues by repo")? as i64;
-    let issues = query
+        .context("db: count issues by repo")?;
+    if offset >= total {
+        return Ok((Vec::new(), total as i64));
+    }
+    let (column, order) = match filters.sort {
+        IssueSort::Newest => (issue::Column::CreatedAt, Order::Desc),
+        IssueSort::Oldest => (issue::Column::CreatedAt, Order::Asc),
+        IssueSort::RecentlyUpdated => (issue::Column::UpdatedAt, Order::Desc),
+        IssueSort::LeastRecentlyUpdated => (issue::Column::UpdatedAt, Order::Asc),
+    };
+    let issues = base
+        .order_by(column, order.clone())
+        .order_by(issue::Column::Id, order)
         .offset(offset)
         .limit(limit)
         .all(db)
         .await
         .context("db: list issues by repo (paginated)")?;
 
-    Ok((issues, total))
+    Ok((issues, total as i64))
 }
 
 /// Get the next issue number for a repo (max + 1, or 1 if no issues).

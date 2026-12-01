@@ -13,7 +13,7 @@
 
 mod common;
 
-use common::{create_repo, register_user, spawn_test_app};
+use common::{create_repo, register_user, spawn_test_app, spawn_test_app_on_env_db};
 
 const PW: &str = "Qz7$wRtm";
 
@@ -138,6 +138,114 @@ async fn label_assignee_and_state_filters_compose_before_pagination() {
         .unwrap();
     assert_eq!(all_labelled["pagination"]["total"], 2);
     assert_eq!(all_labelled["data"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn issue_search_and_sort_precede_pagination() {
+    use rg_db::entities::issue;
+    use sea_orm::{sea_query::Expr, ColumnTrait, EntityTrait, QueryFilter};
+    use serde_json::{json, Value};
+
+    let (base, db) = spawn_test_app_on_env_db().await;
+    let owner = "issue-search-owner";
+    let token = register_user(&base, owner, "issue-search-owner@example.test", PW).await;
+    let client = reqwest::Client::new();
+    let repo_url = format!("{base}/api/v1/repos");
+    let created = client
+        .post(&repo_url)
+        .bearer_auth(&token)
+        .json(&json!({"name":"searchable", "is_private":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(created.status(), 201);
+    let issues_url = format!("{repo_url}/{owner}/searchable/issues");
+    let created_at = "2026-01-01T00:00:00Z"
+        .parse::<chrono::DateTime<chrono::Utc>>()
+        .unwrap();
+
+    for (title, body, state, update_day, deleted) in [
+        ("100%_Pass! checklist", "", "open", 9, false),
+        ("Body match", "Saw 100%_pass!", "open", 4, false),
+        ("100xxPass! wildcard decoy", "", "open", 9, false),
+        ("100%_Pass! closed", "", "closed", 9, false),
+        ("100%_Pass! deleted", "", "open", 9, true),
+    ] {
+        let result: Value = client
+            .post(&issues_url)
+            .bearer_auth(&token)
+            .json(&json!({"title":title,"body":body}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        issue::Entity::update_many()
+            .filter(issue::Column::Id.eq(result["id"].as_i64().unwrap()))
+            .col_expr(issue::Column::State, Expr::value(state))
+            .col_expr(issue::Column::CreatedAt, Expr::value(created_at))
+            .col_expr(
+                issue::Column::UpdatedAt,
+                Expr::value(created_at + chrono::Days::new(update_day)),
+            )
+            .col_expr(
+                issue::Column::DeletedAt,
+                Expr::value(deleted.then_some(created_at)),
+            )
+            .exec(&db)
+            .await
+            .unwrap();
+    }
+
+    let options = [("state", "open"), ("q", " 100%_PASS! "), ("per_page", "1")];
+    assert_eq!(
+        client
+            .get(&issues_url)
+            .query(&options)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    for (sort, page, first_title) in [
+        ("newest", "1", "Body match"),
+        ("newest", "2", "100%_Pass! checklist"),
+        ("oldest", "1", "100%_Pass! checklist"),
+        ("recently_updated", "1", "100%_Pass! checklist"),
+        ("least_recently_updated", "1", "Body match"),
+    ] {
+        let result: Value = client
+            .get(&issues_url)
+            .bearer_auth(&token)
+            .query(&options)
+            .query(&[("sort", sort), ("page", page)])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(result["pagination"]["total"], 2);
+        assert_eq!(result["data"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            result["data"][0]["title"], first_title,
+            "{sort} page {page}"
+        );
+    }
+    let too_long = client
+        .get(&issues_url)
+        .bearer_auth(&token)
+        .query(&[("q", "x".repeat(201))])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(too_long.status(), 400);
 }
 
 #[tokio::test]

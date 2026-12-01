@@ -5,6 +5,7 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { issues, labels, milestones, type IssueConfig, type IssueTemplate } from '$lib/api/client.svelte';
+  import type { IssueSort } from '$lib/api/issues';
   import type { Issue, Label, Milestone } from '$lib/types/entities';
   import IssueFilterTabs from '$lib/components/issues/IssueFilterTabs.svelte';
   import IssueList from '$lib/components/issues/IssueList.svelte';
@@ -18,6 +19,7 @@
   const t = createT();
   const PER_PAGE = 20;
   const ISSUE_STATES = ['open', 'closed', 'all'] as const;
+  const ISSUE_SORTS = ['newest', 'oldest', 'recently_updated', 'least_recently_updated'] as const satisfies readonly IssueSort[];
 
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
@@ -26,6 +28,8 @@
   let loading = $state(true);
   let error = $state('');
   let filterState = $derived(readEnumParam(page.url, 'state', 'open', ISSUE_STATES));
+  const keyword = $derived(page.url.searchParams.get('q')?.trim() ?? '');
+  const sortOrder = $derived(readEnumParam(page.url, 'sort', 'newest', ISSUE_SORTS));
   // Milestone filter (M2-2 A1): '' = no constraint, 'none' = no milestone, else String(id).
   let milestoneFilter = $derived(page.url.searchParams.get('milestone') ?? '');
   let labelFilter = $derived(page.url.searchParams.get('label_id') ?? '');
@@ -56,6 +60,7 @@
 
   $effect(() => {
     void loadIssues();
+    return issuesLatest.invalidate;
   });
 
   $effect(() => {
@@ -71,6 +76,8 @@
     const reqLabel = labelFilter;
     const reqAssignee = assigneeFilter;
     const reqPage = currentPage;
+    const reqKeyword = keyword;
+    const reqSort = sortOrder;
     const isCurrent = issuesLatest.begin();
     try {
       loading = true;
@@ -85,17 +92,16 @@
         reqAssignee || undefined,
         reqMilestone || undefined,
         reqLabel || undefined,
+        { q: reqKeyword, sort: reqSort, signal: isCurrent.signal },
       );
       if (!isCurrent()) return;
+      const lastPage = res.pagination?.total_pages ?? 1;
+      if (reqPage > lastPage) {
+        void changePage(lastPage, true);
+        return;
+      }
       issueList = res.data;
       total = res.pagination?.total ?? res.data.length;
-      if (reqPage > 1 && res.data.length === 0 && total > 0) {
-        void goto(buildQueryHref(page.url, { page: null }), {
-          replaceState: true,
-          keepFocus: true,
-          noScroll: true,
-        });
-      }
     } catch (e) {
       if (!isCurrent()) return;
       error = toErrorMessage(e, t('common.unknown_error'));
@@ -161,10 +167,28 @@
     });
   }
 
-  function changePage(nextPage: number) {
-    void goto(buildQueryHref(page.url, { page: nextPage === 1 ? null : nextPage }), {
+  function changePage(nextPage: number, replaceState = false) {
+    return goto(buildQueryHref(page.url, { page: nextPage === 1 ? null : nextPage }), {
       keepFocus: true,
+      replaceState,
+      noScroll: replaceState,
     });
+  }
+
+  function search(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
+    event.preventDefault();
+    const values = new FormData(event.currentTarget);
+    const sort = String(values.get('sort') ?? '');
+    const href = buildQueryHref(page.url, {
+      q: String(values.get('q') ?? '').trim(),
+      sort: sort === 'newest' ? null : sort,
+      page: null,
+    });
+    if (href === page.url.pathname + page.url.search) {
+      void loadIssues();
+    } else {
+      void goto(href, { keepFocus: true, noScroll: true });
+    }
   }
 
   async function openCreate() {
@@ -282,6 +306,25 @@
   </div>
 </div>
 
+<form class="issue-search" role="search" onsubmit={search}>
+  <label class="issue-keyword">
+    {t('issues.list_search.keyword')}
+    <input type="search" name="q" value={keyword} maxlength="200" />
+  </label>
+  <label>
+    {t('issues.list_search.sort_by')}
+    <select name="sort" value={sortOrder}>
+      {#each ISSUE_SORTS as option (option)}
+        <option value={option}>{t(`issues.list_search.sort.${option}`)}</option>
+      {/each}
+    </select>
+  </label>
+  <button class="btn-outline" type="submit">{t('nav.search')}</button>
+  {#if keyword}
+    <a href={buildQueryHref(page.url, { q: null, page: null })}>{t('issues.list_search.clear')}</a>
+  {/if}
+</form>
+
 {#if showChooser}
   <IssueTemplateChooser
     templates={issueTemplates}
@@ -309,11 +352,11 @@
 
 {#if error}
   <ErrorBanner message={error} />
+{:else}
+  <IssueList {owner} {repo} issues={issueList} {loading} filter={filterState}
+    emptyTitle={keyword ? t('issues.list_search.empty') : undefined} />
+  {#if !loading}<Pagination {total} page={currentPage} perPage={PER_PAGE} onPageChange={changePage} />{/if}
 {/if}
-
-<IssueList {owner} {repo} issues={issueList} {loading} filter={filterState} />
-
-<Pagination {total} page={currentPage} perPage={PER_PAGE} onPageChange={changePage} />
 
 <style>
   .issues-toolbar {
@@ -334,4 +377,9 @@
   .issue-filters { margin-top: 8px; gap: 14px; }
   .issue-filters label { font-size: 0.8rem; color: var(--text-secondary); }
 
+  .issue-search { display: flex; flex-wrap: wrap; align-items: end; gap: 8px 12px; margin-bottom: 16px; }
+  .issue-search label { display: grid; gap: 6px; min-width: 0; }
+  .issue-keyword { flex: 1 1 14rem; max-width: 28rem; }
+  .issue-search input, .issue-search select { min-width: 0; width: 100%; }
+  .issue-search a { align-self: center; }
 </style>

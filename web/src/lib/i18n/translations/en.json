@@ -726,6 +726,18 @@
     },
     "filter_label": "Label",
     "assigned_to_me": "Assigned to me",
+    "list_search": {
+      "keyword": "Search issue titles and descriptions",
+      "sort_by": "Sort by",
+      "clear": "Clear search",
+      "empty": "No issues match this search.",
+      "sort": {
+        "newest": "Newest",
+        "oldest": "Oldest",
+        "recently_updated": "Recently updated",
+        "least_recently_updated": "Least recently updated"
+      }
+    },
     "title": "Issues",
     "tabs": {
       "open": "● Open",
