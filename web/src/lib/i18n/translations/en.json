@@ -937,6 +937,15 @@
     "revision_title": "Revision #{id}"
   },
   "pipeline": {
+    "run": {
+      "title": "Run pipeline",
+      "ref": "Git reference",
+      "default_branch": "Default branch",
+      "default_named": "Default branch ({branch})",
+      "custom": "Commit SHA or other ref",
+      "refs_failed": "Some Git references could not be loaded. You can enter a reference manually.",
+      "failed": "Could not start the pipeline."
+    },
     "pull_checks": "Checks for this commit",
     "refresh_runs": "Refresh runs",
     "no_head_runs": "No runs for this commit in the target repository.",

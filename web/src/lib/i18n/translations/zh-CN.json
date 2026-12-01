@@ -937,6 +937,15 @@
     "revision_title": "修订 #{id}"
   },
   "pipeline": {
+    "run": {
+      "title": "运行流水线",
+      "ref": "Git 引用",
+      "default_branch": "默认分支",
+      "default_named": "默认分支（{branch}）",
+      "custom": "提交 SHA 或其他引用",
+      "refs_failed": "部分 Git 引用加载失败，可以手动输入引用。",
+      "failed": "无法启动流水线。"
+    },
     "pull_checks": "此提交的检查",
     "refresh_runs": "刷新运行记录",
     "no_head_runs": "目标仓库暂无此提交的运行记录。",

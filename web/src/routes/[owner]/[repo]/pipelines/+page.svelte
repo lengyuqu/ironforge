@@ -12,6 +12,7 @@
   import PipelineList from '$lib/components/pipelines/PipelineList.svelte';
   import JobLogModal from '$lib/components/pipelines/JobLogModal.svelte';
   import PipelineDetailPanel from '$lib/components/pipelines/PipelineDetailPanel.svelte';
+  import RunPipelineDialog from '$lib/components/pipelines/RunPipelineDialog.svelte';
   import { pipelines } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
@@ -19,9 +20,11 @@
   import { createLatest } from '$lib/utils/latest';
   import { buildQueryHref, readPageParam, readPositiveIntParam } from '$lib/utils/urlQuery';
   import { isLoggedIn } from '$lib/stores/auth.svelte';
+  import { getRepoContext } from '$lib/stores/repoContext.svelte';
   import type { Pipeline, PipelineDetail, PipelineDetailResponse, PipelineJob } from '$lib/types/entities';
 
   const t = createT();
+  const repoContext = getRepoContext();
   const PER_PAGE = 20;
 
   let owner = $derived(page.params.owner!);
@@ -39,6 +42,7 @@
   let selectedJob = $state<PipelineJob | null>(null);
   let jobLoadError = $state('');
   let retrying = $state<number | null>(null);
+  let showRunDialog = $state(false);
   let approvedJobs = $state<number[]>([]);
   let runId = $derived(requestedRun ?? pipelineList[0]?.id);
   let jobId = $derived(requestedJob ?? (focusFailure && selectedPipeline
@@ -65,6 +69,7 @@
     if (scope !== loadedScope) {
       loadedScope = scope;
       pipelineList = [];
+      showRunDialog = false;
     }
     void loadPipelines();
     return listLatest.invalidate;
@@ -151,6 +156,12 @@
 
   function selectPipeline(id: number) {
     void updateSelection({ run: id, job: null, failed: null });
+  }
+
+  async function handleStarted(id: number) {
+    showRunDialog = false;
+    await updateSelection({ run: id, job: null, failed: null, page: null, pr: null });
+    void loadPipelines();
   }
 
   async function handleRetry(id: number) {
@@ -246,6 +257,16 @@
   <title>{t('repo.tabs.pipelines')} · {owner}/{repo} · IronForge</title>
 </svelte:head>
 
+{#if isLoggedIn()}
+  <div class="pipeline-actions">
+    <button type="button" class="btn-primary" onclick={() => (showRunDialog = true)}>{t('pipeline.run.title')}</button>
+  </div>
+  {#if showRunDialog}
+    <RunPipelineDialog {owner} {repo} defaultBranch={repoContext?.repoInfo?.default_branch}
+      onClose={() => (showRunDialog = false)} onStarted={handleStarted} />
+  {/if}
+{/if}
+
 {#if error}
   <ErrorBanner message={error} />
 {/if}
@@ -304,6 +325,7 @@
 {/if}
 
 <style>
+  .pipeline-actions { display: flex; justify-content: flex-end; margin-bottom: 16px; }
   .pipeline-layout {
     display: grid;
     grid-template-columns: 320px 1fr;

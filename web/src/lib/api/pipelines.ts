@@ -14,10 +14,10 @@ export const pipelines = {
     request<Pick<Pipeline, 'id' | 'status'>[]>(`/repos/${owner}/${repo}/releases/${id}/pipelines`, { signal }),
   get: (owner: string, repo: string, id: number) =>
     request<PipelineDetailResponse>(`/repos/${owner}/${repo}/pipelines/${id}`),
-  trigger: (owner: string, repo: string, ref?: string) =>
+  trigger: (owner: string, repo: string, refName?: string) =>
     request<{ id: number; status: string; commit_sha: string; ref_name: string }>(`/repos/${owner}/${repo}/pipelines`, {
       method: 'POST',
-      body: JSON.stringify({ ref }),
+      body: JSON.stringify({ ref_name: refName }),
     }),
   retry: (owner: string, repo: string, id: number) =>
     request<{ id: number; status: string }>(`/repos/${owner}/${repo}/pipelines/${id}/retry`, { method: 'POST' }),
