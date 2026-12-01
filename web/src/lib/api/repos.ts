@@ -1,4 +1,5 @@
 import { request, qs, type PaginatedResponse, type RequestOptions } from './_base.svelte';
+import type { DiffContent } from './pulls';
 import type {
   BlameResult,
   BlobContent,
@@ -34,6 +35,12 @@ export interface CommitOperationResult {
   branch: string;
   commit_sha: string;
 }
+
+export type CommitDiff = DiffContent & {
+  commit_sha: string;
+  parent_sha: string | null;
+  files_truncated: boolean;
+};
 
 type BranchRefResponse = string | { name: string; is_default?: boolean };
 type TagRefResponse = string | { name: string };
@@ -206,6 +213,8 @@ export const repos = {
     request<TagRefResponse[]>(`/repos/${owner}/${repo}/tags`, options).then((tags) => tags.map(normalizeTagRef)),
   commitSignature: (owner: string, repo: string, sha: string) =>
     request<{ verified: boolean; signer_key: string | null; signer_name: string | null; signer_email: string | null; status: string }>(`/repos/${owner}/${repo}/commits/${sha}/signature`),
+  commitDiff: (owner: string, repo: string, sha: string, parent?: number, signal?: AbortSignal) =>
+    request<CommitDiff>(`/repos/${owner}/${repo}/commits/${encodeURIComponent(sha)}/diff${qs({ parent })}`, { signal }),
   star: (owner: string, repo: string) =>
     request<{ starred: boolean }>(`/repos/${owner}/${repo}/star`, { method: 'PUT' }),
   starred: (owner: string, repo: string) =>

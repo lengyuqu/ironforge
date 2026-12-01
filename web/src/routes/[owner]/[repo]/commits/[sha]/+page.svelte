@@ -14,6 +14,7 @@
   import { getRepoContext } from '$lib/stores/repoContext.svelte';
   import type { CombinedCommitStatus, CommitStatus, RepoCommitEntry } from '$lib/types/entities';
   import CommitInfoCard from '$lib/components/repo/CommitInfoCard.svelte';
+  import CommitChanges from '$lib/components/repo/CommitChanges.svelte';
   import CommitOperationDialog from '$lib/components/repo/CommitOperationDialog.svelte';
   import StatusChecksPanel from '$lib/components/repo/StatusChecksPanel.svelte';
 
@@ -153,6 +154,9 @@
       </p>
     {/if}
     <StatusChecksPanel combined={combinedStatus} {statuses} />
+    {#if commitInfo.parents}
+      <CommitChanges {owner} {repo} sha={commitInfo.sha} parents={commitInfo.parents} />
+    {/if}
   {/if}
 </div>
 

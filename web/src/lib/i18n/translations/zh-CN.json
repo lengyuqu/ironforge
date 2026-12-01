@@ -954,7 +954,8 @@
       "expand_all": "全部展开",
       "collapse_all": "全部折叠",
       "toggle_file": "展开或折叠文件差异",
-      "jump_to_file": "跳转到变更文件"
+      "jump_to_file": "跳转到变更文件",
+      "inline_omitted": "此文件的行内差异已省略。"
     },
     "suggestion": {
       "propose": "将此评论作为代码建议",
@@ -1615,6 +1616,14 @@
     "checks_count": "{count} 项检查",
     "view_details": "查看详情",
     "gpg_title": "GPG:{status}",
+    "diff": {
+      "title": "提交变更",
+      "browse": "浏览该提交的文件",
+      "compare_parent": "与父提交比较",
+      "open_parent": "父提交 {sha}",
+      "initial": "初始提交",
+      "files_truncated": "仅显示前 {count} 个变更文件。"
+    },
     "operation": {
       "cherry_pick": "拣选提交",
       "revert": "还原提交",

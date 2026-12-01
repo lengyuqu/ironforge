@@ -371,6 +371,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/agent-drafts/{id}").checked(),
     repo("/repos/{owner}/{name}/tags"),
     repo("/repos/{owner}/{name}/commits/{sha}/signature").idem(),
+    repo("/repos/{owner}/{name}/commits/{sha}/diff").idem(),
     repo("/repos/{owner}/{name}/commits").checked().idem(),
     repo("/repos/{owner}/{name}/commits/{sha}/cherry-pick")
         .checked()

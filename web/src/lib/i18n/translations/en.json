@@ -954,7 +954,8 @@
       "expand_all": "Expand all",
       "collapse_all": "Collapse all",
       "toggle_file": "Toggle file diff",
-      "jump_to_file": "Jump to changed file"
+      "jump_to_file": "Jump to changed file",
+      "inline_omitted": "Inline diff omitted for this file."
     },
     "suggestion": {
       "propose": "Propose this as a code suggestion",
@@ -968,7 +969,7 @@
       "apply": "Apply suggestion",
       "applied": "Suggestion applied"
     },
-    "files_changed_count": "{count} files",
+    "files_changed_count": "Files changed ({count})",
     "page_title_number": "PR #{number}"
   },
   "wiki": {
@@ -1615,6 +1616,14 @@
     "checks_count": "{count} checks",
     "view_details": "View Details",
     "gpg_title": "GPG: {status}",
+    "diff": {
+      "title": "Commit changes",
+      "browse": "Browse files at this commit",
+      "compare_parent": "Compare with parent",
+      "open_parent": "Parent commit {sha}",
+      "initial": "Initial commit",
+      "files_truncated": "Showing the first {count} changed files."
+    },
     "operation": {
       "cherry_pick": "Cherry-pick",
       "revert": "Revert",

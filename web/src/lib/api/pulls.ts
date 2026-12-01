@@ -15,13 +15,17 @@ export type FileDiff = {
   deletions: number;
   patch: string | null;
   lines: DiffLine[];
+  patch_omitted?: boolean;
 };
 
-export type PrDiff = {
-  base_branch: string;
-  head_branch: string;
+export type DiffContent = {
   files_changed: FileDiff[];
   stats: { total_additions: number; total_deletions: number; files_changed: number };
+};
+
+export type PrDiff = DiffContent & {
+  base_branch: string;
+  head_branch: string;
 };
 
 export type BranchComparison = {

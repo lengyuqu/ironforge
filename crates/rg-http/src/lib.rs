@@ -1489,6 +1489,10 @@ fn build_routes(
             "/repos/{owner}/{name}/commits/{sha}/signature",
             get(api::repo_content::get_commit_signature),
         )
+        .route(
+            "/repos/{owner}/{name}/commits/{sha}/diff",
+            get(api::repo_content::get_commit_diff),
+        )
         // Many file edits in one commit
         .route(
             "/repos/{owner}/{name}/commits",

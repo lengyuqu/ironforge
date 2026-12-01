@@ -494,6 +494,44 @@ pub async fn get_log(
     }
 }
 
+#[derive(Deserialize)]
+pub struct CommitDiffQuery {
+    parent: Option<usize>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/commits/{sha}/diff",
+    tag = "Repository Content",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+        ("sha" = String, Path, description = "Commit ID or unambiguous abbreviation"),
+        ("parent" = Option<usize>, Query, description = "1-based parent number; defaults to the first parent, or the empty tree for an initial commit"),
+    ),
+    responses(
+        (status = 200, description = "Bounded file diff for a commit", body = serde_json::Value),
+        (status = 400, description = "Invalid commit ID or parent number"),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Commit or repository not found"),
+    ),
+)]
+pub async fn get_commit_diff(
+    State(state): State<AppState>,
+    Path((owner, name, sha)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<CommitDiffQuery>,
+) -> Result<Json<rg_core::pull_request::CommitDiff>, AppError> {
+    validate_owner_repo(&owner, &name)?;
+    let repo = super::repo_access::require_read(&state, &headers, &owner, &name).await?;
+    let namespace = rg_core::repo::service::repo_namespace(&state.db, &repo).await?;
+    let repo_path = existing_repo_path(&state, &namespace, &repo.name)?;
+    let diff =
+        run_blocking(move || rg_core::pull_request::diff_commit(&repo_path, &sha, query.parent))
+            .await?;
+    Ok(Json(diff))
+}
+
 /// Per-line authorship for a file (`git blame`).
 /// GET /api/v1/repos/:owner/:name/blame/*path
 #[utoipa::path(
