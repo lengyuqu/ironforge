@@ -10,7 +10,7 @@
   import { createLatest } from '$lib/utils/latest';
   import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
   import { admin, type AuditLogEntry } from '$lib/api/client.svelte';
-  import AuditFilters from '$lib/components/admin/AuditFilters.svelte';
+  import AuditFilters, { type AuditFilterValues } from '$lib/components/admin/AuditFilters.svelte';
   import AuditLogTable from '$lib/components/admin/AuditLogTable.svelte';
   import AuditDetailModal from '$lib/components/admin/AuditDetailModal.svelte';
 
@@ -19,17 +19,20 @@
 
   let logs = $state<AuditLogEntry[]>([]);
   let currentPage = $derived(readPageParam(page.url));
-  let perPage = $state(20);
+  const perPage = 20;
   let total = $state(0);
   let totalPages = $state(1);
   let loading = $state(true);
   let error = $state('');
 
-  // Filter state synced with URL on navigation/refresh, applied on submit.
-  let appliedAction = $derived(page.url.searchParams.get('action') ?? '');
-  let appliedResource = $derived(page.url.searchParams.get('resource_type') ?? '');
-  let actionFilter = $derived(appliedAction);
-  let resourceFilter = $derived(appliedResource);
+  const filters = $derived({
+    action: page.url.searchParams.get('action') ?? '',
+    resource_type: page.url.searchParams.get('resource_type') ?? '',
+    user_id: page.url.searchParams.get('user_id') ?? '',
+    on_behalf_of_user_id: page.url.searchParams.get('on_behalf_of_user_id') ?? '',
+    start_time: page.url.searchParams.get('start_time') ?? '',
+    end_time: page.url.searchParams.get('end_time') ?? '',
+  } satisfies AuditFilterValues);
 
   // Detail modal
   let selectedLog = $state<AuditLogEntry | null>(null);
@@ -38,28 +41,35 @@
     if (!isAuthReady()) return;
     if (!isLoggedIn()) { goto('/login'); return; }
     if (!isAdmin()) { goto('/dashboard'); return; }
-    void loadLogs();
+    selectedLog = null;
+    void loadLogs(currentPage, filters);
+    return latest.invalidate;
   });
 
-  async function loadLogs() {
-    const reqPage = currentPage;
-    const reqPerPage = perPage;
-    const reqAction = appliedAction || undefined;
-    const reqResource = appliedResource || undefined;
+  async function loadLogs(reqPage: number, filter: AuditFilterValues) {
     const isCurrent = latest.begin();
     loading = true;
     error = '';
     try {
       const result = await admin.listAuditLogs({
         page: reqPage,
-        per_page: reqPerPage,
-        action: reqAction,
-        resource_type: reqResource,
-      });
+        per_page: perPage,
+        action: filter.action || undefined,
+        resource_type: filter.resource_type || undefined,
+        user_id: filter.user_id || undefined,
+        on_behalf_of_user_id: filter.on_behalf_of_user_id || undefined,
+        start_time: filter.start_time || undefined,
+        end_time: filter.end_time || undefined,
+      }, { signal: isCurrent.signal });
       if (!isCurrent()) return;
+      const last = Math.max(1, Math.ceil(result.total / result.per_page));
+      if (reqPage > last) {
+        await goto(buildQueryHref(page.url, { page: last <= 1 ? null : last }), { replaceState: true, keepFocus: true });
+        return;
+      }
       logs = result.logs;
       total = result.total;
-      totalPages = Math.max(1, Math.ceil(result.total / result.per_page));
+      totalPages = last;
     } catch (e) {
       if (!isCurrent()) return;
       error = toErrorMessage(e, t('errors.load_failed'));
@@ -70,22 +80,18 @@
     }
   }
 
-  function applyFilter() {
-    void goto(
-      buildQueryHref(page.url, {
-        action: actionFilter.trim() || null,
-        resource_type: resourceFilter.trim() || null,
-        page: null,
-      }),
-      { keepFocus: true },
-    );
+  function applyFilter(next: AuditFilterValues) {
+    const href = buildQueryHref(page.url, { ...next, page: null });
+    if (href === page.url.pathname + page.url.search) {
+      void loadLogs(1, next);
+    } else {
+      void goto(href, { keepFocus: true });
+    }
   }
 
   function clearFilters() {
-    actionFilter = '';
-    resourceFilter = '';
-    void goto(buildQueryHref(page.url, { action: null, resource_type: null, page: null }), {
-      keepFocus: true,
+    applyFilter({
+      action: '', resource_type: '', user_id: '', on_behalf_of_user_id: '', start_time: '', end_time: '',
     });
   }
 
@@ -95,6 +101,11 @@
 
   function closeDetail() {
     selectedLog = null;
+  }
+
+  function filterAccount(field: 'user_id' | 'on_behalf_of_user_id', id: number) {
+    closeDetail();
+    applyFilter({ ...filters, [field]: String(id) });
   }
 
   function prevPage() {
@@ -117,21 +128,20 @@
 
 <div class="header">
   <h1>{t('admin.audit.title')}</h1>
-  <p class="meta">{total} {t('admin.audit.total')}</p>
+  <p class="meta" role="status">{#if !loading && !error}{total} {t('admin.audit.total')}{/if}</p>
 </div>
 
 <AuditFilters
-  bind:actionFilter
-  bind:resourceFilter
+  {filters}
   onApply={applyFilter}
   onClear={clearFilters}
 />
 
 {#if error}
-  <ErrorBanner message={error} />
-{/if}
-
-{#if loading}
+  <ErrorBanner message={error}>
+    <button type="button" class="btn-outline btn-sm" onclick={() => loadLogs(currentPage, filters)}>{t('common.retry')}</button>
+  </ErrorBanner>
+{:else if loading}
   <LoadingState />
 {:else if logs.length === 0}
   <EmptyState title={t('admin.audit.empty')} />
@@ -147,7 +157,7 @@
 {/if}
 
 {#if selectedLog}
-  <AuditDetailModal log={selectedLog} onClose={closeDetail} />
+  <AuditDetailModal log={selectedLog} onClose={closeDetail} onFilterAccount={filterAccount} />
 {/if}
 
 <style>

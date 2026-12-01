@@ -2,59 +2,63 @@ import { describe, it, expect, vi } from 'vitest';
 import { render, screen, fireEvent } from '@testing-library/svelte';
 
 vi.mock('$lib/i18n', () => ({
-  createT: () => (key: string, fallbackOrParams?: string | Record<string, unknown>) =>
-    typeof fallbackOrParams === 'string' ? fallbackOrParams : key,
+  createT: () => (key: string) => key,
 }));
 
-import AuditFilters from './AuditFilters.svelte';
+import AuditFilters, { type AuditFilterValues } from './AuditFilters.svelte';
+
+const empty: AuditFilterValues = {
+  action: '', resource_type: '', user_id: '', on_behalf_of_user_id: '', start_time: '', end_time: '',
+};
 
 describe('AuditFilters.svelte', () => {
-  it('renders the predefined action groups and resource options', () => {
-    render(AuditFilters, {
-      actionFilter: '',
-      resourceFilter: '',
-      onApply: () => {},
-      onClear: () => {},
-    });
-
-    const selects = document.querySelectorAll('select');
-    expect(selects).toHaveLength(2);
-    const [actionSelect, resourceSelect] = selects;
-    // 15 predefined action groups.
-    expect(actionSelect.querySelectorAll('option')).toHaveLength(15);
-    expect(resourceSelect.querySelectorAll('option')).toHaveLength(4);
-
-    expect(screen.getByText('user.login')).toBeInTheDocument();
-    expect(screen.getByText('admin.delete_user')).toBeInTheDocument();
-    // No filters set -> no clear button.
-    expect(screen.queryByText('admin.audit.clear_filters')).toBeNull();
-  });
-
-  it('shows the clear button when a filter is active and invokes onClear', async () => {
-    const onClear = vi.fn();
-    render(AuditFilters, {
-      actionFilter: 'repo.create',
-      resourceFilter: '',
-      onApply: () => {},
-      onClear,
-    });
-
-    const clearBtn = screen.getByText('admin.audit.clear_filters');
-    await fireEvent.click(clearBtn);
-    expect(onClear).toHaveBeenCalledTimes(1);
-  });
-
-  it('fires onApply when the action select changes', async () => {
+  it('submits exact action and resource values, actor filters and UTC dates', async () => {
     const onApply = vi.fn();
-    render(AuditFilters, {
-      actionFilter: '',
-      resourceFilter: '',
-      onApply,
-      onClear: () => {},
-    });
+    render(AuditFilters, { filters: empty, onApply, onClear: () => {} });
 
-    const actionSelect = document.querySelectorAll('select')[0];
-    await fireEvent.change(actionSelect, { target: { value: 'user.login' } });
-    expect(onApply).toHaveBeenCalledTimes(1);
+    await fireEvent.input(screen.getByLabelText('admin.audit.fields.action'), { target: { value: ' agent.create ' } });
+    await fireEvent.input(screen.getByLabelText('admin.audit.fields.resource_type'), { target: { value: 'agent' } });
+    await fireEvent.input(screen.getByLabelText('admin.audit.actor_id'), { target: { value: '41' } });
+    await fireEvent.input(screen.getByLabelText('admin.audit.subject_id'), { target: { value: '7' } });
+    await fireEvent.input(screen.getByLabelText('admin.login_attempts.start_time'), { target: { value: '2026-12-01T09:00' } });
+
+    expect(onApply).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByRole('button', { name: 'admin.login_attempts.apply' }));
+    expect(onApply).toHaveBeenCalledExactlyOnceWith({
+      ...empty, action: 'agent.create', resource_type: 'agent', user_id: '41', on_behalf_of_user_id: '7',
+      start_time: new Date('2026-12-01T09:00').toISOString(),
+    });
+  });
+
+  it('preserves an applied timestamp when its date input is unchanged', async () => {
+    const start = '2026-12-01T09:00:22Z';
+    const onApply = vi.fn();
+    render(AuditFilters, { filters: { ...empty, start_time: start }, onApply, onClear: () => {} });
+    await fireEvent.click(screen.getByRole('button', { name: 'admin.login_attempts.apply' }));
+    expect(onApply).toHaveBeenCalledWith({ ...empty, start_time: start });
+  });
+
+  it('validates invalid accounts and reversed dates before applying', async () => {
+    const onApply = vi.fn();
+    render(AuditFilters, { filters: empty, onApply, onClear: () => {} });
+    const apply = screen.getByRole('button', { name: 'admin.login_attempts.apply' });
+    const actor = screen.getByLabelText('admin.audit.actor_id');
+
+    await fireEvent.input(actor, { target: { value: '0' } });
+    await fireEvent.click(apply);
+    expect(screen.getByRole('alert')).toHaveTextContent('admin.audit.invalid_account');
+    await fireEvent.input(actor, { target: { value: '' } });
+    await fireEvent.input(screen.getByLabelText('admin.login_attempts.start_time'), { target: { value: '2026-12-02T09:30' } });
+    await fireEvent.input(screen.getByLabelText('admin.login_attempts.end_time'), { target: { value: '2026-12-01T09:30' } });
+    await fireEvent.click(apply);
+    expect(screen.getByRole('alert')).toHaveTextContent('admin.login_attempts.invalid_range');
+    expect(onApply).not.toHaveBeenCalled();
+  });
+
+  it('clears an active filter on demand', async () => {
+    const onClear = vi.fn();
+    render(AuditFilters, { filters: { ...empty, user_id: '7' }, onApply: () => {}, onClear });
+    await fireEvent.click(screen.getByRole('button', { name: 'admin.audit.clear_filters' }));
+    expect(onClear).toHaveBeenCalledTimes(1);
   });
 });

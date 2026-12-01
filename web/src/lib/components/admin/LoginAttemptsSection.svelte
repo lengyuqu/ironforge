@@ -8,6 +8,7 @@
   import LoadingState from '$lib/components/LoadingState.svelte';
   import Pagination from '$lib/components/Pagination.svelte';
   import { createT, formatDateTime } from '$lib/i18n';
+  import { toDateTimeInput } from '$lib/utils/dateTimeInput';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
   import { buildQueryHref, readEnumParam, readPageParam } from '$lib/utils/urlQuery';
@@ -34,20 +35,14 @@
   let username = $derived(applied.username);
   let provider = $derived(applied.provider);
   let status = $derived(applied.status);
-  let startTime = $derived(toLocalInput(applied.start));
-  let endTime = $derived(toLocalInput(applied.end));
+  let startTime = $derived(toDateTimeInput(applied.start));
+  let endTime = $derived(toDateTimeInput(applied.end));
 
   $effect(() => {
     filterError = '';
     void loadAttempts(applied);
     return () => latest.invalidate();
   });
-
-  function toLocalInput(value: string) {
-    const date = new Date(value);
-    if (!Number.isFinite(date.getTime())) return '';
-    return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-  }
 
   function pageHref(pageNumber: number) {
     return buildQueryHref(page.url, { page: pageNumber > 1 ? pageNumber : null });

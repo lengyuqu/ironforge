@@ -1682,6 +1682,13 @@
       "desc": "查看安全事件和操作历史",
       "total": "记录总数",
       "detail_title": "审计日志 #{id}",
+      "actor_id": "执行者 ID",
+      "subject_id": "被代理用户 ID",
+      "subject": "被代理用户",
+      "agent": "Agent",
+      "filter_actor": "按执行者筛选",
+      "filter_subject": "按被代理用户筛选",
+      "invalid_account": "请输入正整数账号 ID。",
       "filter_all": "所有操作",
       "no_details": "无额外详情",
       "fields": {

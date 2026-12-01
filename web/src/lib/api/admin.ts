@@ -83,6 +83,12 @@ export interface AuditLogEntry {
   id: number;
   user_id: number | null;
   username: string | null;
+  on_behalf_of_user_id?: number | null;
+  user_ref?: {
+    kind: 'human' | 'agent';
+    owner_id: number | null;
+    owner_username: string | null;
+  } | null;
   action: string;
   resource_type: string | null;
   resource_id: number | null;
@@ -102,7 +108,8 @@ export interface AuditLogResponse {
 export interface AuditLogQuery {
   page?: number;
   per_page?: number;
-  user_id?: number;
+  user_id?: number | string;
+  on_behalf_of_user_id?: number | string;
   action?: string;
   resource_type?: string;
   start_time?: string;
@@ -221,16 +228,17 @@ export const admin = {
     request<PaginatedResponse<AdminRepository>>(`/admin/repos${qs({ ...query })}`, options),
   listPackageInventory: (query: AdminPackageQuery, options?: RequestOptions) =>
     request<PaginatedResponse<AdminPackageEntry>>(`/admin/packages${qs({ ...query })}`, options),
-  listAuditLogs: (query?: AuditLogQuery) =>
+  listAuditLogs: (query?: AuditLogQuery, options?: RequestOptions) =>
     request<AuditLogResponse>(`/admin/audit/logs${qs({
       page: query?.page,
       per_page: query?.per_page,
       user_id: query?.user_id,
+      on_behalf_of_user_id: query?.on_behalf_of_user_id,
       action: query?.action,
       resource_type: query?.resource_type,
       start_time: query?.start_time,
       end_time: query?.end_time,
-    })}`),
+    })}`, options),
   getAuditLog: (id: number) =>
     request<AuditLogEntry>(`/admin/audit/logs/${id}`),
   listLoginAttempts: (query?: LoginAttemptQuery, options?: RequestOptions) =>

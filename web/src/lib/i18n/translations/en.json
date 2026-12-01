@@ -1682,6 +1682,13 @@
       "desc": "View security events and operational history",
       "total": "records total",
       "detail_title": "Audit Log #{id}",
+      "actor_id": "Actor ID",
+      "subject_id": "On-behalf-of user ID",
+      "subject": "Acted on behalf of",
+      "agent": "Agent",
+      "filter_actor": "Filter by actor",
+      "filter_subject": "Filter by represented user",
+      "invalid_account": "Enter a positive numeric account ID.",
       "filter_all": "All Actions",
       "no_details": "No additional details",
       "fields": {

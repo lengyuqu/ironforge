@@ -46,8 +46,12 @@ pub async fn list_paginated(
     }
 
     let total = query.clone().count(db).await?;
+    if page.saturating_mul(page_size) >= total {
+        return Ok((Vec::new(), total));
+    }
     let logs = query
         .order_by_desc(Column::CreatedAt)
+        .order_by_desc(Column::Id)
         .paginate(db, page_size)
         .fetch_page(page)
         .await?;
