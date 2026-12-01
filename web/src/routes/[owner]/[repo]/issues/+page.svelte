@@ -301,6 +301,7 @@
     </div>
   </div>
   <div class="issue-actions">
+    <a class="btn-outline" href={`/${owner}/${repo}/labels`}>{t('settings.labels')}</a>
     <a class="btn-outline" href={`/${owner}/${repo}/milestones`}>{t('settings.milestones')}</a>
     <button class="btn-primary" onclick={openCreate}>{t('issues.new')}</button>
   </div>

@@ -141,6 +141,142 @@ async fn label_assignee_and_state_filters_compose_before_pagination() {
 }
 
 #[tokio::test]
+async fn repository_label_counts_match_the_issue_filters() {
+    use rg_db::entities::issue;
+    use sea_orm::{sea_query::Expr, ColumnTrait, EntityTrait, QueryFilter};
+    use serde_json::{json, Value};
+
+    let (base, db) = spawn_test_app_on_env_db().await;
+    let owner = "label-counter";
+    let token = register_user(&base, owner, "label-counter@example.test", PW).await;
+    let client = reqwest::Client::new();
+    let api = format!("{base}/api/v1/repos");
+    for repo in ["triage", "other-project"] {
+        client
+            .post(&api)
+            .bearer_auth(&token)
+            .json(&json!({"name":repo, "is_private":true}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+        client
+            .post(format!("{api}/{owner}/{repo}/labels"))
+            .bearer_auth(&token)
+            .json(&json!({"name":"bug", "color":"#a52648"}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap();
+    }
+    let repo_url = format!("{api}/{owner}/triage");
+    let url = format!("{repo_url}/labels");
+    client
+        .post(&url)
+        .bearer_auth(&token)
+        .json(&json!({"name":"unused", "color":"#276abe"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    for (repo, title) in [
+        ("triage", "Open"),
+        ("triage", "Closed"),
+        ("triage", "Removed"),
+        ("other-project", "Elsewhere"),
+    ] {
+        let result: Value = client
+            .post(format!("{api}/{owner}/{repo}/issues"))
+            .bearer_auth(&token)
+            .json(&json!({"title":title, "labels":["bug"]}))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        match title {
+            "Closed" => {
+                client
+                    .patch(format!("{repo_url}/issues/{}", result["number"]))
+                    .bearer_auth(&token)
+                    .json(&json!({"state":"closed"}))
+                    .send()
+                    .await
+                    .unwrap()
+                    .error_for_status()
+                    .unwrap();
+            }
+            "Removed" => {
+                issue::Entity::update_many()
+                    .filter(issue::Column::Id.eq(result["id"].as_i64().unwrap()))
+                    .col_expr(issue::Column::DeletedAt, Expr::value(chrono::Utc::now()))
+                    .exec(&db)
+                    .await
+                    .unwrap();
+            }
+            _ => {}
+        }
+    }
+    let counted = format!("{url}?include_counts=true");
+    assert_eq!(client.get(&counted).send().await.unwrap().status(), 401);
+    let original: Value = client
+        .get(&url)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(original[0].get("open_issues").is_none());
+    assert!(original[0].get("closed_issues").is_none());
+    let counts: Value = client
+        .get(&counted)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(counts[0]["name"], "bug");
+    assert_eq!(counts[1]["name"], "unused");
+    assert_eq!(counts[1]["open_issues"], 0);
+    assert_eq!(counts[1]["closed_issues"], 0);
+    for state in ["open", "closed"] {
+        let listed: Value = client
+            .get(format!(
+                "{repo_url}/issues?state={state}&label_id={}",
+                counts[0]["id"]
+            ))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(counts[0][format!("{state}_issues")], 1);
+        assert_eq!(
+            counts[0][format!("{state}_issues")],
+            listed["pagination"]["total"]
+        );
+    }
+}
+
+#[tokio::test]
 async fn issue_search_and_sort_precede_pagination() {
     use rg_db::entities::issue;
     use sea_orm::{sea_query::Expr, ColumnTrait, EntityTrait, QueryFilter};

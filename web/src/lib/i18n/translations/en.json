@@ -725,6 +725,20 @@
     "clone_https_tab": "HTTPS clone",
     "clone_ssh_tab": "SSH clone"
   },
+  "labels": {
+    "directory": {
+      "title": "Repository labels",
+      "manage": "Manage labels",
+      "search": "Label name or description",
+      "sort_by": "Sort by",
+      "sort_name": "Name",
+      "sort_most_open": "Most open issues",
+      "clear": "Clear search",
+      "no_results": "No labels match this search.",
+      "open_count": "Open ({count})",
+      "closed_count": "Closed ({count})"
+    }
+  },
   "issues": {
     "milestones": {
       "back": "Back to issues",

@@ -1,5 +1,7 @@
 //! Database operations for labels.
 
+use std::collections::HashMap;
+
 use anyhow::{Context, Result};
 use sea_orm::*;
 
@@ -34,6 +36,42 @@ pub async fn list_by_repo(db: &DatabaseConnection, repo_id: i64) -> Result<Vec<L
         .all(db)
         .await
         .context("db: list labels by repo")
+}
+
+/// Counts use the same repository and live issue states as the issue list.
+pub async fn issue_counts_by_label(
+    db: &DatabaseConnection,
+    repo_id: i64,
+) -> Result<HashMap<i64, (i64, i64)>> {
+    use crate::entities::{issue, issue_label};
+
+    let rows: Vec<(i64, String, i64)> = issue_label::Entity::find()
+        .select_only()
+        .column(issue_label::Column::LabelId)
+        .column(issue::Column::State)
+        .column_as(issue_label::Column::Id.count(), "issue_count")
+        .join(JoinType::InnerJoin, issue_label::Relation::Issue.def())
+        .join(JoinType::InnerJoin, issue_label::Relation::Label.def())
+        .filter(label::Column::RepoId.eq(repo_id))
+        .filter(issue::Column::RepoId.eq(repo_id))
+        .filter(issue::Column::DeletedAt.is_null())
+        .filter(issue::Column::State.is_in(["open", "closed"]))
+        .group_by(issue_label::Column::LabelId)
+        .group_by(issue::Column::State)
+        .into_tuple()
+        .all(db)
+        .await
+        .context("db: count issues per repository label")?;
+    let mut counts = HashMap::new();
+    for (label, state, count) in rows {
+        let (open, closed) = counts.entry(label).or_insert((0, 0));
+        match state.as_str() {
+            "open" => *open = count,
+            "closed" => *closed = count,
+            _ => {}
+        }
+    }
+    Ok(counts)
 }
 
 /// Create a new label.

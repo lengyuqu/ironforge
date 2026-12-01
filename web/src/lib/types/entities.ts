@@ -535,6 +535,8 @@ export interface Label {
   name: string;
   color: string;
   description?: string | null;
+  open_issues?: number;
+  closed_issues?: number;
   created_at?: string;
   updated_at?: string;
 }

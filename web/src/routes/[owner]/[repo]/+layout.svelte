@@ -33,7 +33,7 @@
     if (subpath === 'boards' || subpath === 'issues/board' || subpath.startsWith('issues/board/')) {
       return 'board';
     }
-    if (subpath === 'issues' || subpath === 'milestones' || subpath.startsWith('issues/')) return 'issues';
+    if (subpath === 'issues' || subpath === 'milestones' || subpath === 'labels' || subpath.startsWith('issues/')) return 'issues';
     if (subpath === 'pulls' || subpath.startsWith('pulls/')) return 'pulls';
     if (subpath === 'wiki' || subpath.startsWith('wiki/')) return 'wiki';
     if (subpath === 'pipelines' || subpath.startsWith('pipelines/')) return 'pipelines';

@@ -725,6 +725,20 @@
     "clone_https_tab": "HTTPS 克隆",
     "clone_ssh_tab": "SSH 克隆"
   },
+  "labels": {
+    "directory": {
+      "title": "仓库标签",
+      "manage": "管理标签",
+      "search": "标签名称或描述",
+      "sort_by": "排序方式",
+      "sort_name": "名称",
+      "sort_most_open": "开放议题最多",
+      "clear": "清空搜索",
+      "no_results": "没有符合搜索条件的标签。",
+      "open_count": "开放（{count}）",
+      "closed_count": "已关闭（{count}）"
+    }
+  },
   "issues": {
     "milestones": {
       "back": "返回议题",
