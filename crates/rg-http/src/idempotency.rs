@@ -58,9 +58,8 @@ pub fn valid_key(key: &str) -> bool {
 
 /// Whether a request path (without the `/api/v1` prefix) may use an idempotency
 /// key: creating a repository, or writing under one of a repository's
-/// issues / pull requests / contents / commits / releases / labels /
-/// milestones / branches / wiki. Everything else, in particular anything that
-/// returns a token or a secret, is out.
+/// issues, pull requests, contents, commits, releases, labels, milestones,
+/// branches or wiki, and sending a synthetic webhook test.
 ///
 /// Derived from the route declarations (`rg_core::auth::route_meta`, `.idem()`):
 /// a route accepts a key only if it is declared replayable, and a path that is

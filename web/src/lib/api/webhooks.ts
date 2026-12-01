@@ -5,6 +5,7 @@ export const WEBHOOK_CHANNELS = [
   'feishu', 'matrix', 'wechatwork', 'packagist',
 ] as const;
 export type WebhookChannel = (typeof WEBHOOK_CHANNELS)[number];
+export const WEBHOOK_TEST_EVENT = 'webhook.test';
 
 export interface RepositoryWebhook {
   id: number;
@@ -60,6 +61,11 @@ export const webhooks = {
     request<void>(`/repos/${owner}/${repo}/hooks/${id}`, { method: 'DELETE' }),
   deliveries: (owner: string, repo: string, id: number, options?: RequestOptions) =>
     request<WebhookDelivery[]>(`/repos/${owner}/${repo}/hooks/${id}/deliveries`, options),
+  testDelivery: (owner: string, repo: string, id: number) =>
+    request<WebhookDelivery>(`/repos/${owner}/${repo}/hooks/${id}/test`, {
+      method: 'POST',
+      timeoutMs: 45_000,
+    }),
   redeliver: (owner: string, repo: string, id: number, deliveryId: number) =>
     request<{ message: string }>(`/repos/${owner}/${repo}/hooks/${id}/deliveries/${deliveryId}/redeliver`, { method: 'POST' }),
 };

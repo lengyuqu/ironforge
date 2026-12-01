@@ -1,6 +1,8 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import { webhooks, type RepositoryWebhook, type WebhookDelivery } from '$lib/api/webhooks';
+  import {
+    webhooks, WEBHOOK_TEST_EVENT, type RepositoryWebhook, type WebhookDelivery,
+  } from '$lib/api/webhooks';
   import { confirmDialog } from '$lib/components/confirm.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
@@ -19,16 +21,18 @@
   let deliveries = $state<WebhookDelivery[]>([]);
   let loading = $state(true);
   let loadError = $state('');
-  let resendError = $state('');
-  let replayed = $state(false);
+  let actionError = $state('');
+  let completedAction = $state<'test' | 'resend' | null>(null);
+  let testing = $state(false);
   let pendingId = $state<number | null>(null);
   let scopeVersion = 0;
 
   $effect(() => {
     hook = null;
     deliveries = [];
-    resendError = '';
-    replayed = false;
+    actionError = '';
+    completedAction = null;
+    testing = false;
     pendingId = null;
     void load(owner, repo, hookId);
     return () => {
@@ -64,14 +68,14 @@
   }
 
   async function resend(delivery: WebhookDelivery) {
-    if (!hook?.active || !delivery.request_payload || pendingId !== null) return;
+    if (!hook?.active || !delivery.request_payload || pendingId !== null || testing) return;
     const reqOwner = owner;
     const reqRepo = repo;
     const reqId = hookId;
     const version = scopeVersion;
     pendingId = delivery.id;
-    resendError = '';
-    replayed = false;
+    actionError = '';
+    completedAction = null;
     try {
       const confirmed = await confirmDialog({
         title: t('settings.webhooks.resend'),
@@ -81,12 +85,39 @@
       if (!confirmed || version !== scopeVersion) return;
       await webhooks.redeliver(reqOwner, reqRepo, reqId, delivery.id);
       if (version !== scopeVersion) return;
-      replayed = true;
+      completedAction = 'resend';
       await load(reqOwner, reqRepo, reqId);
     } catch (e) {
-      if (version === scopeVersion) resendError = toErrorMessage(e, t('settings.webhooks.resend_failed'));
+      if (version === scopeVersion) actionError = toErrorMessage(e, t('settings.webhooks.resend_failed'));
     } finally {
       if (version === scopeVersion) pendingId = null;
+    }
+  }
+
+  async function testDelivery() {
+    if (!hook?.active || pendingId !== null || testing || loading) return;
+    const reqOwner = owner;
+    const reqRepo = repo;
+    const reqId = hookId;
+    const version = scopeVersion;
+    testing = true;
+    actionError = '';
+    completedAction = null;
+    try {
+      const confirmed = await confirmDialog({
+        title: t('settings.webhooks.send_test'),
+        message: t('settings.webhooks.test_confirm', { target: hook.url }),
+        confirmLabel: t('settings.webhooks.send_test'),
+      });
+      if (!confirmed || version !== scopeVersion) return;
+      const delivery = await webhooks.testDelivery(reqOwner, reqRepo, reqId);
+      if (version !== scopeVersion) return;
+      deliveries = [delivery, ...deliveries.filter(({ id }) => id !== delivery.id)];
+      completedAction = 'test';
+    } catch (e) {
+      if (version === scopeVersion) actionError = toErrorMessage(e, t('settings.webhooks.test_failed'));
+    } finally {
+      if (version === scopeVersion) testing = false;
     }
   }
 </script>
@@ -101,14 +132,20 @@
     <h1>{t('settings.webhooks.delivery_history')}</h1>
     {#if hook}<p class="muted">{hook.url}</p>{/if}
   </div>
-  <button type="button" class="btn-outline" disabled={loading || pendingId !== null} onclick={() => load(owner, repo, hookId)}>
-    {t('settings.webhooks.refresh_deliveries')}
-  </button>
+  <div class="delivery-actions">
+    <button type="button" class="btn-primary" disabled={!hook?.active || loading || testing || pendingId !== null} onclick={testDelivery}>
+      {testing ? t('common.loading') : t('settings.webhooks.send_test')}
+    </button>
+    <button type="button" class="btn-outline" disabled={loading || testing || pendingId !== null} onclick={() => load(owner, repo, hookId)}>
+      {t('settings.webhooks.refresh_deliveries')}
+    </button>
+  </div>
 </div>
 
 {#if loadError}<ErrorBanner message={loadError} />{/if}
-{#if resendError}<ErrorBanner message={resendError} />{/if}
-{#if replayed}<SuccessBanner message={t('settings.webhooks.resend_queued')} />{/if}
+{#if actionError}<ErrorBanner message={actionError} />{/if}
+{#if completedAction === 'resend'}<SuccessBanner message={t('settings.webhooks.resend_queued')} />{/if}
+{#if completedAction === 'test'}<p class="test-recorded" role="status">{t('settings.webhooks.test_recorded')}</p>{/if}
 {#if hook && !hook.active}<p class="muted inactive">{t('settings.webhooks.resend_inactive')}</p>{/if}
 
 {#if loading && !hook}
@@ -118,11 +155,12 @@
 {:else}
   <div class="deliveries">
     {#each deliveries as delivery (delivery.id)}
+      {@const sample = delivery.event === WEBHOOK_TEST_EVENT}
       {@const rejected = delivery.response_body?.startsWith('receiver rejected the event')}
       <article class="gh-card delivery">
         <div class="record-header">
           <div class="record-meta">
-            <strong>{delivery.event}</strong>
+            <strong>{sample ? t('settings.webhooks.test_delivery') : delivery.event}</strong>
             {#if delivery.response_status != null}
               <span class:success={!rejected && delivery.response_status >= 200 && delivery.response_status < 300} class:failure={rejected || delivery.response_status >= 300}>
                 HTTP {delivery.response_status}
@@ -134,9 +172,11 @@
             <time datetime={delivery.created_at}>{formatDateTime(delivery.created_at)}</time>
             {#if delivery.duration_ms != null}<span>{t('settings.webhooks.duration', { duration: delivery.duration_ms })}</span>{/if}
           </div>
-          <button class="btn-outline btn-sm" type="button" disabled={pendingId !== null || !hook?.active || !delivery.request_payload} onclick={() => resend(delivery)}>
-            {pendingId === delivery.id ? t('common.loading') : t('settings.webhooks.resend')}
-          </button>
+          {#if !sample}
+            <button class="btn-outline btn-sm" type="button" disabled={testing || pendingId !== null || !hook?.active || !delivery.request_payload} onclick={() => resend(delivery)}>
+              {pendingId === delivery.id ? t('common.loading') : t('settings.webhooks.resend')}
+            </button>
+          {/if}
         </div>
         <details>
           <summary>{t('settings.webhooks.delivery_details')}</summary>
@@ -152,13 +192,13 @@
 {/if}
 
 <style>
-  .delivery-header, .record-header, .record-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
+  .delivery-header, .delivery-actions, .record-header, .record-meta { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
   .delivery-header, .record-header { justify-content: space-between; }
   .delivery-header { margin: 12px 0 20px; overflow-wrap: anywhere; }
   h1, p { margin: 0; }
   h2 { font-size: 14px; }
   .muted, .record-meta { color: var(--text-secondary); font-size: 13px; }
-  .inactive { margin-bottom: 12px; }
+  .inactive, .test-recorded { margin-bottom: 12px; }
   .record-meta strong { color: var(--text-primary); }
   .success { color: var(--green); }
   .failure { color: var(--red); }

@@ -1067,6 +1067,7 @@ fn build_routes(
                 .patch(api::webhooks::update_webhook)
                 .delete(api::webhooks::delete_webhook),
         )
+        .route("/repos/{owner}/{name}/hooks/{id}/test", post(api::webhooks::test_delivery))
         .route(
             "/repos/{owner}/{name}/hooks/{id}/deliveries",
             get(api::webhooks::list_deliveries),

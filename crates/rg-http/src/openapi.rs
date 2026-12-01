@@ -191,6 +191,7 @@ pub struct PaginatedRepoResponse {
         crate::api::webhooks::get_webhook,
         crate::api::webhooks::update_webhook,
         crate::api::webhooks::delete_webhook,
+        crate::api::webhooks::test_delivery,
         crate::api::webhooks::list_deliveries,
         crate::api::webhooks::redeliver,
         // CI/CD

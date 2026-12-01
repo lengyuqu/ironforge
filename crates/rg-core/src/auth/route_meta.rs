@@ -318,6 +318,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/lfs/objects/{oid}"),
     repo("/repos/{owner}/{name}/hooks"),
     repo("/repos/{owner}/{name}/hooks/{id}"),
+    repo("/repos/{owner}/{name}/hooks/{id}/test").idem(),
     repo("/repos/{owner}/{name}/hooks/{id}/deliveries"),
     repo("/repos/{owner}/{name}/hooks/{id}/deliveries/{delivery_id}/redeliver"),
     repo("/repos/{owner}/{name}/pipelines"),

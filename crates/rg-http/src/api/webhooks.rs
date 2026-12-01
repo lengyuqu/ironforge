@@ -297,6 +297,36 @@ pub async fn list_deliveries(
     }
 }
 
+/// Send a synthetic push to a configured webhook and return its delivery record.
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/hooks/{id}/test",
+    tag = "Webhooks",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("id" = i64, Path, description = "id"),
+    ),
+    responses(
+        (status = 201, description = "Completed test attempt, including the receiver outcome", body = serde_json::Value),
+        (status = 400, description = "Webhook is inactive"),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Repository write access required"),
+        (status = 404, description = "Webhook not found in this repository"),
+    ),
+)]
+pub async fn test_delivery(
+    State(state): State<AppState>,
+    Path((owner, repo, id)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+) -> Result<(StatusCode, Json<rg_db::entities::webhook_delivery::Model>), AppError> {
+    let (repo, _) = require_write(&state, &headers, &owner, &repo).await?;
+    let hook = resolve_webhook_in_repo(&state.db, repo.id, id).await?;
+    let delivery =
+        rg_core::webhook::service::test_delivery(&state.db, &hook, &repo.default_branch).await?;
+    Ok((StatusCode::CREATED, Json(delivery)))
+}
+
 /// Redeliver to the selected hook using its current configuration.
 #[utoipa::path(
     post,

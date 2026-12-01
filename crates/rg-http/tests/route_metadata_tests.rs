@@ -180,6 +180,7 @@ mod legacy {
         matches!(
             segments.as_slice(),
             ["repos"]
+                | ["repos", _, _, "hooks", _, "test"]
                 | [
                     "repos",
                     _,

@@ -214,6 +214,8 @@ pub const EVENT_SCHEMA_VERSION: u32 = 1;
 pub const HEADER_EVENT: &str = "X-IronForge-Event";
 /// Header carrying the delivery id, also recorded in `webhook_deliveries`.
 pub const HEADER_DELIVERY: &str = "X-IronForge-Delivery";
+/// Delivery history uses this event name for manual push samples.
+pub const TEST_DELIVERY_EVENT: &str = "webhook.test";
 
 /// The outer shape every repository event is published in: one envelope, the
 /// business payload untouched under `data`.
@@ -708,6 +710,8 @@ async fn deliver(
     event: &str,
     delivery_id: &str,
 ) -> Result<(i32, Option<String>)> {
+    let test = event == TEST_DELIVERY_EVENT;
+    let event = if test { "push" } else { event };
     let format = Format::stored(&hook.content_type);
     let endpoint = crate::net_guard::webhook_endpoint(&hook.url).map_err(anyhow::Error::msg)?;
     let repository = if format.channel == Channel::Ironforge {
@@ -735,6 +739,9 @@ async fn deliver(
         .header(HEADER_EVENT, event)
         .header(HEADER_DELIVERY, delivery_id)
         .header("Content-Type", format.mime());
+    if test {
+        builder = builder.header("X-IronForge-Test", "true");
+    }
 
     let compatibility = match format.channel {
         Channel::Gitea => Some(("X-Gitea-Event", "X-Gitea-Delivery", "X-Gitea-Signature")),
@@ -797,7 +804,7 @@ async fn record_attempt(
     event: &str,
     body: &str,
     queue_retry: bool,
-) -> Result<bool> {
+) -> Result<(webhook_delivery::Model, bool)> {
     let delivery_id = uuid::Uuid::new_v4().to_string();
     let start = std::time::Instant::now();
     let (status, response, should_retry) = match deliver(db, hook, body, event, &delivery_id).await
@@ -822,8 +829,8 @@ async fn record_attempt(
         duration_ms: sea_orm::Set(Some(start.elapsed().as_millis() as i64)),
         created_at: sea_orm::Set(Utc::now()),
     };
-    webhook_ops::create_delivery(db, delivery).await?;
-    Ok(should_retry)
+    let delivery = webhook_ops::create_delivery(db, delivery).await?;
+    Ok((delivery, should_retry))
 }
 
 /// Run a durable retry for the selected hook. Disabling or deleting the hook
@@ -848,10 +855,44 @@ pub async fn deliver_retry_job(db: &DatabaseConnection, payload: &Value) -> Resu
         );
         return Ok(());
     };
-    if record_attempt(db, &hook, event, body, false).await? {
+    let (_, should_retry) = record_attempt(db, &hook, event, body, false).await?;
+    if should_retry {
         anyhow::bail!("webhook delivery needs another attempt");
     }
     Ok(())
+}
+
+/// Deliver one synthetic push to the selected hook. The sample is stored in
+/// delivery history and never added to the repository event stream.
+pub async fn test_delivery(
+    db: &DatabaseConnection,
+    hook: &webhook::Model,
+    default_branch: &str,
+) -> CoreResult<webhook_delivery::Model> {
+    if !hook.active {
+        return Err(CoreError::invalid_input(
+            "enable this webhook before sending a test",
+        ));
+    }
+    const EMPTY_OID: &str = "0000000000000000000000000000000000000000";
+    let payload = EventEnvelope::new(
+        hook.repo_id,
+        "push",
+        None,
+        serde_json::json!({
+            "test": true,
+            "title": "Webhook test",
+            "ref": format!("refs/heads/{default_branch}"),
+            "before": EMPTY_OID,
+            "after": EMPTY_OID,
+            "commits": [],
+            "total_commits": 0
+        }),
+    )
+    .to_value()
+    .to_string();
+    let (delivery, _) = record_attempt(db, hook, TEST_DELIVERY_EVENT, &payload, false).await?;
+    Ok(delivery)
 }
 
 /// List recent deliveries for a webhook.
@@ -877,6 +918,11 @@ pub async fn redeliver(db: &DatabaseConnection, delivery_id: i64) -> CoreResult<
     let delivery = webhook_ops::find_delivery_by_id(db, delivery_id)
         .await?
         .ok_or_else(|| CoreError::not_found("delivery not found"))?;
+    if delivery.event == TEST_DELIVERY_EVENT {
+        return Err(CoreError::invalid_input(
+            "use the test delivery action to send a new sample",
+        ));
+    }
     let hook = webhook_ops::find_by_id(db, delivery.webhook_id)
         .await?
         .ok_or_else(|| CoreError::not_found("webhook not found"))?;
