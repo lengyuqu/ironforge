@@ -557,6 +557,10 @@
       "offline": "Offline"
     },
     "browser": {
+      "search_refs": "Find a branch or tag",
+      "branches": "Branches",
+      "tags": "Tags",
+      "no_matching_refs": "No matching branches or tags",
       "branch": "Branch",
       "default_branch": "(default)",
       "recent_commits": "Recent commits",
@@ -573,7 +577,7 @@
     "copy_clone_url": "Copy URL to clipboard",
     "download_zip": "Download ZIP",
     "clone_url": "Clone URL",
-    "select_branch": "Select branch",
+    "select_branch": "Select a branch or tag",
     "login_to_star": "Login to star",
     "login_to_watch": "Login to watch",
     "download_started": "Archive download started",
@@ -933,6 +937,8 @@
     "keyboard_hint": "Tip: Press Ctrl+K to focus search"
   },
   "releases": {
+    "source_zip": "Source code (ZIP)",
+    "source_targz": "Source code (TAR.GZ)",
     "title": "Releases",
     "new": "New release",
     "no_releases": "No releases yet.",
@@ -1031,6 +1037,8 @@
       "empty": "No protected tag patterns."
     },
     "repository_info": {
+      "default_branch": "Default branch",
+      "saved": "Repository settings saved.",
       "title": "Repository information",
       "name": "Name",
       "description": "Description",

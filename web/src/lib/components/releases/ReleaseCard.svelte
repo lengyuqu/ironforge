@@ -3,9 +3,12 @@
   // actions. Delete confirmation and asset download are self-contained
   // (API + toast); edit/browse links are built from owner/repo.
   import { releases } from '$lib/api/client.svelte';
+  import { withApiBase } from '$lib/api/_base.svelte';
   import { createT, formatDate } from '$lib/i18n';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
+  import { buildArchiveApiPath, buildTreeHref } from '$lib/utils/repoUrls';
+  import { renderMarkdown } from '$lib/utils/markdown';
   import type { Release } from '$lib/types/entities';
   import type { ReleaseAsset } from '$lib/api/releases';
 
@@ -26,32 +29,10 @@
   let confirmDelete = $state(false);
   let deleting = $state(false);
   let downloadingAssetId = $state<number | null>(null);
-
-  function buildBrowseLink(tag: string) {
-    const params = new URLSearchParams();
-    if (tag) params.set('ref', tag);
-    const qs = params.toString();
-    return `/${owner}/${repo}${qs ? `?${qs}` : ''}`;
-  }
+  let tagRef = $derived(`refs/tags/${release.tag_name}`);
 
   function buildEditReleaseLink(id: number) {
     return `/${owner}/${repo}/releases/edit/${id}`;
-  }
-
-  function relativeTime(dateStr: string): string {
-    const date = new Date(dateStr);
-    const now = new Date();
-    const diffMs = now.getTime() - date.getTime();
-    const diffSecs = Math.floor(diffMs / 1000);
-    const diffMins = Math.floor(diffSecs / 60);
-    const diffHours = Math.floor(diffMins / 60);
-    const diffDays = Math.floor(diffHours / 24);
-
-    if (diffDays > 30) return formatDate(dateStr);
-    if (diffDays > 0) return `${diffDays} day${diffDays > 1 ? 's' : ''} ago`;
-    if (diffHours > 0) return `${diffHours} hour${diffHours > 1 ? 's' : ''} ago`;
-    if (diffMins > 0) return `${diffMins} minute${diffMins > 1 ? 's' : ''} ago`;
-    return 'just now';
   }
 
   function formatBytes(size: number): string {
@@ -104,11 +85,11 @@
   <h2 class="release-title">{release.title}</h2>
 
   {#if release.body}
-    <p class="release-body">{release.body.slice(0, 200)}{release.body.length > 200 ? '...' : ''}</p>
+    <div class="release-body markdown-body">{@html renderMarkdown(release.body)}</div>
   {/if}
 
   <div class="release-meta">
-    <span class="release-date">{t('releases.created', { date: relativeTime(release.created_at || '') })}</span>
+    <span class="release-date">{t('releases.created', { date: formatDate(release.created_at || '') })}</span>
   </div>
 
   {#if assets.length}
@@ -128,7 +109,11 @@
   {/if}
 
   <div class="release-actions">
-    <a href={buildBrowseLink(release.tag_name)} class="action-link">{t('releases.browse_files')}</a>
+    <a href={buildTreeHref(owner, repo, tagRef, '')} class="action-link">{t('releases.browse_files')}</a>
+    {#if !release.is_draft}
+      <a href={withApiBase(buildArchiveApiPath(owner, repo, tagRef, 'zip'))} class="action-link">{t('releases.source_zip')}</a>
+      <a href={withApiBase(buildArchiveApiPath(owner, repo, tagRef, 'tar.gz'))} class="action-link">{t('releases.source_targz')}</a>
+    {/if}
     <a href={buildEditReleaseLink(release.id)} class="action-link">{t('releases.edit')}</a>
 
     {#if confirmDelete}
@@ -201,7 +186,6 @@
     color: var(--text-secondary);
     line-height: 1.6;
     margin-bottom: 12px;
-    white-space: pre-wrap;
   }
 
   .release-meta {

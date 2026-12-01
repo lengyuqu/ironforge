@@ -8,9 +8,10 @@
   interface Props {
     content: string | null;
     loading?: boolean;
+    resolveLink?: (href: string) => string;
   }
 
-  let { content, loading = false }: Props = $props();
+  let { content, loading = false, resolveLink }: Props = $props();
 
   const t = createT();
 </script>
@@ -22,7 +23,7 @@
     </div>
     <div class="readme-body">
       <div class="markdown-body">
-        {@html renderMarkdown(content)}
+        {@html renderMarkdown(content, resolveLink)}
       </div>
     </div>
   </div>

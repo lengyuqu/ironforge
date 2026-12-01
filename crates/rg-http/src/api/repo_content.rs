@@ -18,7 +18,7 @@ use crate::AppState;
 
 #[derive(Deserialize)]
 pub struct TreeQuery {
-    /// Git ref (branch, tag, commit SHA). Default: HEAD
+    /// Git ref (branch, tag, commit SHA). Defaults to the configured branch, then HEAD.
     #[serde(default)]
     pub r#ref: Option<String>,
     /// Sub-path within the tree. Default: root
@@ -269,6 +269,24 @@ async fn resolve_and_check_access(
 
 // ── Individual handlers ─────────────────────────────────────────────────
 
+fn browsing_ref(
+    repo_path: &std::path::Path,
+    requested: Option<String>,
+    default_branch: &str,
+) -> CoreResult<String> {
+    if let Some(requested) = requested {
+        return Ok(requested);
+    }
+    let branch = format!("refs/heads/{default_branch}");
+    // Older repositories could have an unborn HEAD pointing at the template
+    // branch even after a push to their configured default branch.
+    if rg_git::ops::try_rev_parse(repo_path, &branch)?.is_some() {
+        Ok(branch)
+    } else {
+        Ok("HEAD".to_owned())
+    }
+}
+
 /// List tree entries (directory listing) for a repo.
 /// GET /api/v1/repos/:owner/:name/tree
 #[utoipa::path(
@@ -295,7 +313,7 @@ pub async fn list_tree(
     }
 
     // H-01: Auth check for private repos
-    let _repo = match resolve_and_check_access(&state, &headers, &owner, &repo).await {
+    let repo_model = match resolve_and_check_access(&state, &headers, &owner, &repo).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -305,10 +323,13 @@ pub async fn list_tree(
         Err(e) => return e.into_response(),
     };
 
-    let git_ref = params.r#ref.unwrap_or_else(|| "HEAD".to_string());
     let sub_path = params.path.unwrap_or_default();
 
-    let result = run_blocking(move || list_tree_or_empty(&repo_path, &git_ref, &sub_path)).await;
+    let result = run_blocking(move || {
+        let git_ref = browsing_ref(&repo_path, params.r#ref, &repo_model.default_branch)?;
+        list_tree_or_empty(&repo_path, &git_ref, &sub_path)
+    })
+    .await;
 
     match result {
         Ok(entries) => (
@@ -375,7 +396,7 @@ pub async fn get_blob(
     }
 
     // H-01: Auth check for private repos
-    let _repo = match resolve_and_check_access(&state, &headers, &owner, &repo).await {
+    let repo_model = match resolve_and_check_access(&state, &headers, &owner, &repo).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -385,9 +406,12 @@ pub async fn get_blob(
         Err(e) => return e.into_response(),
     };
 
-    let git_ref = params.r#ref.unwrap_or_else(|| "HEAD".to_string());
-
-    match run_blocking(move || get_blob_content(&repo_path, &git_ref, &path)).await {
+    match run_blocking(move || {
+        let git_ref = browsing_ref(&repo_path, params.r#ref, &repo_model.default_branch)?;
+        get_blob_content(&repo_path, &git_ref, &path)
+    })
+    .await
+    {
         Ok(blob) => (StatusCode::OK, Json(blob)).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
@@ -402,7 +426,7 @@ pub async fn get_blob(
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
-        ("ref" = Option<String>, Query, description = "Git ref (branch/tag/sha, default: HEAD)"),
+        ("ref" = Option<String>, Query, description = "Git ref (branch/tag/sha); defaults to the configured branch, then HEAD"),
         ("path" = Option<String>, Query, description = "Only commits that changed this file or directory (like `git log -- <path>`); renames are not followed"),
         ("limit" = Option<i64>, Query, description = "Max number of commits"),
     ),
@@ -422,7 +446,7 @@ pub async fn get_log(
     }
 
     // H-01: Auth check for private repos
-    let _repo = match resolve_and_check_access(&state, &headers, &owner, &repo).await {
+    let repo_model = match resolve_and_check_access(&state, &headers, &owner, &repo).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -432,7 +456,6 @@ pub async fn get_log(
         Err(e) => return e.into_response(),
     };
 
-    let git_ref = params.r#ref.clone().unwrap_or_else(|| "HEAD".to_string());
     let limit = params.limit.unwrap_or(50).min(100);
     let file_path = params.path.unwrap_or_default();
     let file_path = file_path.trim_matches('/');
@@ -445,7 +468,12 @@ pub async fn get_log(
     let file_path = file_path.to_string();
 
     // A path-filtered log walks and diffs history, so it must not run on the async workers.
-    match run_blocking(move || get_commit_log(&repo_path, &git_ref, &file_path, limit)).await {
+    match run_blocking(move || {
+        let git_ref = browsing_ref(&repo_path, params.r#ref, &repo_model.default_branch)?;
+        get_commit_log(&repo_path, &git_ref, &file_path, limit)
+    })
+    .await
+    {
         Ok(log) => (StatusCode::OK, Json(serde_json::json!({ "commits": log }))).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
@@ -461,7 +489,7 @@ pub async fn get_log(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
         ("path" = String, Path, description = "File path"),
-        ("ref" = Option<String>, Query, description = "Git ref (branch/tag/sha, default: HEAD)"),
+        ("ref" = Option<String>, Query, description = "Git ref (branch/tag/sha); defaults to the configured branch, then HEAD"),
     ),
     responses(
         (status = 200, description = "Hunks of consecutive lines attributed to the commit that introduced them", body = serde_json::Value),
@@ -483,7 +511,7 @@ pub async fn get_blame(
         return AppError::bad_request(e.to_string()).into_response();
     }
 
-    let _repo = match resolve_and_check_access(&state, &headers, &owner, &repo).await {
+    let repo_model = match resolve_and_check_access(&state, &headers, &owner, &repo).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
@@ -501,35 +529,40 @@ pub async fn get_blame(
     {
         return AppError::bad_request("invalid file path").into_response();
     }
-    let git_ref = params.r#ref.unwrap_or_else(|| "HEAD".to_string());
-
     // Blame walks history and diffs on every ancestor — keep it off the async workers.
-    let result = run_git_read({
-        let (path, git_ref) = (path.clone(), git_ref.clone());
-        move || rg_git::blame::blame_file(&repo_path, &git_ref, &path)
+    let result = run_blocking({
+        let path = path.clone();
+        move || {
+            let git_ref = browsing_ref(&repo_path, params.r#ref, &repo_model.default_branch)?;
+            let blame = rg_git::blame::blame_file(&repo_path, &git_ref, &path);
+            Ok::<_, CoreError>((git_ref, blame))
+        }
     })
     .await;
+    let (git_ref, result) = match result {
+        Ok(result) => result,
+        Err(e) => return AppError::from(e).into_response(),
+    };
 
     match result {
-        Ok(Ok(blame)) => (
+        Ok(blame) => (
             StatusCode::OK,
             Json(BlameResponse::from_blame(path, git_ref, blame)),
         )
             .into_response(),
-        Ok(Err(rg_git::blame::BlameError::NotFound(p))) => {
+        Err(rg_git::blame::BlameError::NotFound(p)) => {
             AppError::not_found(format!("path '{p}' not found at ref '{git_ref}'")).into_response()
         }
-        Ok(Err(
+        Err(
             e @ (rg_git::blame::BlameError::NotAFile(_)
             | rg_git::blame::BlameError::Binary
             | rg_git::blame::BlameError::TooLarge { .. }),
-        )) => AppError::bad_request(e).into_response(),
+        ) => AppError::bad_request(e).into_response(),
         // Unresolvable refs surface as `Other`; treat them like get_blob does.
-        Ok(Err(rg_git::blame::BlameError::Other(e))) => {
+        Err(rg_git::blame::BlameError::Other(e)) => {
             tracing::warn!(error = %e, %git_ref, "blame failed");
             AppError::not_found(format!("cannot blame '{path}' at ref '{git_ref}'")).into_response()
         }
-        Err(e) => AppError::from(e).into_response(),
     }
 }
 
@@ -833,7 +866,8 @@ fn list_tree_entries(
 
     // Resolve ref to commit. A ref that does not resolve is the caller's
     // problem (404); the underlying gix error text is only logged.
-    let commit_id = repo.rev_parse_single(git_ref).map_err(|e| {
+    let revision = format!("{git_ref}^{{commit}}");
+    let commit_id = repo.rev_parse_single(revision.as_str()).map_err(|e| {
         tracing::debug!(error = %e, git_ref, "ref did not resolve");
         CoreError::not_found(format!("ref '{git_ref}' not found"))
     })?;
@@ -1012,7 +1046,8 @@ fn get_commit_log(
 
     // Commit ids to report, newest first.
     let ids: Vec<gix::ObjectId> = if path.is_empty() {
-        let head_id = match repo.rev_parse_single(git_ref) {
+        let revision = format!("{git_ref}^{{commit}}");
+        let head_id = match repo.rev_parse_single(revision.as_str()) {
             Ok(id) => id,
             Err(_) => return Ok(Vec::new()), // No commits yet
         };

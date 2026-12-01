@@ -11,7 +11,7 @@
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { toErrorMessage } from '$lib/utils/error';
-  import { buildRepoQuery } from '$lib/utils/repoUrls';
+  import { buildTreeHref, resolveRepoDocumentLink } from '$lib/utils/repoUrls';
   import type { Branch, RepoCommitEntry, RepoInfo, RepoTreeEntry } from '$lib/types/entities';
   import EmptyRepoGuide from '$lib/components/repo/EmptyRepoGuide.svelte';
   import RepoToolbar from '$lib/components/repo/RepoToolbar.svelte';
@@ -26,12 +26,11 @@
 
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
-  let ref = $state('');
-  let path = $state('');
-  let queryRef = $derived(page.url.searchParams.get('ref') || '');
-  let queryPath = $derived(page.url.searchParams.get('path') || '');
+  let ref = $derived(page.url.searchParams.get('ref') || '');
+  let path = $derived(page.url.searchParams.get('path') || '');
   let entries = $state<RepoTreeEntry[]>([]);
   let branches = $state<Branch[]>([]);
+  let tags = $state<{ name: string }[]>([]);
   let commits = $state<RepoCommitEntry[]>([]);
   let repoInfo = $state<RepoInfo | null>(null);
   let readmeContent = $state<string | null>(null);
@@ -39,21 +38,15 @@
   let loading = $state(true);
   let error = $state('');
   let currentRefLabel = $derived(
-    ref || repoInfo?.default_branch || branches.find((b) => b.is_default)?.name || 'main'
+    ref.replace(/^refs\/(heads|tags)\//, '') || repoInfo?.default_branch || 'main'
   );
 
   function syncLocation(nextRef = ref, nextPath = path) {
     const normalizedPath = nextPath ? nextPath.replace(/\/+/g, '/') : '';
-    ref = nextRef;
-    path = normalizedPath;
-    goto(`/${owner}/${repo}${buildRepoQuery(nextRef, normalizedPath)}`, { replaceState: true });
+    void goto(buildTreeHref(owner, repo, nextRef, normalizedPath));
   }
 
   $effect(() => {
-    if (ref !== queryRef || path !== queryPath) {
-      ref = queryRef;
-      path = queryPath;
-    }
     void loadData();
   });
 
@@ -66,20 +59,30 @@
     const isCurrent = dataLatest.begin();
     loading = true;
     error = '';
+    entries = [];
+    commits = [];
     readmeContent = null;
     try {
-      const [treeData, branchData, logData, repoData] = await Promise.all([
+      const [treeData, branchData, logData, repoData, tagData] = await Promise.allSettled([
         repos.tree(reqOwner, reqRepo, reqRef || undefined, reqPath || undefined),
         repos.branches(reqOwner, reqRepo),
         repos.log(reqOwner, reqRepo, reqRef || undefined, reqPath || undefined),
         repos.get(reqOwner, reqRepo),
+        repos.tags(reqOwner, reqRepo),
       ]);
       if (!isCurrent()) return;
-      entries = treeData.entries || [];
-      branches = branchData || [];
-      commits = (logData.commits || []).slice(0, 5);
-      repoInfo = repoData;
-      repoCtx?.setRepoInfo(repoData);
+      repoInfo = repoData.status === 'fulfilled' ? repoData.value : null;
+      if (repoInfo) repoCtx?.setRepoInfo(repoInfo);
+      branches = branchData.status === 'fulfilled'
+        ? branchData.value.map((branch) => ({
+          ...branch,
+          is_default: branch.is_default || branch.name === repoInfo?.default_branch,
+        }))
+        : [];
+      tags = tagData.status === 'fulfilled' ? tagData.value : [];
+      if (treeData.status === 'rejected') throw treeData.reason;
+      entries = treeData.value.entries || [];
+      if (logData.status === 'fulfilled') commits = (logData.value.commits || []).slice(0, 5);
 
       // Load README when at root
       if (!reqPath) {
@@ -149,36 +152,39 @@
 
 {#if loading}
   <LoadingState />
-{:else if commits.length === 0 && entries.length === 0}
+{:else if !error && commits.length === 0 && entries.length === 0 && !branches.length && !tags.length}
   <!-- Empty repository — setup guidance -->
   <EmptyRepoGuide {owner} {repo} defaultBranch={repoInfo?.default_branch || 'main'} />
-{:else}
+{:else if repoInfo || entries.length}
   <RepoToolbar
     {owner}
     {repo}
     {ref}
     {path}
     {branches}
+    {tags}
     {currentRefLabel}
     onSelectBranch={selectBranch}
   />
 
-  <div class="content-grid">
-    <FileTreePanel
-      {owner}
-      {repo}
-      {ref}
-      {path}
-      {entries}
-      onNavigateTo={navigateToPath}
-      onNavigateUp={navigateUp}
-    />
-    <RecentCommitsPanel {owner} {repo} {ref} {commits} />
-  </div>
+  {#if !error}
+    <div class="content-grid">
+      <FileTreePanel
+        {owner}
+        {repo}
+        {ref}
+        {path}
+        {entries}
+        onNavigateTo={navigateToPath}
+        onNavigateUp={navigateUp}
+      />
+      <RecentCommitsPanel {owner} {repo} {ref} {commits} />
+    </div>
 
-  <!-- README rendering (at repo root) -->
-  {#if !path}
-    <ReadmeSection content={readmeContent} loading={readmeLoading} />
+    <!-- README rendering (at repo root) -->
+    {#if !path}
+      <ReadmeSection content={readmeContent} loading={readmeLoading} resolveLink={(href) => resolveRepoDocumentLink(href, owner, repo, ref)} />
+    {/if}
   {/if}
 {/if}
 

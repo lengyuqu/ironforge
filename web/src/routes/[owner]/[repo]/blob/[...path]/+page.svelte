@@ -10,7 +10,7 @@
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { toErrorMessage } from '$lib/utils/error';
-  import { buildTreeHref } from '$lib/utils/repoUrls';
+  import { buildTreeHref, resolveRepoDocumentLink } from '$lib/utils/repoUrls';
   import type { BlobContent } from '$lib/types/entities';
   import BlobBreadcrumb from '$lib/components/repo/BlobBreadcrumb.svelte';
   import BlobFileHeader from '$lib/components/repo/BlobFileHeader.svelte';
@@ -38,7 +38,8 @@
 
   let isMarkdown = $derived(/\.(md|markdown)$/i.test(filePath));
   let isText = $derived(Boolean(blobData && !blobData.is_binary && blobData.encoding === 'utf-8'));
-  let canEdit = $derived(Boolean(isText && blobData && blobData.size <= MAX_EDITABLE_SIZE));
+  let onTag = $derived(ref.startsWith('refs/tags/'));
+  let canEdit = $derived(Boolean(!onTag && isText && blobData && blobData.size <= MAX_EDITABLE_SIZE));
   let lineCount = $derived(isText && blobData ? blobData.content.split('\n').length : 0);
 
   $effect(() => {
@@ -112,6 +113,7 @@
     {lineCount}
     size={blobData.size}
     {canEdit}
+    canDelete={!onTag}
     {viewMode}
     sha={blobData.sha}
     blameActive={blameMode}
@@ -141,7 +143,8 @@
   {#if blameMode && isText}
     <BlobBlameView {owner} {repo} {ref} {filePath} />
   {:else}
-    <BlobContentView blob={blobData} {filePath} {isText} {isMarkdown} {viewMode} />
+    <BlobContentView blob={blobData} {filePath} {isText} {isMarkdown} {viewMode}
+      resolveLink={(href) => resolveRepoDocumentLink(href, owner, repo, ref, filePath)} />
   {/if}
 {/if}
 

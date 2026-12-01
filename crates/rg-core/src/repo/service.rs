@@ -510,6 +510,7 @@ pub async fn create_repo_with_opts(
     repo_root: &std::path::Path,
 ) -> CoreResult<rg_db::entities::repository::Model> {
     let default_branch = opts.default_branch.as_deref().unwrap_or("main");
+    validate_branch_name(default_branch)?;
     let owner_id = opts.owner_id;
     let name = &opts.name;
     // Agents own nothing: a repository belongs to a person or an organization.
@@ -574,6 +575,13 @@ pub async fn create_repo_with_opts(
         gix::create::Options::default(),
     )
     .with_context(|| format!("gix init --bare failed for {:?}", git_path))?;
+    // A first push to a custom default branch must make the newly created
+    // repository browsable and cloneable without specifying a branch.
+    std::fs::write(
+        git_path.join("HEAD"),
+        format!("ref: refs/heads/{default_branch}\n"),
+    )
+    .context("could not set the initial default branch")?;
 
     // A template carries the files, so it replaces `auto_init` rather than
     // stacking on top of it.

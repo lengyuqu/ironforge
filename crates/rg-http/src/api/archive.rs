@@ -108,10 +108,27 @@ pub async fn download_archive(
         Err(e) => return AppError::internal(e.to_string()).into_response(),
     };
 
-    // Truncate by chars (not bytes) so a short ref like `main` or a
-    // multi-byte ref name cannot panic on a non-char-boundary byte slice.
-    let short: String = sha.chars().take(7).collect();
-    let filename = format!("{}-{}.{}", name, short, ext);
+    let label = sha
+        .strip_prefix("refs/tags/")
+        .or_else(|| sha.strip_prefix("refs/heads/"))
+        .unwrap_or(&sha);
+    let length = if matches!(label.len(), 40 | 64) && label.bytes().all(|b| b.is_ascii_hexdigit()) {
+        7
+    } else {
+        64
+    };
+    let label: String = label
+        .chars()
+        .take(length)
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let filename = format!("{}-{}.{}", name, label, ext);
 
     (
         StatusCode::OK,

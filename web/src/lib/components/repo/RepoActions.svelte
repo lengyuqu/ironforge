@@ -14,9 +14,10 @@
     repo: string;
     starsCount?: number;
     defaultBranch?: string;
+    selectedRef?: string;
   }
 
-  let { owner, repo, starsCount = 0, defaultBranch }: Props = $props();
+  let { owner, repo, starsCount = 0, defaultBranch, selectedRef }: Props = $props();
 
   type WatchState = 'not_watching' | 'watching' | 'ignoring';
 
@@ -291,7 +292,7 @@
       <span class="label">{t('repo.code')}</span>
       <span class="caret" aria-hidden="true"><Icon name="chevron-down" size={13} /></span>
     </button>
-    <CloneModal owner={owner} repo={repo} archiveRef={archiveRef} open={showClone} onClose={() => (showClone = false)} />
+    <CloneModal owner={owner} repo={repo} archiveRef={selectedRef || archiveRef} open={showClone} onClose={() => (showClone = false)} />
   </div>
 </div>
 

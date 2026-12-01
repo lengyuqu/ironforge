@@ -77,12 +77,16 @@ describe('ReleaseCard.svelte', () => {
 
     expect(screen.getByText('releases.browse_files').closest('a')).toHaveAttribute(
       'href',
-      '/alice/demo?ref=v1.2.0'
+      '/alice/demo?ref=refs%2Ftags%2Fv1.2.0'
     );
     expect(screen.getByText('releases.edit').closest('a')).toHaveAttribute(
       'href',
       '/alice/demo/releases/edit/11'
     );
+    expect(screen.getByRole('link', { name: 'releases.source_zip' }).getAttribute('href'))
+      .toMatch(/\/archive\/refs%2Ftags%2Fv1\.2\.0\.zip$/);
+    expect(screen.getByRole('link', { name: 'releases.source_targz' }).getAttribute('href'))
+      .toMatch(/\/archive\/refs%2Ftags%2Fv1\.2\.0\.tar\.gz$/);
   });
 
   it('downloads assets through the API and toasts on failure', async () => {

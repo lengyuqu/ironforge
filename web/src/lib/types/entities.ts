@@ -131,6 +131,7 @@ export interface RepoInfo {
   created_at: string;
   /** Optional in older responses; treat absence as false. */
   is_template?: boolean;
+  settings_version?: string | null;
 }
 
 export interface RepoTreeEntry {

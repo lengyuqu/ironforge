@@ -407,7 +407,7 @@
     "code": "代码",
     "copy_clone_url": "复制 URL 到剪贴板",
     "download_zip": "下载 ZIP",
-    "select_branch": "选择分支",
+    "select_branch": "切换分支或标签",
     "new_file": "新建文件",
     "edit_file": "编辑文件",
     "editor": {
@@ -492,6 +492,10 @@
       "existing": "已有仓库？"
     },
     "browser": {
+      "search_refs": "搜索分支或 Git 标签",
+      "branches": "分支",
+      "tags": "Git 标签",
+      "no_matching_refs": "没有匹配的分支或标签",
       "branch": "分支",
       "default_branch": "（默认）",
       "recent_commits": "最近提交",
@@ -933,6 +937,8 @@
     "keyboard_hint": "提示：按 Ctrl+K 聚焦搜索框"
   },
   "releases": {
+    "source_zip": "源代码（ZIP）",
+    "source_targz": "源代码（TAR.GZ）",
     "title": "发布",
     "new": "新发布",
     "no_releases": "暂无发布。",
@@ -1031,6 +1037,8 @@
       "empty": "暂无受保护的标签规则。"
     },
     "repository_info": {
+      "default_branch": "默认分支",
+      "saved": "仓库设置已保存。",
       "title": "仓库信息",
       "name": "名称",
       "description": "描述",

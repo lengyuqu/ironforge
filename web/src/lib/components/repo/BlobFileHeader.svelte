@@ -16,6 +16,7 @@
     lineCount: number;
     size: number;
     canEdit: boolean;
+    canDelete?: boolean;
     viewMode: 'rendered' | 'source';
     sha?: string;
     blameActive?: boolean;
@@ -34,6 +35,7 @@
     lineCount,
     size,
     canEdit,
+    canDelete = true,
     viewMode,
     sha,
     blameActive = false,
@@ -130,9 +132,11 @@
         {t('repo.edit_file')}
       </span>
     {/if}
-    <button type="button" class="btn-outline btn-sm danger" onclick={onToggleDelete}>
-      {t('repo.blob.delete_file')}
-    </button>
+    {#if canDelete}
+      <button type="button" class="btn-outline btn-sm danger" onclick={onToggleDelete}>
+        {t('repo.blob.delete_file')}
+      </button>
+    {/if}
   </div>
 </div>
 
