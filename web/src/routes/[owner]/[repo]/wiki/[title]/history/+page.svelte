@@ -1,220 +1,210 @@
 <script lang="ts">
-  import { toErrorMessage } from '$lib/utils/error';
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
+  import { wiki } from '$lib/api/wiki';
+  import EmptyState from '$lib/components/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
-  import EmptyState from '$lib/components/EmptyState.svelte';
-  import { page } from '$app/state';
-  import { wiki } from '$lib/api/client.svelte';
-  import type { WikiRevision } from '$lib/types/entities';
+  import Pagination from '$lib/components/Pagination.svelte';
+  import EditorDiffPane from '$lib/components/editor/EditorDiffPane.svelte';
   import { createT, formatDate } from '$lib/i18n';
+  import { getUser, isAuthReady } from '$lib/stores/auth.svelte';
+  import type { WikiRevision, WikiRevisionSummary } from '$lib/types/entities';
+  import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readPageParam, readPositiveIntParam } from '$lib/utils/urlQuery';
 
   const t = createT();
-  const historyLatest = createLatest();
-  const revisionLatest = createLatest();
+  const latest = createLatest();
+  const perPage = 20;
+  const scope = $derived({
+    owner: page.params.owner!,
+    repo: page.params.repo!,
+    title: page.params.title!,
+    viewer: getUser()?.id,
+  });
+  const scopeKey = $derived(JSON.stringify([scope.owner, scope.repo, scope.title, scope.viewer]));
+  const wikiPath = $derived(`/${encodeURIComponent(scope.owner)}/${encodeURIComponent(scope.repo)}/wiki/${encodeURIComponent(scope.title)}`);
+  const revisionId = $derived(readPositiveIntParam(page.url, 'revision'));
+  const compareId = $derived(readPositiveIntParam(page.url, 'compare'));
+  const request = $derived({
+    ...scope,
+    pageNumber: readPageParam(page.url),
+    revisionId,
+    compareId,
+    invalid: (page.url.searchParams.has('revision') && !revisionId)
+      || (page.url.searchParams.has('compare') && (!compareId || !revisionId || compareId === revisionId)),
+  });
+  const historyHref = $derived(buildQueryHref(page.url, { revision: null, compare: null }));
 
-  let owner = $derived(page.params.owner!);
-  let repo = $derived(page.params.repo!);
-  let title = $derived(page.params.title!);
-  let revisions = $state<WikiRevision[]>([]);
-  let currentRev = $state<WikiRevision | null>(null);
+  let revisions = $state<WikiRevisionSummary[]>([]);
+  let total = $state(0);
+  let revision = $state<WikiRevision | null>(null);
+  let comparison = $state<WikiRevision | null>(null);
+  let baseline = $state<WikiRevisionSummary | null>(null);
   let loading = $state(true);
   let error = $state('');
-  let viewingRev = $state(false);
 
   $effect(() => {
-    void loadHistory();
+    scopeKey;
+    baseline = null;
   });
 
-  async function loadHistory() {
-    const reqOwner = owner;
-    const reqRepo = repo;
-    const reqTitle = title;
-    revisionLatest.invalidate();
-    closeRevision();
-    const isCurrent = historyLatest.begin();
+  $effect(() => {
+    if (!isAuthReady()) return;
+    void load(request);
+    return latest.invalidate;
+  });
+
+  function revisionHref(id: number, compare?: number) {
+    return buildQueryHref(page.url, { revision: id, compare: compare ?? null });
+  }
+
+  function changePage(next: number, replaceState = false) {
+    return goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true, replaceState });
+  }
+
+  async function load({ owner, repo, title, pageNumber, revisionId, compareId, invalid }: typeof request) {
+    const current = latest.begin();
+    const options = { signal: current.signal };
+    revision = null;
+    comparison = null;
+    revisions = [];
+    error = '';
+    loading = true;
     try {
-      loading = true;
-      error = '';
-      const list = await wiki.listRevisions(reqOwner, reqRepo, reqTitle);
-      if (!isCurrent()) return;
-      revisions = list;
-    } catch (e) {
-      if (!isCurrent()) return;
-      error = toErrorMessage(e, t('common.unknown_error'));
-    } finally {
-      if (isCurrent()) {
-        loading = false;
+      if (invalid) {
+        error = t('wiki.invalid_revision_selection');
+        return;
       }
-    }
-  }
-
-  async function viewRevision(rev: WikiRevision) {
-    const reqOwner = owner;
-    const reqRepo = repo;
-    const reqTitle = title;
-    const isCurrent = revisionLatest.begin();
-    try {
-      const data = await wiki.getRevision(reqOwner, reqRepo, reqTitle, rev.id);
-      if (!isCurrent()) return;
-      currentRev = data;
-      viewingRev = true;
+      if (revisionId) {
+        const [target, base] = await Promise.all([
+          wiki.getRevision(owner, repo, title, revisionId, options),
+          compareId ? wiki.getRevision(owner, repo, title, compareId, options) : null,
+        ]);
+        if (current()) {
+          revision = target;
+          comparison = base;
+        }
+        return;
+      }
+      const result = await wiki.listRevisionSummaries(owner, repo, title, pageNumber, perPage, options);
+      if (!current()) return;
+      if (pageNumber > result.pagination.total_pages) {
+        await changePage(result.pagination.total_pages, true);
+        return;
+      }
+      revisions = result.data;
+      total = result.pagination.total;
     } catch (e) {
-      if (!isCurrent()) return;
-      error = toErrorMessage(e, t('common.unknown_error'));
+      if (current()) error = toErrorMessage(e, t('errors.load_failed'));
+    } finally {
+      if (current()) loading = false;
     }
-  }
-
-  function closeRevision() {
-    viewingRev = false;
-    currentRev = null;
   }
 </script>
 
 <svelte:head>
-  <title>{t('wiki.history')} · {title} · {owner}/{repo} · IronForge</title>
+  <title>{t('wiki.history')} · {scope.title} · {scope.owner}/{scope.repo} · IronForge</title>
 </svelte:head>
 
-<div class="content">
-  <div class="header">
-    <div class="breadcrumb">
-      <a href={`/${owner}/${repo}/wiki`} class="link">{t('wiki.title')}</a>
-      <span class="sep">/</span>
-      <a href={`/${owner}/${repo}/wiki/${encodeURIComponent(title)}`} class="link">{title}</a>
-      <span class="sep">/</span>
-      <span class="current">{t('wiki.history')}</span>
-    </div>
-  </div>
-
-  {#if loading}
-    <LoadingState />
-  {:else if error}
-    <ErrorBanner message={error} />
-  {:else}
-    {#if viewingRev && currentRev}
-      <div class="revision-detail">
-        <div class="rev-meta">
-          <h3>{t('wiki.revision_title', { id: currentRev.id })}</h3>
-          <p class="rev-info">
-            {formatDate(currentRev.created_at)}
-            {#if currentRev.message}
-              &mdash; {currentRev.message}
-            {/if}
-          </p>
-          <button class="btn btn-secondary" onclick={closeRevision}>
-            {t('common.close')}
-          </button>
-        </div>
-        <div class="rev-content">
-          <pre class="wiki-content">{currentRev.content}</pre>
-        </div>
-      </div>
-    {:else}
-      <div class="revision-list">
-        <table class="rev-table">
-          <thead>
-            <tr>
-              <th>#</th>
-              <th>{t('wiki.revisionMessage')}</th>
-              <th>{t('common.date')}</th>
-              <th></th>
-            </tr>
-          </thead>
-          <tbody>
-            {#each revisions as rev, i}
-              <tr>
-                <td class="rev-id">r{revisions.length - i}</td>
-                <td class="rev-msg">
-                  {rev.message || t('wiki.noMessage')}
-                </td>
-                <td class="rev-date">{formatDate(rev.created_at)}</td>
-                <td class="rev-action">
-                  <button class="btn btn-sm" onclick={() => viewRevision(rev)}>
-                    {t('common.view')}
-                  </button>
-                </td>
-              </tr>
-            {/each}
-          </tbody>
-        </table>
-        {#if revisions.length === 0}
-          <EmptyState title={t('wiki.noRevisions')} />
-        {/if}
-      </div>
-    {/if}
+<nav class="breadcrumb" aria-label={t('wiki.history')}>
+  <a href={wikiPath}>{scope.title}</a>
+  {#if request.revisionId || request.invalid}
+    <a href={historyHref}>{t('wiki.back_to_history')}</a>
   {/if}
-</div>
+</nav>
+
+{#if loading}
+  <LoadingState />
+{:else if error}
+  <h1>{t('wiki.revision_history')}</h1>
+  <ErrorBanner message={error}>
+    {#if !request.invalid}
+      <button class="btn-outline btn-sm" type="button" onclick={() => load(request)}>{t('common.retry')}</button>
+    {/if}
+  </ErrorBanner>
+{:else if revision}
+  {#if comparison}
+    <h1>{t('wiki.comparison_title', { from: comparison.version, to: revision.version })}</h1>
+    <p class="context">
+      <a href={revisionHref(comparison.id)}>{t('wiki.view_numbered_revision', { version: comparison.version })}</a>
+      <a href={revisionHref(revision.id)}>{t('wiki.view_numbered_revision', { version: revision.version })}</a>
+    </p>
+    <div class="gh-card diff">
+      <EditorDiffPane
+        original={comparison.content}
+        current={revision.content}
+        changed={comparison.content !== revision.content}
+      />
+    </div>
+  {:else}
+    <h1>{t('wiki.revision_title', { id: revision.version })}</h1>
+    <p class="muted"><time datetime={revision.created_at}>{formatDate(revision.created_at)}</time></p>
+    {#if revision.message}<p>{revision.message}</p>{/if}
+    <pre class="gh-card snapshot">{revision.content}</pre>
+  {/if}
+{:else}
+  <h1>{t('wiki.revision_history')}</h1>
+  {#if baseline}
+    <div class="context" role="status">
+      <p>{t('wiki.baseline_selected', { version: baseline.version })}</p>
+      <button class="btn-outline btn-sm" type="button" onclick={() => (baseline = null)}>{t('common.cancel')}</button>
+    </div>
+  {/if}
+  {#if !revisions.length}
+    <EmptyState title={t('wiki.noRevisions')} />
+  {:else}
+    <ul class="gh-card history-list">
+      {#each revisions as entry (entry.id)}
+        <li>
+          <div class="revision-summary">
+            <div class="context">
+              <a href={revisionHref(entry.id)}>{t('wiki.revision_title', { id: entry.version })}</a>
+              <time class="muted" datetime={entry.created_at}>{formatDate(entry.created_at)}</time>
+            </div>
+            {#if entry.message}<p>{entry.message}</p>{/if}
+          </div>
+          <div class="context">
+            <button
+              class="btn-outline btn-sm"
+              type="button"
+              aria-label={t('wiki.set_numbered_baseline', { version: entry.version })}
+              aria-pressed={baseline?.id === entry.id}
+              onclick={() => (baseline = entry)}
+            >{t('wiki.set_baseline')}</button>
+            {#if baseline && baseline.id !== entry.id}
+              <a class="btn-primary btn-sm" href={revisionHref(entry.id, baseline.id)}
+                aria-label={t('wiki.compare_numbered_revision', { version: entry.version })}>
+                {t('wiki.compare')}
+              </a>
+            {/if}
+          </div>
+        </li>
+      {/each}
+    </ul>
+    <Pagination {total} page={request.pageNumber} {perPage} onPageChange={changePage} />
+  {/if}
+{/if}
 
 <style>
-  .content {
-    max-width: 900px;
-    margin: 0 auto;
-    padding: 1.5rem;
-  }
-  .header {
-    margin-bottom: 1.5rem;
-  }
-  .breadcrumb {
-    font-size: 0.9rem;
-    color: var(--text-secondary);
-  }
-  .breadcrumb a {
-    color: var(--accent);
-    text-decoration: none;
-  }
-  .breadcrumb a:hover { text-decoration: underline; }
-  .breadcrumb .sep { margin: 0 0.4rem; }
-  .breadcrumb .current { color: var(--text-primary); font-weight: 600; }
-
-  .rev-table {
-    width: 100%;
-    border-collapse: collapse;
-    font-size: 0.9rem;
-  }
-  .rev-table th {
-    text-align: left;
-    padding: 0.5rem 0.75rem;
-    border-bottom: 2px solid var(--border);
-    color: var(--text-secondary);
-    font-weight: 600;
-  }
-  .rev-table td {
-    padding: 0.5rem 0.75rem;
-    border-bottom: 1px solid var(--border);
-  }
-  .rev-id {
-    color: var(--text-secondary);
-    font-family: monospace;
-    width: 3rem;
-  }
-  .rev-msg { max-width: 400px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .rev-date { color: var(--text-secondary); width: 10rem; }
-
-  .revision-detail { margin-top: 1rem; }
-  .rev-meta {
-    background: var(--bg-secondary);
-    padding: 1rem;
-    border-radius: 8px;
-    margin-bottom: 1rem;
+  .breadcrumb, .context { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
+  .breadcrumb { margin-bottom: 16px; }
+  h1 { margin: 0 0 16px; }
+  .muted { color: var(--text-secondary); font-size: 13px; }
+  .history-list { padding: 0; list-style: none; }
+  .history-list li {
     display: flex;
     align-items: center;
-    gap: 1rem;
+    justify-content: space-between;
     flex-wrap: wrap;
+    gap: 8px 16px;
+    padding: 12px 16px;
   }
-  .rev-meta h3 { margin: 0; font-size: 1rem; }
-  .rev-info { margin: 0; color: var(--text-secondary); font-size: 0.85rem; }
-  .rev-content {
-    background: var(--bg-secondary);
-    padding: 1rem;
-    border-radius: 8px;
-    overflow-x: auto;
-  }
-  .wiki-content {
-    white-space: pre-wrap;
-    word-wrap: break-word;
-    font-family: inherit;
-    font-size: 0.9rem;
-    margin: 0;
-    line-height: 1.6;
-  }
+  .history-list li + li { border-top: 1px solid var(--border); }
+  .revision-summary { min-width: 0; overflow-wrap: anywhere; }
+  .revision-summary p { margin: 4px 0 0; }
+  button[aria-pressed='true'] { color: var(--accent); border-color: var(--accent); }
+  .snapshot { padding: 16px; white-space: pre-wrap; overflow-wrap: anywhere; }
+  .diff { overflow: hidden; }
 </style>

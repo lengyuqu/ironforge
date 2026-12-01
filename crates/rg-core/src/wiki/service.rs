@@ -233,6 +233,19 @@ pub async fn list_revisions(
     Ok(wiki_revision_ops::list_by_page(db, page.id).await?)
 }
 
+pub async fn list_revision_summaries(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    title: &str,
+    offset: u64,
+    limit: u64,
+) -> CoreResult<(Vec<wiki_revision_ops::RevisionSummary>, u64)> {
+    let page = get_page(db, repo_id, title)
+        .await?
+        .ok_or_else(|| CoreError::not_found(format!("wiki page '{}' not found", title)))?;
+    Ok(wiki_revision_ops::list_summaries_by_page(db, page.id, offset, limit).await?)
+}
+
 /// Get a revision only when it belongs to the named page in this repository.
 /// Missing pages and revisions, including revisions from another page or
 /// repository, all return None to avoid exposing their existence.

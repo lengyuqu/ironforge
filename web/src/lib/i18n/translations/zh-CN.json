@@ -978,8 +978,20 @@
     "revision_history": "修订历史",
     "no_revisions_hint": "暂无修订。每次编辑都会保存一个修订。",
     "restore_version": "恢复此版本",
+    "restored": "已恢复修订 #{version}。",
     "last_edited": "最后编辑于 {date}",
-    "revision_title": "修订 #{id}"
+    "revision_title": "修订 #{id}",
+    "compare_revisions": "对比修订",
+    "open_revision": "打开修订",
+    "back_to_history": "返回修订历史",
+    "comparison_title": "修订 #{from} 到 #{to}",
+    "view_numbered_revision": "查看修订 #{version}",
+    "baseline_selected": "已将修订 #{version} 设为基准。请选择另一个修订。",
+    "set_baseline": "设为对比基准",
+    "set_numbered_baseline": "将修订 #{version} 设为对比基准",
+    "compare": "对比",
+    "compare_numbered_revision": "与修订 #{version} 对比",
+    "invalid_revision_selection": "请选择有效的修订进行查看，或选择不同的两个修订进行对比。"
   },
   "pipeline": {
     "run": {

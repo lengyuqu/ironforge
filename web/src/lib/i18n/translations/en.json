@@ -978,8 +978,20 @@
     "revision_history": "Revision History",
     "no_revisions_hint": "No revisions yet. Revisions are saved on every edit.",
     "restore_version": "Restore this version",
+    "restored": "Revision #{version} restored.",
     "last_edited": "Last edited {date}",
-    "revision_title": "Revision #{id}"
+    "revision_title": "Revision #{id}",
+    "compare_revisions": "Compare revisions",
+    "open_revision": "Open revision",
+    "back_to_history": "Back to history",
+    "comparison_title": "Revision #{from} to #{to}",
+    "view_numbered_revision": "View revision #{version}",
+    "baseline_selected": "Comparing from revision #{version}. Choose another revision.",
+    "set_baseline": "Set as baseline",
+    "set_numbered_baseline": "Set revision #{version} as baseline",
+    "compare": "Compare",
+    "compare_numbered_revision": "Compare with revision #{version}",
+    "invalid_revision_selection": "Choose two distinct revisions for comparison."
   },
   "pipeline": {
     "run": {

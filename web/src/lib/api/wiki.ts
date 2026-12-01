@@ -1,5 +1,5 @@
-import { request } from './_base.svelte';
-import type { WikiPage, WikiPageSummary, WikiRevision } from '$lib/types/entities';
+import { request, qs, type PaginatedResponse, type RequestOptions } from './_base.svelte';
+import type { WikiPage, WikiPageSummary, WikiRevision, WikiRevisionSummary } from '$lib/types/entities';
 
 export const wiki = {
   list: (owner: string, repo: string) =>
@@ -26,6 +26,11 @@ export const wiki = {
     request<WikiRevision>(`/repos/${owner}/${repo}/wiki/${encodeURIComponent(title)}/revisions/${revId}`),
   listRevisions: (owner: string, repo: string, title: string) =>
     request<WikiRevision[]>(`/repos/${owner}/${repo}/wiki/${encodeURIComponent(title)}/history`),
-  getRevision: (owner: string, repo: string, title: string, revId: number) =>
-    request<WikiRevision>(`/repos/${owner}/${repo}/wiki/${encodeURIComponent(title)}/revisions/${revId}`),
+  listRevisionSummaries: (owner: string, repo: string, title: string, page: number, perPage: number, options?: RequestOptions) =>
+    request<PaginatedResponse<WikiRevisionSummary>>(
+      `/repos/${owner}/${repo}/wiki/${encodeURIComponent(title)}/history${qs({ summary: true, page, per_page: perPage })}`,
+      options,
+    ),
+  getRevision: (owner: string, repo: string, title: string, revId: number, options?: RequestOptions) =>
+    request<WikiRevision>(`/repos/${owner}/${repo}/wiki/${encodeURIComponent(title)}/revisions/${revId}`, options),
 };

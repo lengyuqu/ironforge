@@ -219,6 +219,8 @@ export interface WikiRevision {
   created_at: string;
 }
 
+export type WikiRevisionSummary = Pick<WikiRevision, 'id' | 'message' | 'author_id' | 'version' | 'created_at'>;
+
 export interface Board {
   id: number;
   repo_id: number | null;

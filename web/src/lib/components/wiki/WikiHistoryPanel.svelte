@@ -1,13 +1,21 @@
 <script lang="ts">
   import { confirmDialog } from '$lib/components/confirm.svelte';
+  import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
+  import Pagination from '$lib/components/Pagination.svelte';
   import { wiki } from '$lib/api/client.svelte';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
+  import { createLatest } from '$lib/utils/latest';
+  import { buildWikiHistoryHref } from '$lib/utils/repoUrls';
   import { createT, formatDate } from '$lib/i18n';
-  import type { WikiRevision } from '$lib/types/entities';
+  import type { WikiRevision, WikiRevisionSummary } from '$lib/types/entities';
 
   const t = createT();
+  const perPage = 10;
+  const historyLatest = createLatest();
+  const previewLatest = createLatest();
+  const restoreLatest = createLatest();
 
   let {
     owner,
@@ -23,56 +31,95 @@
     onRestored: () => void | Promise<void>;
   } = $props();
 
-  let revisions = $state<WikiRevision[]>([]);
+  const scope = $derived({ owner, repo, title });
+  let pageNumber = $state(1);
+  const query = $derived({ ...scope, pageNumber, currentVersion });
+  let revisions = $state<WikiRevisionSummary[]>([]);
+  let total = $state(0);
   let historyLoading = $state(true);
+  let historyError = $state('');
+  let openId = $state<number | null>(null);
   let viewingRevision = $state<WikiRevision | null>(null);
+  let previewError = $state('');
   let restoring = $state(false);
 
-  // Load history on mount; fall back to empty list on failure.
   $effect(() => {
-    const key = `${owner}/${repo}/${title}`;
-    historyLoading = true;
-    wiki
-      .history(owner, repo, title)
-      .then((revs) => {
-        revisions = revs;
-      })
-      .catch(() => {
-        revisions = [];
-      })
-      .finally(() => {
-        historyLoading = false;
-      });
+    scope;
+    pageNumber = 1;
+    restoring = false;
+    return restoreLatest.invalidate;
+  });
+
+  $effect(() => {
+    void loadHistory(query);
     return () => {
-      viewingRevision = null;
+      historyLatest.invalidate();
+      previewLatest.invalidate();
     };
   });
 
-  async function viewRevision(rev: WikiRevision) {
-    if (viewingRevision?.id === rev.id) {
-      viewingRevision = null;
-      return;
-    }
+  async function loadHistory({ owner, repo, title, pageNumber: page }: typeof query) {
+    const current = historyLatest.begin();
+    previewLatest.invalidate();
+    openId = null;
+    viewingRevision = null;
+    previewError = '';
+    historyLoading = true;
+    historyError = '';
     try {
-      const full = await wiki.revision(owner, repo, title, rev.id);
-      viewingRevision = full;
-    } catch {
-      viewingRevision = rev;
+      const result = await wiki.listRevisionSummaries(owner, repo, title, page, perPage, { signal: current.signal });
+      if (!current()) return;
+      if (page > result.pagination.total_pages) {
+        pageNumber = result.pagination.total_pages;
+        return;
+      }
+      revisions = result.data;
+      total = result.pagination.total;
+    } catch (e) {
+      if (current()) historyError = toErrorMessage(e, t('errors.load_failed'));
+    } finally {
+      if (current()) historyLoading = false;
     }
   }
 
-  async function restoreRevision(rev: WikiRevision) {
-    if (!(await confirmDialog({ variant: 'danger', message: t('confirm.wiki_restore', { version: rev.version }) }))) return;
+  async function viewRevision(id: number) {
+    if (restoring) return;
+    const current = previewLatest.begin();
+    openId = openId === id ? null : id;
+    viewingRevision = null;
+    previewError = '';
+    if (openId === null) return;
+    try {
+      const full = await wiki.getRevision(owner, repo, title, id, { signal: current.signal });
+      if (current()) viewingRevision = full;
+    } catch (e) {
+      if (current()) previewError = toErrorMessage(e, t('errors.load_failed'));
+    }
+  }
+
+  async function restoreRevision(revision: WikiRevision) {
+    if (restoring) return;
+    const current = restoreLatest.begin();
+    const { owner, repo, title, currentVersion } = query;
     restoring = true;
     try {
-      await wiki.update(owner, repo, title, viewingRevision?.content ?? rev.content, currentVersion);
-      toast.success(`Version ${rev.version} restored`);
+      const confirmed = await confirmDialog({
+        variant: 'danger',
+        title: t('wiki.restore_version'),
+        message: t('confirm.wiki_restore', { version: revision.version }),
+        confirmLabel: t('wiki.restore_version'),
+      });
+      if (!confirmed || !current()) return;
+      await wiki.update(owner, repo, title, revision.content, currentVersion);
+      if (!current()) return;
+      toast.success(t('wiki.restored', { version: revision.version }));
+      openId = null;
       viewingRevision = null;
       await onRestored();
     } catch (e) {
-      toast.error(toErrorMessage(e, t('errors.update_failed')));
+      if (current()) toast.error(toErrorMessage(e, t('errors.update_failed')));
     } finally {
-      restoring = false;
+      if (current()) restoring = false;
     }
   }
 </script>
@@ -81,29 +128,42 @@
   <h3>{t('wiki.revision_history')}</h3>
   {#if historyLoading}
     <LoadingState compact />
+  {:else if historyError}
+    <ErrorBanner message={historyError}>
+      <button class="btn-outline btn-sm" type="button" onclick={() => loadHistory(query)}>{t('common.retry')}</button>
+    </ErrorBanner>
   {:else if revisions.length === 0}
     <p class="text-secondary">{t('wiki.no_revisions_hint')}</p>
   {:else}
     <div class="revision-list">
-      {#each revisions as rev}
-        <div class="revision-item" class:expanded={viewingRevision?.id === rev.id}>
-          <button class="revision-header" onclick={() => viewRevision(rev)}>
+      {#each revisions as rev (rev.id)}
+        <div class="revision-item" class:expanded={openId === rev.id}>
+          <button class="revision-header" type="button" aria-expanded={openId === rev.id}
+            disabled={restoring} onclick={() => viewRevision(rev.id)}>
             <span class="rev-version">v{rev.version}</span>
             <span class="rev-msg">{rev.message || t('wiki.noMessage')}</span>
             <span class="rev-date">{formatDate(rev.created_at)}</span>
-            <span class="rev-arrow">{viewingRevision?.id === rev.id ? '▲' : '▼'}</span>
+            <span class="rev-arrow" aria-hidden="true">{openId === rev.id ? '▲' : '▼'}</span>
           </button>
-          {#if viewingRevision?.id === rev.id}
+          {#if openId === rev.id}
             <div class="revision-content">
-              <pre class="rev-preview">{viewingRevision.content}</pre>
-              <button class="btn-primary btn-sm" disabled={restoring} onclick={() => restoreRevision(rev)}>
-                {t('wiki.restore_version')}
-              </button>
+              {#if previewError}<ErrorBanner message={previewError} />
+              {:else if viewingRevision}
+                {@const snapshot = viewingRevision}
+                <pre class="rev-preview">{snapshot.content}</pre>
+                <button class="btn-primary btn-sm" type="button" disabled={restoring} onclick={() => restoreRevision(snapshot)}>
+                  {t('wiki.restore_version')}
+                </button>
+                <a class="btn-outline btn-sm" href={buildWikiHistoryHref(owner, repo, title, rev.id)}>
+                  {t('wiki.open_revision')}
+                </a>
+              {:else}<LoadingState compact />{/if}
             </div>
           {/if}
         </div>
       {/each}
     </div>
+    <Pagination {total} page={pageNumber} {perPage} onPageChange={(next) => { if (!restoring) pageNumber = next; }} />
   {/if}
 </div>
 

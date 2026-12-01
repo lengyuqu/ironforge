@@ -206,7 +206,29 @@ async fn test_wiki_revision_history() {
         .await
         .unwrap();
     let revs2: serde_json::Value = resp.json().await.unwrap();
-    assert_eq!(revs2.as_array().unwrap().len(), 2, "expected 2 revisions");
+    let revisions = revs2.as_array().unwrap();
+    assert_eq!(revisions.len(), 2, "expected 2 revisions");
+
+    let url = format!("{base}/api/v1/repos/{owner}/{repo}/wiki/Changelog/history");
+    for (index, revision) in revisions.iter().enumerate() {
+        let summary: serde_json::Value = client
+            .get(format!("{url}?summary=true&page={}&per_page=1", index + 1))
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(summary["pagination"]["total"], 2);
+        let rows = summary["data"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["id"], revision["id"]);
+        assert_eq!(rows[0]["version"], revision["version"]);
+        assert_eq!(rows[0]["message"], revision["message"]);
+        assert!(rows[0].get("content").is_none());
+    }
 }
 
 #[tokio::test]
@@ -316,6 +338,13 @@ async fn test_revision_must_belong_to_authorized_repository_and_page() {
         .await
         .unwrap();
     let id = revisions[0]["id"].as_i64().unwrap();
+    let denied_summary = client
+        .get(format!("{private}/Secret/history?summary=true"))
+        .bearer_auth(&visitor_token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(denied_summary.status(), 403);
     let response = client
         .get(format!("{private}/Secret/revisions/{id}"))
         .bearer_auth(&owner_token)

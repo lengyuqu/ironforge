@@ -1,6 +1,11 @@
 // Shared repo URL builders — keep tree/blob/commit links consistent between
 // the repo overview page and its sub-components.
 
+export function buildWikiHistoryHref(owner: string, repo: string, title: string, revision?: number): string {
+  const path = `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/wiki/${encodeURIComponent(title)}/history`;
+  return revision === undefined ? path : `${path}?revision=${revision}`;
+}
+
 /** Serialize ref/path into a query string (with leading '?' when non-empty). */
 export function buildRepoQuery(ref: string, path: string): string {
   const params = new URLSearchParams();
