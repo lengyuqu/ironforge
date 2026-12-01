@@ -33,6 +33,7 @@ pub struct PaginatedRepoResponse {
         crate::api::users::me,
         crate::api::dashboard::my_work,
         crate::api::dashboard::my_milestones,
+        crate::api::dashboard::my_repositories,
         crate::api::users::get_user,
         crate::api::users::list_tokens,
         crate::api::users::create_token,

@@ -271,6 +271,16 @@
     "back_to_login": "返回登录"
   },
   "dashboard": {
+    "saved": {
+      "title": "收藏与关注",
+      "starred": "已收藏",
+      "watching": "关注中",
+      "search": "仓库名或所有者/仓库名",
+      "clear": "清空搜索",
+      "no_results": "没有符合搜索条件的仓库。",
+      "empty_starred": "你还没有收藏任何仓库。",
+      "empty_watching": "你还没有关注任何仓库。"
+    },
     "milestones": {
       "title": "工作台里程碑",
       "search": "里程碑标题或所有者/仓库名",

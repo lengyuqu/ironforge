@@ -271,6 +271,16 @@
     "back_to_login": "Back to Login"
   },
   "dashboard": {
+    "saved": {
+      "title": "Saved repositories",
+      "starred": "Starred",
+      "watching": "Watching",
+      "search": "Repository name or owner/repository",
+      "clear": "Clear search",
+      "no_results": "No saved repositories match this search.",
+      "empty_starred": "You haven’t starred any repositories yet.",
+      "empty_watching": "You aren’t watching any repositories yet."
+    },
     "milestones": {
       "title": "Workspace milestones",
       "search": "Milestone title or owner/repository",

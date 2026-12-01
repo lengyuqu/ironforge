@@ -97,7 +97,10 @@
   <div class="dashboard-header">
     <h1>{t('dashboard.title')}</h1>
     <div class="dashboard-actions">
-      {#if user}<a href="/dashboard/milestones" class="btn-outline">{t('dashboard.milestones.title')}</a>{/if}
+      {#if user}
+        <a href="/dashboard/repositories" class="btn-outline">{t('dashboard.saved.title')}</a>
+        <a href="/dashboard/milestones" class="btn-outline">{t('dashboard.milestones.title')}</a>
+      {/if}
       <button class="btn-primary" onclick={() => showCreate = !showCreate}>
         + {t('dashboard.new_repo')}
       </button>

@@ -3,7 +3,7 @@
 use anyhow::{Context, Result};
 use chrono::Utc;
 use sea_orm::{
-    sea_query::{Expr, Query, SimpleExpr},
+    sea_query::{Expr, Func, LikeExpr, Query, SimpleExpr},
     ActiveValue::Set,
     *,
 };
@@ -284,6 +284,21 @@ pub(super) fn repository_namespace() -> SimpleExpr {
     .into()
 }
 
+fn repository_name_matches(namespace: SimpleExpr, text: &str) -> Condition {
+    let contains = |expr: SimpleExpr, value: &str| {
+        Expr::expr(Func::lower(expr)).like(LikeExpr::new(super::like_pattern(value)).escape('!'))
+    };
+    let name = Expr::col((RepoEntity, repository::Column::Name)).into();
+    match text.split_once('/') {
+        Some((owner, repo)) => Condition::all()
+            .add(contains(namespace, owner.trim()))
+            .add(contains(name, repo.trim())),
+        None => Condition::any()
+            .add(contains(namespace, text))
+            .add(contains(name, text)),
+    }
+}
+
 /// List live repositories for the site administrator's inventory.
 /// `namespace` comes from the organization for its repos, even when a different
 /// user created the repository. Unresolved owners still have an inventory row.
@@ -294,12 +309,6 @@ pub async fn list_inventory(
     offset: u64,
     limit: u64,
 ) -> Result<(Vec<RepositoryInventoryEntry>, u64)> {
-    use sea_orm::sea_query::{Func, LikeExpr};
-
-    fn contains(expr: SimpleExpr, query: &str) -> SimpleExpr {
-        Expr::expr(Func::lower(expr)).like(LikeExpr::new(super::like_pattern(query)).escape('!'))
-    }
-
     let namespace = repository_namespace();
     let mut base = RepoEntity::find()
         .join(JoinType::LeftJoin, repository::Relation::Owner.def())
@@ -309,16 +318,7 @@ pub async fn list_inventory(
         base = base.filter(repository::Column::IsPrivate.eq(is_private));
     }
     if let Some(query) = query {
-        let name = Expr::col((RepoEntity, repository::Column::Name)).into();
-        let matches = match query.split_once('/') {
-            Some((owner, repo)) => Condition::all()
-                .add(contains(namespace.clone(), owner.trim()))
-                .add(contains(name, repo.trim())),
-            None => Condition::any()
-                .add(contains(namespace.clone(), query))
-                .add(contains(name, query)),
-        };
-        base = base.filter(matches);
+        base = base.filter(repository_name_matches(namespace.clone(), query));
     }
 
     let total = base
@@ -517,6 +517,90 @@ pub(super) fn repository_read_visibility(readers: &[i64]) -> Condition {
         visible = visible.add(grants);
     }
     visible
+}
+
+#[derive(Clone, Copy, Default, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RepositoryCollection {
+    #[default]
+    Starred,
+    Watching,
+}
+
+#[derive(Debug, FromQueryResult, serde::Serialize)]
+pub struct SavedRepository {
+    pub id: i64,
+    pub namespace: String,
+    pub name: String,
+    pub description: Option<String>,
+    pub is_private: bool,
+    pub created_at: chrono::DateTime<Utc>,
+}
+
+/// Only page repositories that still belong to the collection and can be read.
+pub async fn list_repository_collection(
+    db: &DatabaseConnection,
+    actor: i64,
+    readers: &[i64],
+    collection: RepositoryCollection,
+    search: Option<&str>,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<SavedRepository>, u64)> {
+    use crate::entities::{repo_star, repo_watch};
+    use repository::Column;
+
+    let selected = match collection {
+        RepositoryCollection::Starred => Query::select()
+            .column(repo_star::Column::RepoId)
+            .from(repo_star::Entity)
+            .and_where(repo_star::Column::UserId.eq(actor))
+            .to_owned(),
+        RepositoryCollection::Watching => Query::select()
+            .column(repo_watch::Column::RepoId)
+            .from(repo_watch::Entity)
+            .and_where(repo_watch::Column::UserId.eq(actor))
+            .and_where(repo_watch::Column::WatchState.eq("watching"))
+            .to_owned(),
+    };
+    let namespace = repository_namespace();
+    let mut base = RepoEntity::find()
+        .join(JoinType::LeftJoin, repository::Relation::Owner.def())
+        .join(JoinType::LeftJoin, repository::Relation::Organization.def())
+        .filter(Column::DeletedAt.is_null())
+        .filter(Expr::expr(namespace.clone()).is_not_null())
+        .filter(repository_read_visibility(readers))
+        .filter(Column::Id.in_subquery(selected));
+    if let Some(search) = search {
+        base = base.filter(repository_name_matches(namespace.clone(), search));
+    }
+    let total = base
+        .clone()
+        .count(db)
+        .await
+        .context("db: count saved repositories")?;
+    if offset >= total {
+        return Ok((Vec::new(), total));
+    }
+    let repositories = base
+        .select_only()
+        .columns([
+            Column::Id,
+            Column::Name,
+            Column::Description,
+            Column::IsPrivate,
+            Column::CreatedAt,
+        ])
+        .column_as(namespace, "namespace")
+        .order_by_desc(Column::UpdatedAt)
+        .order_by_desc(Column::Id)
+        .offset(offset)
+        .limit(limit)
+        .into_model::<SavedRepository>()
+        .all(db)
+        .await
+        .context("db: list saved repositories")?;
+    Ok((repositories, total))
 }
 
 /// List forks readable by the viewer. For a private fork all supplied readers

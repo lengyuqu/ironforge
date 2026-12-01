@@ -10,6 +10,7 @@ use axum::{
 use rg_db::entities::{
     issue, issue_assignee, pipeline, pr_review, pr_reviewer_request, pull_request,
 };
+use rg_db::ops::repo_ops::{self, RepositoryCollection};
 use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
@@ -33,6 +34,66 @@ pub struct DashboardWork {
     assigned_issues: Vec<WorkItem>,
     requested_reviews: Vec<WorkItem>,
     failed_runs: Vec<WorkItem>,
+}
+
+#[derive(Deserialize)]
+pub struct SavedRepositoriesQuery {
+    #[serde(default)]
+    collection: RepositoryCollection,
+    q: Option<String>,
+    #[serde(flatten)]
+    pagination: PaginationParams,
+}
+
+#[utoipa::path(
+    get,
+    path = "/users/me/repositories",
+    tag = "Users",
+    params(
+        ("collection" = Option<String>, Query, description = "starred (default) or watching"),
+        ("q" = Option<String>, Query, description = "Search by repository name or owner/repository"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
+    ),
+    responses(
+        (status = 200, description = "Readable repositories in the current account's collection", body = serde_json::Value),
+        (status = 401, description = "Authentication required"),
+    ),
+)]
+pub async fn my_repositories(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    QueryParams(query): QueryParams<SavedRepositoriesQuery>,
+) -> Result<impl axum::response::IntoResponse, AppError> {
+    let actor = super::auth::extract_user_id(&headers, &state.jwt_secret)
+        .ok_or_else(|| AppError::unauthorized("authentication required"))?;
+    let search = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty());
+    if search.is_some_and(|text| text.chars().count() > 200) {
+        return Err(AppError::bad_request(
+            "repository search must be at most 200 characters",
+        ));
+    }
+    let pagination = query.pagination.clamp();
+    let limit = pagination.limit();
+    let readers = rg_core::repo::service::private_repo_readers(&state.db, Some(actor)).await?;
+    let (repositories, total) = repo_ops::list_repository_collection(
+        &state.db,
+        actor,
+        &readers,
+        query.collection,
+        search,
+        (pagination.page - 1).saturating_mul(limit),
+        limit,
+    )
+    .await?;
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(PaginatedResponse::new(repositories, &pagination, total)),
+    ))
 }
 
 #[derive(Default, Deserialize)]

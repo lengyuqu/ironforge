@@ -109,7 +109,15 @@ export interface RepoListEntry {
   updated_at: string;
 }
 
+export type RepositoryCollection = 'starred' | 'watching';
+
+export type SavedRepository = Pick<RepoListEntry, 'id' | 'name' | 'description' | 'is_private' | 'created_at'> & {
+  namespace: string;
+};
+
 export const repos = {
+  saved: (collection: RepositoryCollection, options: { q?: string; page?: number; per_page?: number }, signal?: AbortSignal) =>
+    request<PaginatedResponse<SavedRepository>>(`/users/me/repositories${qs({ collection, ...options })}`, { signal }),
   list: (owner: string, page?: number, perPage?: number) =>
     request<PaginatedResponse<RepoListEntry>>(
       `/repos/${owner}${qs({ page, per_page: perPage })}`
