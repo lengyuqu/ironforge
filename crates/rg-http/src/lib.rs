@@ -963,6 +963,10 @@ fn build_routes(
             get(api::pulls::get_diff),
         )
         .route(
+            "/repos/{owner}/{name}/pulls/{number}/commits",
+            get(api::pr_commits::get_pr_commits),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls/{number}/merge",
             post(api::pulls::merge_pr),
         )

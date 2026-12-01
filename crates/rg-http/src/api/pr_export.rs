@@ -96,21 +96,10 @@ pub async fn export_pr(
 
     // The base branch tip when the pull request was opened, from its immutable
     // "opened" event. Pull requests opened before it was recorded have none.
-    let base_sha_when_opened = rg_db::ops::pr_event_ops::list_by_pr(&state.db, pr.id)
+    let base_sha_when_opened = rg_db::ops::pr_event_ops::opening_base_sha(&state.db, pr.id)
         .await
         .ok()
-        .and_then(|events| {
-            events
-                .into_iter()
-                .find(|event| event.event_type == "pull_request_opened")
-        })
-        .and_then(|event| serde_json::from_str::<Value>(&event.metadata).ok())
-        .and_then(|metadata| {
-            metadata
-                .get("base_sha")
-                .and_then(Value::as_str)
-                .map(str::to_string)
-        });
+        .flatten();
 
     let (body, body_cut) = clip(pr.body.as_deref().unwrap_or(""));
     let (title, _) = clip(&pr.title);

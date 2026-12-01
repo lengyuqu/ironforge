@@ -831,11 +831,18 @@
     "title": "Pull Requests",
     "tabs": {
       "conversation": "Conversation",
+      "commits": "Commits",
       "changes": "Changes",
       "reviews": "Reviews",
+      "sections": "Pull request sections",
       "open": "Open",
       "closed": "Closed",
       "merged": "Merged"
+    },
+    "commit_list": {
+      "empty": "No commits in this range.",
+      "changed": "The pull request revisions have changed. Reload the commit list to continue.",
+      "reload": "Reload commits"
     },
     "new": "New Pull Request",
     "create_form": {

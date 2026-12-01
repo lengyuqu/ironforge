@@ -282,6 +282,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/pulls/comments/{comment_id}/assets/{attachment_id}").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/export").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/diff").idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/commits").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/merge").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/merge-readiness").idem(),
     // Writes the head branch. Not `.open()` and not `.checked()`: a token

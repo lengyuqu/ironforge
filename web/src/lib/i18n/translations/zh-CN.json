@@ -831,11 +831,18 @@
     "title": "拉取请求",
     "tabs": {
       "conversation": "对话",
+      "commits": "提交",
       "changes": "变更",
       "reviews": "审查",
+      "sections": "拉取请求导航",
       "open": "开放",
       "closed": "已关闭",
       "merged": "已合并"
+    },
+    "commit_list": {
+      "empty": "这个范围内没有提交。",
+      "changed": "拉取请求的版本已更新，请重新加载提交清单。",
+      "reload": "重新加载提交"
     },
     "new": "新建拉取请求",
     "create_form": {

@@ -1148,39 +1148,38 @@ fn get_commit_log(
             continue;
         };
 
-        let message = commit.message_raw().unwrap_or_default().to_string();
-        let first_line = message.lines().next().unwrap_or("").to_string();
-
-        let author = commit.author().unwrap_or_default();
-        let author_name = String::from_utf8_lossy(author.name).to_string();
-        let author_email = String::from_utf8_lossy(author.email).to_string();
-        // Signature time is "timestamp offset", e.g. "1700000000 +0000".
-        let timestamp = author
-            .time
-            .split_whitespace()
-            .next()
-            .unwrap_or("0")
-            .parse::<i64>()
-            .unwrap_or(0);
-        let author_date = chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp, 0)
-            .map(|dt| dt.to_rfc3339())
-            .unwrap_or_default();
-
-        log.commits.push(CommitEntry {
-            sha: commit_id.to_string(),
-            parents: commit
-                .parent_ids()
-                .map(|parent| parent.detach().to_string())
-                .collect(),
-            author_name,
-            author_email,
-            author_date,
-            message: first_line,
-            gpg_signature: None,
-        });
+        log.commits.push(commit_entry(&commit));
     }
 
     Ok(log)
+}
+
+pub(super) fn commit_entry(commit: &gix::Commit<'_>) -> CommitEntry {
+    let message = commit.message_raw().unwrap_or_default().to_string();
+    let author = commit.author().unwrap_or_default();
+    // Signature time is "timestamp offset", e.g. "1700000000 +0000".
+    let timestamp = author
+        .time
+        .split_whitespace()
+        .next()
+        .unwrap_or("0")
+        .parse::<i64>()
+        .unwrap_or(0);
+    let author_date = chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp, 0)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_default();
+    CommitEntry {
+        sha: commit.id.to_string(),
+        parents: commit
+            .parent_ids()
+            .map(|parent| parent.detach().to_string())
+            .collect(),
+        author_name: String::from_utf8_lossy(author.name).into_owned(),
+        author_email: String::from_utf8_lossy(author.email).into_owned(),
+        author_date,
+        message: message.lines().next().unwrap_or_default().to_owned(),
+        gpg_signature: None,
+    }
 }
 
 fn list_branch_names(repo_path: &std::path::Path) -> CoreResult<Vec<String>> {
