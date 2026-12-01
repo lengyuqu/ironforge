@@ -109,6 +109,8 @@ function filterPackagesByQuery(packages: PackageSummaryResponse[], query?: strin
 }
 
 export const packages = {
+  containerTags: (owner: string, repo: string, signal?: AbortSignal) =>
+    request<{ image: string; tags: string[] }>(`/repos/${owner}/${repo}/packages/container-tags`, { signal }),
   list: async (owner: string, repo: string, pkg_type?: string, page?: number, perPage?: number, query?: string) => {
     if (pkg_type) {
       const res = await request<PackageListByTypeResponse>(`/repos/${owner}/${repo}/packages/${encodeURIComponent(pkg_type)}/list`);

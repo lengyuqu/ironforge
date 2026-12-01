@@ -7,7 +7,7 @@
   import { repos } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
-  import { buildBlobHref } from '$lib/utils/repoUrls';
+  import { buildBlobHref, isBranchBrowseRef } from '$lib/utils/repoUrls';
 
   const t = createT();
   const latest = createLatest();
@@ -62,12 +62,13 @@
     error = '';
     blobData = null;
     try {
+      if (!isBranchBrowseRef(reqRef)) throw new Error(t('repo.blob.edit_unavailable'));
       const resolved = reqRef || (await repos.get(reqOwner, reqRepo)).default_branch;
       if (!isCurrent()) return;
       if (!resolved) throw new Error(t('repo.editor.branch_required'));
       const data = await repos.blob(reqOwner, reqRepo, reqPath, resolved);
       if (!isCurrent()) return;
-      branch = resolved;
+      branch = reqRef ? resolved.replace(/^refs\/heads\//, '') : resolved;
       blobData = data;
     } catch (err) {
       if (!isCurrent()) return;
@@ -80,7 +81,8 @@
   }
 
   async function saveFile(payload: { path: string; content: string; message: string; branch: string; sha?: string }) {
-    const destination = buildBlobHref(owner, repo, payload.branch, path);
+    const destinationRef = ref.startsWith('refs/heads/') ? `refs/heads/${payload.branch}` : payload.branch;
+    const destination = buildBlobHref(owner, repo, destinationRef, path);
     await repos.saveContent(owner, repo, path, {
       branch: payload.branch,
       content: payload.content,
@@ -108,7 +110,7 @@
     initialContent={blobData.content}
     initialSha={blobData.sha}
     {branch}
-    cancelHref={buildBlobHref(owner, repo, branch, path)}
+    cancelHref={buildBlobHref(owner, repo, ref || branch, path)}
     {disabledReason}
     onSave={saveFile}
   />

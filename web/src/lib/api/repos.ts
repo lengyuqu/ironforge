@@ -139,8 +139,8 @@ export const repos = {
   tree: (owner: string, repo: string, ref?: string, path?: string) => {
     return request<{ entries: RepoTreeEntry[] }>(`/repos/${owner}/${repo}/tree${qs({ ref, path })}`);
   },
-  blob: (owner: string, repo: string, path: string, ref?: string) => {
-    return request<BlobContent>(`/repos/${owner}/${repo}/blob/${encodeRepoPath(path)}${qs({ ref })}`);
+  blob: (owner: string, repo: string, path: string, ref?: string, options?: RequestOptions) => {
+    return request<BlobContent>(`/repos/${owner}/${repo}/blob/${encodeRepoPath(path)}${qs({ ref })}`, options);
   },
   blame: (owner: string, repo: string, path: string, ref?: string) => {
     return request<BlameResult>(`/repos/${owner}/${repo}/blame/${encodeRepoPath(path)}${qs({ ref })}`);
@@ -168,13 +168,16 @@ export const repos = {
     })}`, {
       method: 'DELETE',
     }),
-  log: (owner: string, repo: string, ref?: string, path?: string) => {
-    return request<{ commits: RepoCommitEntry[] }>(`/repos/${owner}/${repo}/log${qs({ ref, path })}`);
+  log: (owner: string, repo: string, ref?: string, path?: string,
+    { limit, offset, signal }: { limit?: number; offset?: number; signal?: AbortSignal } = {}) => {
+    return request<{ commits: RepoCommitEntry[]; commit_sha?: string | null; has_more?: boolean }>(
+      `/repos/${owner}/${repo}/log${qs({ ref, path, limit, offset })}`, { signal },
+    );
   },
-  branches: (owner: string, repo: string) =>
-    request<BranchRefResponse[]>(`/repos/${owner}/${repo}/branches`).then((branches) => branches.map(normalizeBranchRef)),
-  tags: (owner: string, repo: string) =>
-    request<TagRefResponse[]>(`/repos/${owner}/${repo}/tags`).then((tags) => tags.map(normalizeTagRef)),
+  branches: (owner: string, repo: string, options?: RequestOptions) =>
+    request<BranchRefResponse[]>(`/repos/${owner}/${repo}/branches`, options).then((branches) => branches.map(normalizeBranchRef)),
+  tags: (owner: string, repo: string, options?: RequestOptions) =>
+    request<TagRefResponse[]>(`/repos/${owner}/${repo}/tags`, options).then((tags) => tags.map(normalizeTagRef)),
   commitSignature: (owner: string, repo: string, sha: string) =>
     request<{ verified: boolean; signer_key: string | null; signer_name: string | null; signer_email: string | null; status: string }>(`/repos/${owner}/${repo}/commits/${sha}/signature`),
   star: (owner: string, repo: string) =>

@@ -66,7 +66,7 @@
       const [treeData, branchData, logData, repoData, tagData] = await Promise.allSettled([
         repos.tree(reqOwner, reqRepo, reqRef || undefined, reqPath || undefined),
         repos.branches(reqOwner, reqRepo),
-        repos.log(reqOwner, reqRepo, reqRef || undefined, reqPath || undefined),
+        repos.log(reqOwner, reqRepo, reqRef || undefined, reqPath || undefined, { limit: 5 }),
         repos.get(reqOwner, reqRepo),
         repos.tags(reqOwner, reqRepo),
       ]);
@@ -178,7 +178,7 @@
         onNavigateTo={navigateToPath}
         onNavigateUp={navigateUp}
       />
-      <RecentCommitsPanel {owner} {repo} {ref} {commits} />
+      <RecentCommitsPanel {owner} {repo} {ref} {path} {commits} />
     </div>
 
     <!-- README rendering (at repo root) -->

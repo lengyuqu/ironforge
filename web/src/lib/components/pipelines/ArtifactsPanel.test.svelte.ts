@@ -120,7 +120,7 @@ describe('ArtifactsPanel.svelte', () => {
     await fireEvent.click(await screen.findByText('Download'));
 
     await waitFor(() =>
-      expect(downloadApiFile).toHaveBeenCalledWith('/artifacts/9', 'dist.tar.gz')
+      expect(downloadApiFile).toHaveBeenCalledWith('/artifacts/9/download', 'dist.tar.gz')
     );
     await waitFor(() => expect(toastSuccess).toHaveBeenCalledWith('Download started'));
     expect(toastError).not.toHaveBeenCalled();

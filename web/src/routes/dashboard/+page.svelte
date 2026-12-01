@@ -12,6 +12,7 @@
   import { createLatest } from '$lib/utils/latest';
   import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
   import CreateRepoForm from '$lib/components/dashboard/CreateRepoForm.svelte';
+  import MyWork from '$lib/components/dashboard/MyWork.svelte';
   import RepoList from '$lib/components/dashboard/RepoList.svelte';
 
   const t = createT();
@@ -19,7 +20,8 @@
 
   type RepoListItem = { id: number; name: string; description: string | null; is_private: boolean; created_at: string };
 
-  let owner = $derived(getUser()?.username || '');
+  let user = $derived(getUser());
+  let owner = $derived(user?.username || '');
   let currentPage = $derived(readPageParam(page.url));
   let repoList = $state<RepoListItem[]>([]);
   let total = $state(0);
@@ -101,6 +103,10 @@
 
   {#if showCreate}
     <CreateRepoForm owner={owner} onCreated={handleCreated} onCancel={() => showCreate = false} />
+  {/if}
+
+  {#if user}
+    <MyWork userId={user.id} />
   {/if}
 
   {#if error}

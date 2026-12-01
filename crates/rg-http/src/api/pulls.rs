@@ -34,6 +34,66 @@ pub struct CreatePrRequest {
     pub dry_run: Option<bool>,
 }
 
+#[derive(Deserialize)]
+pub struct CompareBranchesQuery {
+    base: String,
+    head: String,
+}
+
+#[derive(Serialize)]
+pub struct CompareBranchesResponse {
+    #[serde(flatten)]
+    comparison: rg_core::pull_request::BranchComparison,
+    existing_open_pull_requests: Vec<i64>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/pulls/compare",
+    tag = "Pull Requests",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+        ("base" = String, Query, description = "Target branch in this repository"),
+        ("head" = String, Query, description = "Source branch in this repository"),
+    ),
+    responses(
+        (status = 200, description = "Commits, file changes and existing PRs", body = serde_json::Value),
+        (status = 400, description = "Invalid branch comparison"),
+        (status = 401, description = "Unauthorized"),
+        (status = 404, description = "Repository or branch not found"),
+    ),
+)]
+pub async fn compare_branches(
+    State(state): State<AppState>,
+    Path((owner, name)): Path<(String, String)>,
+    headers: axum::http::HeaderMap,
+    Query(query): Query<CompareBranchesQuery>,
+) -> Result<Json<CompareBranchesResponse>, AppError> {
+    let (repo, _) = require_authenticated_read(&state, &headers, &owner, &name).await?;
+    let namespace = rg_core::repo::service::repo_namespace(&state.db, &repo).await?;
+    let path = state
+        .repo_root
+        .join(namespace)
+        .join(format!("{}.git", repo.name));
+    let comparison = crate::api::repo_content::run_blocking(move || {
+        rg_core::pull_request::compare_branches(&path, &query.base, &query.head)
+    })
+    .await?;
+    let existing = rg_db::ops::pull_request_ops::find_open_by_branches(
+        &state.db,
+        repo.id,
+        &comparison.diff.head_branch,
+        &comparison.diff.base_branch,
+        None,
+    )
+    .await?;
+    Ok(Json(CompareBranchesResponse {
+        comparison,
+        existing_open_pull_requests: existing.into_iter().map(|pr| pr.number).collect(),
+    }))
+}
+
 /// Response returned when a pull request is updated.
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct UpdatedPrResponse {

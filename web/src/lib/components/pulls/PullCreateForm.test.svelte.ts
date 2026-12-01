@@ -10,12 +10,14 @@ vi.mock('$lib/i18n', () => ({
 }));
 
 const pullsCreate = vi.fn();
+const pullsCompare = vi.fn();
 const pullsTemplate = vi.fn();
 const reposBranches = vi.fn();
 const milestonesList = vi.fn();
 vi.mock('$lib/api/client.svelte', () => ({
   pulls: {
     create: (...a: unknown[]) => pullsCreate(...a),
+    compare: (...a: unknown[]) => pullsCompare(...a),
     template: (...a: unknown[]) => pullsTemplate(...a),
   },
   repos: {
@@ -39,7 +41,7 @@ const BRANCHES = [
 ];
 
 beforeEach(() => {
-  [pullsCreate, pullsTemplate, reposBranches, milestonesList].forEach((f) => f.mockReset());
+  [pullsCreate, pullsCompare, pullsTemplate, reposBranches, milestonesList].forEach((f) => f.mockReset());
   toastError.mockClear();
   pullsCreate.mockResolvedValue({ number: 7 });
   pullsTemplate.mockResolvedValue(undefined);
@@ -55,6 +57,41 @@ function headSelect(container: HTMLElement): HTMLSelectElement {
 }
 
 describe('PullCreateForm.svelte', () => {
+  it('compares a slash branch without submitting and clears the preview after a branch change', async () => {
+    reposBranches.mockResolvedValue([
+      ...BRANCHES,
+      { name: 'feature/docs', is_default: false },
+    ]);
+    pullsCompare.mockResolvedValue({
+      commits: [{ sha: 'a'.repeat(40), title: 'Add documentation' }],
+      commits_truncated: false,
+      existing_open_pull_requests: [12],
+      diff: {
+        base_branch: 'main',
+        head_branch: 'feature/docs',
+        files_changed: [{
+          path: 'docs.md', status: 'added', additions: 1, deletions: 0, patch: null,
+          lines: [{ kind: 'addition', content: 'A new line', old_line: null, new_line: 1 }],
+        }],
+        stats: { total_additions: 1, total_deletions: 0, files_changed: 1 },
+      },
+    });
+    const { container } = render(PullCreateForm, { owner: 'o', repo: 'r', onCreated: () => {}, onCancel: () => {} });
+    await screen.findAllByText('feature/docs');
+    await fireEvent.change(headSelect(container), { target: { value: 'feature/docs' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'pulls.compare.action' }));
+
+    expect(await screen.findByText(/Add documentation/)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '#12' })).toHaveAttribute('href', '/o/r/pulls/12');
+    expect(screen.getByText(/A new line/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'pulls.diff.add_comment' })).not.toBeInTheDocument();
+    expect(pullsCompare).toHaveBeenCalledWith('o', 'r', 'main', 'feature/docs', expect.any(AbortSignal));
+    expect(pullsCreate).not.toHaveBeenCalled();
+
+    await fireEvent.change(headSelect(container), { target: { value: 'feature' } });
+    expect(screen.queryByText(/Add documentation/)).not.toBeInTheDocument();
+  });
+
   it('renders the form with from/into branch selectors', async () => {
     render(PullCreateForm, { owner: 'o', repo: 'r', onCreated: () => {}, onCancel: () => {} });
     expect(screen.getByText('pulls.create_form.title')).toBeInTheDocument();

@@ -1,7 +1,7 @@
 <script lang="ts">
   // Recent commits panel — pure presentation: lists the latest commits with
   // links to the commit detail view.
-  import { buildCommitHref } from '$lib/utils/repoUrls';
+  import { buildCommitHref, buildHistoryHref } from '$lib/utils/repoUrls';
   import { createT, formatDate } from '$lib/i18n';
   import type { RepoCommitEntry } from '$lib/types/entities';
 
@@ -9,12 +9,14 @@
     owner: string;
     repo: string;
     ref: string;
+    path?: string;
     commits: RepoCommitEntry[];
   }
 
-  let { owner, repo, ref, commits }: Props = $props();
+  let { owner, repo, ref, path = '', commits }: Props = $props();
 
   const t = createT();
+  const historyPath = $derived(path ? `${path.replace(/\/+$/, '')}/` : '');
 </script>
 
 <div class="gh-card commits-panel">
@@ -29,6 +31,9 @@
       </div>
     </a>
   {/each}
+  {#if commits.length}
+    <a class="history-link" href={buildHistoryHref(owner, repo, ref, historyPath)}>{t('repo.browser.view_history')}</a>
+  {/if}
 </div>
 
 <style>
@@ -47,7 +52,11 @@
     color: inherit;
     text-decoration: none;
   }
-  .commit-item:last-child { border-bottom: none; }
+  .history-link {
+    display: inline-block;
+    margin-top: 8px;
+    font-size: 13px;
+  }
 
   .commit-msg {
     font-size: 13px;

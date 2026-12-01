@@ -30,6 +30,32 @@ export function buildBlobHref(owner: string, repo: string, ref: string, filePath
   return `/${owner}/${repo}/blob/${encodeRepoPath(filePath)}${buildRepoQuery(ref, '')}`;
 }
 
+/** A full object ID names an immutable revision in a browse URL. */
+export function isCommitRef(ref: string): boolean {
+  return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(ref);
+}
+
+export function isBranchBrowseRef(ref: string): boolean {
+  return !ref.startsWith('refs/tags/') && !isCommitRef(ref);
+}
+
+export interface FileLineRange {
+  start: number;
+  end: number;
+}
+
+export function parseFileLineHash(hash: string): FileLineRange | null {
+  const match = /^#L([1-9]\d*)(?:-L([1-9]\d*))?$/.exec(hash);
+  if (!match) return null;
+  const start = Number(match[1]);
+  const end = Number(match[2] ?? match[1]);
+  return Number.isSafeInteger(end) && end >= start ? { start, end } : null;
+}
+
+export function buildFileLineHash(range: FileLineRange): string {
+  return range.start === range.end ? `#L${range.start}` : `#L${range.start}-L${range.end}`;
+}
+
 /** Resolve a Markdown document's relative links inside its repository revision. */
 export function resolveRepoDocumentLink(
   href: string,

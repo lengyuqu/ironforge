@@ -58,7 +58,10 @@ describe('PackageVersions.svelte', () => {
   it('renders version rows with file links built from downloadUrl', () => {
     renderIt();
 
-    expect(screen.getByText('v1.2.0')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'v1.2.0' })).toHaveAttribute(
+      'href',
+      '/alice/demo/packages/npm/%40scope/mypkg?version=1.2.0',
+    );
     const fileLink = screen.getByText('mypkg-1.2.0.tar.gz').closest('a');
     expect(fileLink).toHaveAttribute(
       'href',

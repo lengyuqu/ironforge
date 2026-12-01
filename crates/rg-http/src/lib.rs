@@ -614,6 +614,10 @@ fn build_v2_routes(state: &AppState) -> Router<AppState> {
             get(oci::get_blob).head(oci::head_blob),
         )
         // Uploads (with body size limit)
+        .route(
+            "/{owner}/{repo}/blobs/uploads/",
+            post(oci::start_upload).layer(upload_body_limit),
+        )
         .nest("/{owner}/{repo}/blobs/uploads", upload_routes)
         .with_state(state.clone())
 }
@@ -728,6 +732,7 @@ fn build_routes(
         // Users
         .route("/users/logout", post(api::users::logout))
         .route("/users/me", get(api::users::me))
+        .route("/users/me/work", get(api::dashboard::my_work))
         .route("/users/{username}", get(api::users::get_user))
         // Handshake endpoints a Gitea client calls before anything else.
         .route("/version", get(api::gitea_compat::version))
@@ -913,6 +918,14 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/pulls",
             get(api::pulls::list_prs).post(api::pulls::create_pr),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/compare",
+            get(api::pulls::compare_branches),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/pipelines",
+            get(api::ci::list_pull_pipelines),
         )
         .route(
             "/repos/{owner}/{name}/pulls/{number}",
@@ -1726,6 +1739,10 @@ fn build_routes(
                 .patch(api::releases::update_release)
                 .delete(api::releases::delete_release),
         )
+        .route(
+            "/repos/{owner}/{name}/releases/{id}/pipelines",
+            get(api::ci::list_release_pipelines),
+        )
         // Release Assets
         .route(
             "/repos/{owner}/{name}/releases/{release_id}/assets",
@@ -1812,6 +1829,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/packages",
             get(api::packages::list_registries),
+        )
+        .route(
+            "/repos/{owner}/{name}/packages/container-tags",
+            get(api::packages::list_container_tags),
         )
         .route(
             "/repos/{owner}/{name}/packages/{pkg_type}/publish",

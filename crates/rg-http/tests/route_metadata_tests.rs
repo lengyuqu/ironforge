@@ -50,6 +50,10 @@ mod legacy {
         if path.starts_with("/admin") || path == "/runners/register" {
             return Some("admin");
         }
+        // The dashboard reads across repositories as the current user.
+        if path == "/users/me/work" {
+            return Some(if is_read { "repo:read" } else { "repo:write" });
+        }
         if path.starts_with("/users")
             // The singular `/user/` family (notification preferences, #19
             // step 5). The trailing slash keeps `/users` in charge of the rest.
@@ -123,6 +127,9 @@ mod legacy {
         let ["repos", _owner, _name, rest @ ..] = segments.as_slice() else {
             return false;
         };
+        if rest == ["pulls", "compare"] {
+            return false;
+        }
         matches!(
             rest,
             ["collaboration", ..]
@@ -160,6 +167,14 @@ mod legacy {
             .iter()
             .any(|s| s.is_empty() || *s == "." || *s == "..")
         {
+            return false;
+        }
+        // The comparison and related-run endpoints only serve reads.
+        if matches!(
+            segments.as_slice(),
+            ["repos", _, _, "pulls", "compare"]
+                | ["repos", _, _, "pulls" | "releases", _, "pipelines"]
+        ) {
             return false;
         }
         matches!(

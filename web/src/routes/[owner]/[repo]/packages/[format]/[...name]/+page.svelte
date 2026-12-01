@@ -21,9 +21,11 @@
   let repo = $derived(page.params.repo!);
   let format = $derived(page.params.format!);
   let name = $derived(page.params.name!);
+  let selectedVersion = $derived(page.url.searchParams.get('version'));
 
   let packageInfo = $state<PackageDetailResponse | null>(null);
   let versions = $state<PackageVersionResponse[]>([]);
+  let visibleVersions = $derived(selectedVersion == null ? versions : versions.filter((version) => version.version === selectedVersion));
   let loading = $state(true);
   let error = $state('');
 
@@ -81,15 +83,22 @@
       <p class="package-desc">{packageInfo.description}</p>
     {/if}
 
-    <PackageVersions
+    {#if selectedVersion != null}
+      <a href={page.url.pathname}>{t('packages.all_versions')}</a>
+    {/if}
+    {#if !visibleVersions.length}
+      <EmptyState title={t('packages.no_versions')} />
+    {:else}
+      <PackageVersions
       owner={owner!}
       repo={repo!}
       format={format!}
       name={name!}
       packageName={packageInfo.name}
-      versions={versions}
+      versions={visibleVersions}
       onRefresh={loadPackage}
-    />
+      />
+    {/if}
   </div>
 {/if}
 

@@ -12,16 +12,16 @@
   interface Props {
     owner: string;
     repo: string;
-    prNumber: number;
-    pr: PullRequest;
+    prNumber?: number;
+    pr?: PullRequest;
     diffData: PrDiff | null;
     /** All review comments (roots + replies) for this PR. */
-    comments: ReviewComment[];
+    comments?: ReviewComment[];
     /** Called after a mutation; the parent should reload PR state. */
-    onChanged: () => void | Promise<void>;
+    onChanged?: () => void | Promise<void>;
   }
 
-  let { owner, repo, prNumber, pr, diffData, comments, onChanged }: Props = $props();
+  let { owner, repo, prNumber, diffData, comments = [], onChanged }: Props = $props();
 
   const t = createT();
 
@@ -90,7 +90,7 @@
   }
 
   async function submitInlineComment() {
-    if (!commentTarget || !inlineCommentBody.trim()) return;
+    if (prNumber == null || !commentTarget || !inlineCommentBody.trim()) return;
     try {
       submittingInlineComment = true;
       const rangeLength = Math.min(100, Math.max(1, Number(suggestionLineCount) || 1));
@@ -103,7 +103,7 @@
         body: inlineCommentBody.trim(),
         suggestion: suggestingChange ? suggestedContent : undefined,
       });
-      await onChanged();
+      await onChanged?.();
       commentTarget = null;
       inlineCommentBody = '';
       suggestingChange = false;
@@ -117,10 +117,11 @@
   }
 
   async function applySuggestion(comment: ReviewComment) {
+    if (prNumber == null) return;
     try {
       applyingSuggestionId = comment.id;
       await reviews.applySuggestion(owner, repo, prNumber, comment.id);
-      await onChanged();
+      await onChanged?.();
     } catch (e: unknown) {
       toast.error(toErrorMessage(e));
     } finally {
@@ -129,10 +130,11 @@
   }
 
   async function setThreadResolved(comment: ReviewComment, resolved: boolean) {
+    if (prNumber == null) return;
     try {
       resolvingCommentId = comment.id;
       await reviews.setThreadResolved(owner, repo, prNumber, comment.id, resolved);
-      await onChanged();
+      await onChanged?.();
     } catch (e: unknown) {
       toast.error(toErrorMessage(e));
     } finally {
@@ -190,7 +192,7 @@
         {#if !collapsed}
           <div class="diff-lines">
             {#each file.lines as line, index (`${file.path}:${index}`)}
-              {@const target = commentLocation(file.path, line, index)}
+              {@const target = prNumber == null ? null : commentLocation(file.path, line, index)}
               {@const lineComments = target ? commentsForLine(file.path, target.line, target.side) : []}
               <div class="diff-line" class:addition={line.kind === 'addition'} class:deletion={line.kind === 'deletion'} class:meta={line.kind === 'meta'}>
                 <span class="comment-gutter">

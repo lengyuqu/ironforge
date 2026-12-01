@@ -1,8 +1,12 @@
 <script lang="ts">
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
+  import PrDiffView from './PrDiffView.svelte';
   import { milestones, pulls, repos } from '$lib/api/client.svelte';
+  import type { BranchComparison } from '$lib/api/pulls';
   import { tick } from 'svelte';
   import { toErrorMessage } from '$lib/utils/error';
+  import { createLatest } from '$lib/utils/latest';
+  import { buildCommitHref } from '$lib/utils/repoUrls';
   import { useUnsavedChangesGuard } from '$lib/utils/unsavedChanges.svelte';
   import { createT } from '$lib/i18n';
   import type { Milestone } from '$lib/types/entities';
@@ -41,6 +45,11 @@
   let templateLoaded = $state(false);
   let submitting = $state(false);
   let error = $state('');
+  let comparison = $state<BranchComparison | null>(null);
+  let comparing = $state(false);
+  let compareError = $state('');
+  const comparisonLatest = createLatest();
+  let comparisonScope = $derived(JSON.stringify([owner, repo, newBase, newHead]));
 
   const dirty = $derived(newTitle.trim() !== '' || newBody !== baselineBody);
   const guard = useUnsavedChangesGuard(() => dirty);
@@ -72,6 +81,30 @@
     loadBranches();
     loadMilestones();
   });
+
+  $effect(() => {
+    comparisonScope;
+    comparison = null;
+    compareError = '';
+    comparing = false;
+    return comparisonLatest.invalidate;
+  });
+
+  async function compareBranches() {
+    if (!newBase || headError || comparing) return;
+    const current = comparisonLatest.begin();
+    comparison = null;
+    compareError = '';
+    comparing = true;
+    try {
+      const result = await pulls.compare(owner, repo, newBase, newHead, current.signal);
+      if (current()) comparison = result;
+    } catch (err) {
+      if (current()) compareError = toErrorMessage(err);
+    } finally {
+      if (current()) comparing = false;
+    }
+  }
 
   async function loadBranches() {
     try {
@@ -175,6 +208,38 @@
         </select>
       </label>
     </div>
+    <div>
+      <button type="button" class="btn-secondary" disabled={!newBase || !!headError || comparing} onclick={compareBranches}>
+        {comparing ? t('common.loading') : t('pulls.compare.action')}
+      </button>
+    </div>
+    {#if compareError}
+      <ErrorBanner message={compareError} />
+    {/if}
+    {#if comparison}
+      <section class="comparison" aria-label={t('pulls.compare.action')}>
+        {#if comparison.existing_open_pull_requests.length}
+          <div role="status">
+            {t('pulls.compare.existing')}
+            {#each comparison.existing_open_pull_requests as number (number)}
+              <a href={`/${owner}/${repo}/pulls/${number}`}>#{number}</a>
+            {/each}
+          </div>
+        {/if}
+        {#if comparison.commits.length}
+          <h3>{t('pulls.compare.commits', { count: comparison.commits.length })}</h3>
+          {#if comparison.commits_truncated}<p class="optional">{t('pulls.compare.truncated')}</p>{/if}
+          <ul>
+            {#each comparison.commits as commit (commit.sha)}
+              <li><a href={buildCommitHref(owner, repo, newHead, commit.sha)}><code>{commit.sha.slice(0, 7)}</code></a> {commit.title}</li>
+            {/each}
+          </ul>
+        {:else}
+          <p role="status">{t('pulls.compare.no_commits')}</p>
+        {/if}
+        <PrDiffView {owner} {repo} diffData={comparison.diff} />
+      </section>
+    {/if}
     <label>
       {t('pulls.create_form.title_label')}
       <input
@@ -268,8 +333,22 @@
 
   .branch-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: 12px;
+  }
+
+  .comparison {
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow-wrap: anywhere;
+  }
+
+  .comparison ul {
+    padding-inline-start: 22px;
+    max-height: 16rem;
+    overflow: auto;
   }
 
   .arrow {

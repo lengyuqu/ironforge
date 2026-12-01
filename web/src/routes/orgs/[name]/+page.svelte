@@ -5,6 +5,7 @@
   import EmptyState from '$lib/components/EmptyState.svelte';
   import Pagination from '$lib/components/Pagination.svelte';
   import OrgSettingsModal from '$lib/components/orgs/OrgSettingsModal.svelte';
+  import TeamAccessModal from '$lib/components/orgs/TeamAccessModal.svelte';
   import CreateRepoForm from '$lib/components/dashboard/CreateRepoForm.svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
@@ -33,6 +34,11 @@
   let error = $state('');
   let newTeamName = $state('');
   let newTeamPermission = $state('read');
+  let editingTeam = $state<OrganizationTeam | null>(null);
+  let newMember = $state('');
+  let newMemberRole = $state('member');
+  let addingMember = $state(false);
+  let creatingTeam = $state(false);
   let user = $derived(getUser());
   let canCreateRepo = $derived(members.some((member) => member.user_id === user?.id));
 
@@ -55,6 +61,7 @@
     org = null;
     showSettings = false;
     showCreateRepo = false;
+    editingTeam = null;
     members = [];
     teams = [];
     try {
@@ -112,13 +119,48 @@
   }
 
   async function createTeam() {
-    if (!newTeamName.trim()) return;
+    if (!newTeamName.trim() || creatingTeam) return;
+    const name = orgName;
+    creatingTeam = true;
+    error = '';
     try {
-      await orgs.createTeam(orgName, newTeamName, undefined, newTeamPermission);
-      newTeamName = '';
-      teams = await orgs.listTeams(orgName);
+      await orgs.createTeam(name, newTeamName.trim(), undefined, newTeamPermission);
+      const updated = await orgs.listTeams(name);
+      if (name === orgName) {
+        newTeamName = '';
+        teams = updated;
+      }
     } catch (e) {
-      error = toErrorMessage(e, t('common.unknown_error'));
+      if (name === orgName) error = toErrorMessage(e);
+    } finally {
+      creatingTeam = false;
+    }
+  }
+
+  async function addOrgMember() {
+    const username = newMember.trim();
+    if (!username || addingMember) return;
+    const name = orgName;
+    const role = newMemberRole;
+    addingMember = true;
+    error = '';
+    try {
+      const account = await orgs.findUser(username);
+      if (name !== orgName) return;
+      if (members.some((member) => member.user_id === account.id)) {
+        error = t('orgs.member_already_added', { username: account.username });
+        return;
+      }
+      await orgs.addMember(name, account.id, role);
+      const updated = await orgs.listMembers(name);
+      if (name === orgName) {
+        newMember = '';
+        members = updated;
+      }
+    } catch (e) {
+      if (name === orgName) error = toErrorMessage(e);
+    } finally {
+      addingMember = false;
     }
   }
 
@@ -159,6 +201,12 @@
         onUpdated={(updated) => { if (org?.id === updated.id) org = { ...org, ...updated }; }}
         onDeleted={() => void goto('/orgs')}
       />
+    {/if}
+
+    {#if editingTeam && org.can_edit}
+      {#key editingTeam.id}
+        <TeamAccessModal org={org.name} team={editingTeam} {members} onClose={() => { editingTeam = null; }} />
+      {/key}
     {/if}
 
     {#if error}
@@ -210,22 +258,30 @@
       <!-- Teams -->
       <div class="section surface">
         <h2>{t('orgs.teams', { count: String(teams.length) })}</h2>
-        <div class="create-form">
-          <input type="text" bind:value={newTeamName} placeholder={t('orgs.new_team')} />
-          <select bind:value={newTeamPermission}>
-            <option value="read">{t('orgs.permission.read')}</option>
-            <option value="write">{t('orgs.permission.write')}</option>
-            <option value="admin">{t('orgs.permission.admin')}</option>
-          </select>
-          <button class="btn-sm" onclick={createTeam}>{t('orgs.create_team')}</button>
-        </div>
+        {#if org.can_edit}
+          <form class="create-form" onsubmit={(event) => { event.preventDefault(); void createTeam(); }}>
+            <input type="text" bind:value={newTeamName} placeholder={t('orgs.new_team')} aria-label={t('orgs.new_team')} disabled={creatingTeam} />
+            <select bind:value={newTeamPermission} aria-label={t('orgs.team_permission')} disabled={creatingTeam}>
+              <option value="read">{t('orgs.permission.read')}</option>
+              <option value="write">{t('orgs.permission.write')}</option>
+              <option value="admin">{t('orgs.permission.admin')}</option>
+            </select>
+            <button type="submit" class="btn-secondary btn-sm" disabled={creatingTeam || !newTeamName.trim()}>{t('orgs.create_team')}</button>
+          </form>
+        {/if}
         {#if teams.length === 0}
           <EmptyState title={t('orgs.no_teams')} />
         {:else}
-          {#each teams as team}
+          {#each teams as team (team.id)}
             <div class="item">
               <span class="item-name">{team.name}</span>
-              <span class="badge">{t(`orgs.permission.${team.permission}`)}</span>
+              <span class="item-actions">
+                <span class="badge">{t(`orgs.permission.${team.permission}`)}</span>
+                {#if org.can_edit}
+                  <button type="button" class="btn-secondary btn-sm" onclick={() => { editingTeam = team; }}
+                    aria-label={t('orgs.manage_team_title', { team: team.name })}>{t('orgs.manage_team')}</button>
+                {/if}
+              </span>
             </div>
           {/each}
         {/if}
@@ -234,13 +290,23 @@
       <!-- Members -->
       <div class="section surface">
         <h2>{t('orgs.members', { count: String(members.length) })}</h2>
+        {#if org.can_edit}
+          <form class="create-form" onsubmit={(event) => { event.preventDefault(); void addOrgMember(); }}>
+            <input type="text" bind:value={newMember} placeholder={t('orgs.member_username')} aria-label={t('orgs.member_username')} disabled={addingMember} />
+            <select bind:value={newMemberRole} aria-label={t('orgs.member_role')} disabled={addingMember}>
+              <option value="member">{t('orgs.role.member')}</option>
+              <option value="admin">{t('orgs.role.admin')}</option>
+            </select>
+            <button type="submit" class="btn-secondary btn-sm" disabled={addingMember || !newMember.trim()}>{t('orgs.add_member')}</button>
+          </form>
+        {/if}
         {#if members.length === 0}
           <EmptyState title={t('orgs.no_members')} />
         {:else}
-          {#each members as member}
+          {#each members as member (member.user_id)}
             <div class="item">
-              <span class="item-name">{t('orgs.user_number', { id: member.user_id })}</span>
-              <span class="badge">{member.role}</span>
+              <span class="item-name">{member.username ? `@${member.username}` : t('orgs.user_number', { id: member.user_id })}</span>
+              <span class="badge">{t(`orgs.role.${member.role}`, member.role)}</span>
             </div>
           {/each}
         {/if}
@@ -264,9 +330,11 @@
     color: var(--text-primary);
     margin: 0 0 1rem;
   }
-  .create-form { display: flex; gap: 0.5rem; margin-bottom: 1rem; align-items: center; }
+  .create-form { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-bottom: 1rem; align-items: center; }
   .create-form input, .create-form select {
-    flex: 1;
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 7rem;
   }
   .org-repos-header, .org-repo-actions {
     display: flex;
@@ -276,9 +344,10 @@
   }
   .org-repos-header { justify-content: space-between; margin-bottom: 1rem; }
   .org-repos-header h2 { margin: 0; }
-  .item { display: flex; align-items: center; justify-content: space-between; padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+  .item { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
+  .item-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 0.5rem; }
   .item:last-child { border-bottom: none; }
-  .item-name { color: var(--text-primary); }
+  .item-name { color: var(--text-primary); overflow-wrap: anywhere; }
   .badge { background: var(--bg-primary); color: var(--text-secondary); padding: 0.15rem 0.5rem; border-radius: 12px; font-size: 0.75rem; border: 1px solid var(--border); }
   .repo-list { display: flex; flex-direction: column; gap: 0; }
   .repo-item { display: flex; align-items: center; gap: 0.5rem; padding: 0.5rem 0.75rem; color: var(--text-primary); text-decoration: none; border-bottom: 1px solid var(--border); border-radius: 0; }

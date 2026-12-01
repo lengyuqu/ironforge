@@ -28,6 +28,46 @@ use utoipa::ToSchema;
 use crate::api::auth::extract_user_id;
 use crate::AppState;
 
+#[derive(Serialize, ToSchema)]
+pub struct ContainerTags {
+    image: String,
+    tags: Vec<String>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/packages/container-tags",
+    tag = "Packages",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+    ),
+    responses(
+        (status = 200, description = "Container repository and published tags", body = ContainerTags),
+        (status = 404, description = "Repository not found"),
+    ),
+)]
+pub async fn list_container_tags(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> Result<Json<ContainerTags>, AppError> {
+    let repo = require_repo_read(&state, &headers, &owner, &name).await?;
+    let Some(oci_repo) = rg_db::ops::oci_ops::find_repo_by_id(&state.db, repo.id).await? else {
+        return Ok(Json(ContainerTags {
+            image: String::new(),
+            tags: Vec::new(),
+        }));
+    };
+    let mut tags = rg_db::ops::oci_ops::list_tags(&state.db, oci_repo.id).await?;
+    tags.sort_unstable();
+    tags.dedup();
+    Ok(Json(ContainerTags {
+        image: oci_repo.namespace,
+        tags,
+    }))
+}
+
 // ── Request / Response types ─────────────────────────────
 
 #[derive(Deserialize, ToSchema)]

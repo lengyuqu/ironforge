@@ -40,6 +40,8 @@ pub struct LogQuery {
     pub path: Option<String>,
     #[serde(default)]
     pub limit: Option<i64>,
+    #[serde(default)]
+    pub offset: Option<usize>,
 }
 
 #[derive(Serialize)]
@@ -171,6 +173,9 @@ pub struct TreeEntry {
 pub struct BlobContent {
     pub path: String,
     pub sha: String,
+    /// The commit whose tree supplied this blob, when browsing a commitish.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commit_sha: Option<String>,
     pub size: i64,
     pub content: String,
     pub encoding: String, // "utf-8" | "base64"
@@ -189,6 +194,13 @@ pub struct CommitEntry {
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpg_signature: Option<GpgSignature>,
+}
+
+#[derive(Default, Serialize)]
+struct CommitLog {
+    commits: Vec<CommitEntry>,
+    commit_sha: Option<String>,
+    has_more: bool,
 }
 
 /// GPG signature information for a commit.
@@ -429,9 +441,10 @@ pub async fn get_blob(
         ("ref" = Option<String>, Query, description = "Git ref (branch/tag/sha); defaults to the configured branch, then HEAD"),
         ("path" = Option<String>, Query, description = "Only commits that changed this file or directory (like `git log -- <path>`); renames are not followed"),
         ("limit" = Option<i64>, Query, description = "Max number of commits"),
+        ("offset" = Option<usize>, Query, description = "Skip this many matching commits. Pass the returned commit_sha as ref to keep pagination stable."),
     ),
     responses(
-        (status = 200, description = "Success", body = serde_json::Value),
+        (status = 200, description = "Commits, resolved tip commit_sha and has_more", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
     ),
 )]
@@ -456,7 +469,8 @@ pub async fn get_log(
         Err(e) => return e.into_response(),
     };
 
-    let limit = params.limit.unwrap_or(50).min(100);
+    let limit = params.limit.unwrap_or(50).clamp(0, 100) as usize;
+    let offset = params.offset.unwrap_or(0);
     let file_path = params.path.unwrap_or_default();
     let file_path = file_path.trim_matches('/');
     if file_path
@@ -470,11 +484,11 @@ pub async fn get_log(
     // A path-filtered log walks and diffs history, so it must not run on the async workers.
     match run_blocking(move || {
         let git_ref = browsing_ref(&repo_path, params.r#ref, &repo_model.default_branch)?;
-        get_commit_log(&repo_path, &git_ref, &file_path, limit)
+        get_commit_log(&repo_path, &git_ref, &file_path, offset, limit)
     })
     .await
     {
-        Ok(log) => (StatusCode::OK, Json(serde_json::json!({ "commits": log }))).into_response(),
+        Ok(log) => Json(log).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
 }
@@ -950,7 +964,9 @@ fn get_blob_content(
 ) -> CoreResult<BlobContent> {
     let repo = open_repo(repo_path)?;
 
-    let target = format!("{}:{}", git_ref, path);
+    let commit_sha = resolve_commit_id(&repo, git_ref).map(|id| id.to_string());
+    let resolved_ref = commit_sha.as_deref().unwrap_or(git_ref);
+    let target = format!("{resolved_ref}:{path}");
 
     // Resolve ref:path to object ID. Any failure to resolve means the ref or
     // the path does not exist; the gix error text is only logged.
@@ -1009,6 +1025,7 @@ fn get_blob_content(
     Ok(BlobContent {
         path: path.to_string(),
         sha: object_id.to_string(),
+        commit_sha,
         size,
         content,
         encoding,
@@ -1033,39 +1050,58 @@ fn get_blob_size(repo_path: &std::path::Path, sha: &str) -> CoreResult<i64> {
     Ok(blob.data.len() as i64)
 }
 
+fn resolve_commit_id(repo: &gix::Repository, git_ref: &str) -> Option<gix::ObjectId> {
+    let revision = format!("{git_ref}^{{commit}}");
+    repo.rev_parse_single(revision.as_str())
+        .ok()
+        .map(|id| id.detach())
+}
+
 fn get_commit_log(
     repo_path: &std::path::Path,
     git_ref: &str,
     path: &str,
-    limit: i64,
-) -> CoreResult<Vec<CommitEntry>> {
+    offset: usize,
+    limit: usize,
+) -> CoreResult<CommitLog> {
     let repo = open_repo(repo_path)?;
+    let Some(head_id) = resolve_commit_id(&repo, git_ref) else {
+        return Ok(CommitLog::default()); // Unborn branch or unknown revision
+    };
+    let mut log = CommitLog {
+        commit_sha: Some(head_id.to_string()),
+        ..CommitLog::default()
+    };
+    if limit == 0 {
+        return Ok(log);
+    }
 
-    let limit = limit.max(0) as usize;
     let path = path.trim_matches('/');
 
-    // Commit ids to report, newest first.
+    // Read one extra matching commit so an exact page boundary doesn't link to an empty page.
     let ids: Vec<gix::ObjectId> = if path.is_empty() {
-        let revision = format!("{git_ref}^{{commit}}");
-        let head_id = match repo.rev_parse_single(revision.as_str()) {
-            Ok(id) => id,
-            Err(_) => return Ok(Vec::new()), // No commits yet
-        };
         let Ok(walk) = repo.rev_walk([head_id]).all() else {
-            return Ok(Vec::new());
+            return Ok(log);
         };
         walk.filter_map(|info| info.ok().map(|i| i.id))
-            .take(limit)
+            .skip(offset)
+            .take(limit + 1)
             .collect()
     } else {
-        match rg_git::history::commits_touching_path(repo_path, git_ref, path, limit) {
+        match rg_git::history::commits_touching_path_page(
+            repo_path,
+            log.commit_sha.as_deref().unwrap_or(git_ref),
+            path,
+            offset,
+            limit + 1,
+        ) {
             Ok(ids) => ids,
-            Err(_) => return Ok(Vec::new()), // unknown ref / no commits yet
+            Err(_) => return Ok(log),
         }
     };
 
-    let mut entries = Vec::with_capacity(ids.len());
-    for commit_id in ids {
+    log.has_more = ids.len() > limit;
+    for commit_id in ids.into_iter().take(limit) {
         let Ok(object) = repo.find_object(commit_id) else {
             continue;
         };
@@ -1091,7 +1127,7 @@ fn get_commit_log(
             .map(|dt| dt.to_rfc3339())
             .unwrap_or_default();
 
-        entries.push(CommitEntry {
+        log.commits.push(CommitEntry {
             sha: commit_id.to_string(),
             author_name,
             author_email,
@@ -1101,7 +1137,7 @@ fn get_commit_log(
         });
     }
 
-    Ok(entries)
+    Ok(log)
 }
 
 fn list_branch_names(repo_path: &std::path::Path) -> CoreResult<Vec<String>> {

@@ -271,6 +271,14 @@
     "back_to_login": "Back to Login"
   },
   "dashboard": {
+    "work": {
+      "title": "My work",
+      "assigned_issues": "Issues assigned to me",
+      "requested_reviews": "Review requests",
+      "failed_runs": "My failed runs",
+      "unread": "Unread notifications ({count})",
+      "empty": "Nothing here yet."
+    },
     "title": "Dashboard",
     "new_repo": "New Repository",
     "create_form": {
@@ -323,6 +331,30 @@
     "collab_task_blocked_hint": "In {repo}. An agent client declared this task blocked; that is a declaration, not verified. Open the collaboration page to look."
   },
   "orgs": {
+    "add_member": "Add member",
+    "member_username": "Username",
+    "member_role": "Organization role",
+    "member_already_added": "{username} already belongs to this organization.",
+    "select_member": "Select an organization member",
+    "remove_member": "Remove",
+    "remove_member_prompt": "Remove {username} from this team?",
+    "manage_team": "Manage",
+    "manage_team_title": "Manage team {team}",
+    "team_permission": "Team permission",
+    "repository_access": "Repository write access",
+    "repository_access_hint": "The team’s write permission applies to the repositories selected here. Organization members can read organization repositories.",
+    "repository_scope": "Repository scope",
+    "scope_all": "All organization repositories",
+    "scope_selected": "Selected repositories",
+    "selected_repo_count": "Selected repositories ({count})",
+    "save_repository_scope": "Save repository scope",
+    "repository_scope_saved": "Repository scope saved.",
+    "role": {
+      "owner": "Owner",
+      "admin": "Admin",
+      "member": "Member",
+      "maintainer": "Maintainer"
+    },
     "title": "Organizations",
     "subtitle": "View and manage organizations you belong to.",
     "list_title": "My organizations ({count})",
@@ -440,6 +472,8 @@
       "rendered": "Rendered",
       "copy_path": "Copy path",
       "copy_link": "Copy link",
+      "copy_permalink": "Copy permalink",
+      "line_link": "Line {line}",
       "copied": "Copied",
       "blame": "Blame",
       "history": "History",
@@ -468,6 +502,12 @@
     "commits_path_title": "History of {path}",
     "commits_clear_filter": "Show all commits",
     "commits_path_empty": "No commits changed this path.",
+    "history": {
+      "pagination": "Commit history pages",
+      "latest": "Latest history",
+      "page": "Page {number}",
+      "empty_page": "There are no commits on this page."
+    },
     "empty": {
       "title": "Quick setup",
       "desc": "If you're new here and want to get started quickly, the easiest way is to push an existing repository.",
@@ -564,7 +604,14 @@
       "branch": "Branch",
       "default_branch": "(default)",
       "recent_commits": "Recent commits",
+      "view_history": "View commit history",
       "no_diff": "No diff available."
+    },
+    "refs": {
+      "navigation": "Repository branches and tags",
+      "no_branches": "No branches yet.",
+      "no_tags": "No tags yet.",
+      "archive": "Download {ref} as {format}"
     },
     "lines_count": "{count} lines",
     "file_size": {
@@ -669,6 +716,13 @@
     }
   },
   "pulls": {
+    "compare": {
+      "action": "Compare branches",
+      "existing": "Open pull requests for these branches",
+      "commits": "New commits ({count})",
+      "truncated": "Showing the first 50 commits.",
+      "no_commits": "The source branch has no new commits."
+    },
     "title": "Pull Requests",
     "tabs": {
       "conversation": "Conversation",
@@ -846,6 +900,15 @@
     "revision_title": "Revision #{id}"
   },
   "pipeline": {
+    "pull_checks": "Checks for this commit",
+    "refresh_runs": "Refresh runs",
+    "no_head_runs": "No runs for this commit in the target repository.",
+    "open_failure": "View failure in pipeline #{id}",
+    "back_to_pull": "Back to pull request #{number}",
+    "failure_summary": "Failure summary",
+    "copy_failure": "Copy failure summary",
+    "rerun_job": "Rerun job",
+    "exit_code": "Exit code {code}",
     "status": {
       "pending": "Pending",
       "running": "Running",
@@ -943,6 +1006,8 @@
     "keyboard_hint": "Tip: Press Ctrl+K to focus search"
   },
   "releases": {
+    "build_artifacts": "Build artifacts",
+    "no_tag_runs": "No pipelines found for this release tag.",
     "source_zip": "Source code (ZIP)",
     "source_targz": "Source code (TAR.GZ)",
     "title": "Releases",
@@ -1567,6 +1632,13 @@
     "columnLabel": "Column"
   },
   "packages": {
+    "images": "Container images",
+    "no_images": "No container images have been published to this repository.",
+    "copy_image_pull": "Copy pull command for {tag}",
+    "all_versions": "All versions",
+    "no_versions": "No matching package version",
+    "copy_version_link": "Copy version link",
+    "copy_checksum": "Copy SHA-256 for {filename}",
     "upload": "Upload Package",
     "format": "Format",
     "no_packages": "No packages yet",

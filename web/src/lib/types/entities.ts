@@ -178,6 +178,7 @@ export interface BlameResult {
 export interface BlobContent {
   path: string;
   sha: string;
+  commit_sha?: string;
   size: number;
   content: string;
   encoding: string; // "utf-8" | "base64"
@@ -324,6 +325,7 @@ export interface PipelineJob {
   exit_code?: number | null;
   /** Only present in single-job responses */
   log?: string;
+  failure_summary?: { exit_code: number | null; error_lines: string[]; tail: string[]; truncated: boolean };
   /** ISO 8601 or null */
   started_at?: string | null;
   /** ISO 8601 or null */
@@ -572,6 +574,8 @@ export interface OrgMember {
   id: number;
   org_id: number;
   user_id: number;
+  username?: string;
+  display_name?: string | null;
   role: string;
   created_at: string;
 }

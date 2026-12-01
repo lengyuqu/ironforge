@@ -10,14 +10,18 @@ use sha2::{Digest, Sha256};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Manifest {
     /// Schema version (1 or 2)
+    #[serde(rename = "schemaVersion", alias = "schema_version")]
     pub schema_version: u32,
     /// Media type
+    #[serde(rename = "mediaType", alias = "media_type")]
     pub media_type: String,
     /// Config layer digest + size
     pub config: Option<ManifestLayer>,
     /// Image/variant layers
+    #[serde(default)]
     pub layers: Vec<ManifestLayer>,
     /// For manifest lists / image indexes: sub-manifests
+    #[serde(default)]
     pub manifests: Vec<ManifestDescriptor>,
     /// Annotations (OCI spec)
     #[serde(default)]
@@ -27,6 +31,7 @@ pub struct Manifest {
 /// A layer reference (config, layer, or sub-manifest).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManifestLayer {
+    #[serde(rename = "mediaType", alias = "media_type")]
     pub media_type: String,
     pub size: u64,
     pub digest: String,
@@ -35,6 +40,7 @@ pub struct ManifestLayer {
 /// A sub-manifest in an image index (manifest list).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ManifestDescriptor {
+    #[serde(rename = "mediaType", alias = "media_type")]
     pub media_type: String,
     pub size: u64,
     pub digest: String,

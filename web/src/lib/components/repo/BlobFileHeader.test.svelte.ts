@@ -62,6 +62,22 @@ describe('BlobFileHeader.svelte', () => {
     );
   });
 
+  it('copies a selected line range at the commit that supplied the file', async () => {
+    const commitSha = 'a'.repeat(40);
+    render(BlobFileHeader, {
+      ...baseProps,
+      commitSha,
+      lineHash: '#L2-L4',
+      onToggleView: () => {},
+      onToggleDelete: () => {},
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: 'repo.blob.copy_permalink' }));
+    expect(writeText).toHaveBeenCalledWith(
+      `${window.location.origin}/alice/demo/blob/src/main.rs?ref=${commitSha}#L2-L4`
+    );
+  });
+
   it('shows a disabled edit control when canEdit is false', () => {
     render(BlobFileHeader, { ...baseProps, onToggleView: () => {}, onToggleDelete: () => {} });
     const edit = screen.getByText('repo.edit_file');

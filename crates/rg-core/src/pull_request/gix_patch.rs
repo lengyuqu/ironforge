@@ -97,13 +97,9 @@ pub fn unified_patch(repo_path: &Path, base_ref: &str, head_ref: &str) -> anyhow
 
 // ── 变更渲染 ────────────────────────────────────────────────────────────
 
-fn render_change(
-    change: &Change,
-    cache: &mut gix::diff::blob::Platform,
-    out: &mut Vec<u8>,
-) -> anyhow::Result<()> {
+pub(super) fn is_tree_change(change: &Change) -> bool {
     // 目录条目由其内部文件体现，`git diff` 不单独输出 Tree 变更
-    let is_tree = match change {
+    match change {
         Change::Addition { entry_mode, .. } | Change::Deletion { entry_mode, .. } => {
             entry_mode.is_tree()
         }
@@ -113,8 +109,15 @@ fn render_change(
             ..
         } => entry_mode.is_tree() || previous_entry_mode.is_tree(),
         Change::Rewrite { .. } => false,
-    };
-    if is_tree {
+    }
+}
+
+fn render_change(
+    change: &Change,
+    cache: &mut gix::diff::blob::Platform,
+    out: &mut Vec<u8>,
+) -> anyhow::Result<()> {
+    if is_tree_change(change) {
         return Ok(());
     }
 

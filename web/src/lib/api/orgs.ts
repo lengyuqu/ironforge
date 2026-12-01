@@ -27,6 +27,8 @@ export const orgs = {
     request<{ deleted: boolean }>(`/orgs/${name}`, { method: 'DELETE' }),
   listMembers: (name: string) =>
     request<OrgMember[]>(`/orgs/${name}/members`),
+  findUser: (username: string) =>
+    request<{ id: number; username: string }>(`/users/${encodeURIComponent(username)}`),
   addMember: (name: string, userId: number, role?: string) =>
     request<MemberCreated>(`/orgs/${name}/members`, {
       method: 'POST',
@@ -52,4 +54,11 @@ export const orgs = {
     }),
   removeTeamMember: (name: string, teamId: number, userId: number) =>
     request<{ removed: boolean }>(`/orgs/${name}/teams/${teamId}/members/${userId}`, { method: 'DELETE' }),
+  listTeamRepositories: (name: string, teamId: number) =>
+    request<{ repo_ids: number[] }>(`/orgs/${name}/teams/${teamId}/repositories`),
+  setTeamRepositories: (name: string, teamId: number, repoIds: number[]) =>
+    request<{ repo_ids: number[] }>(`/orgs/${name}/teams/${teamId}/repositories`, {
+      method: 'PUT',
+      body: JSON.stringify({ repo_ids: repoIds }),
+    }),
 };

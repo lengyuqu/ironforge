@@ -271,6 +271,14 @@
     "back_to_login": "返回登录"
   },
   "dashboard": {
+    "work": {
+      "title": "我的工作",
+      "assigned_issues": "分配给我的议题",
+      "requested_reviews": "待我评审",
+      "failed_runs": "我触发的失败流水线",
+      "unread": "未读通知（{count}）",
+      "empty": "暂无记录。"
+    },
     "title": "仪表板",
     "new_repo": "新建仓库",
     "create_form": {
@@ -323,6 +331,30 @@
     "collab_task_blocked_hint": "在 {repo}。某个 agent 客户端把这个任务声明为阻塞，这只是声明，未经核实。打开协作页查看。"
   },
   "orgs": {
+    "add_member": "添加成员",
+    "member_username": "用户名",
+    "member_role": "组织角色",
+    "member_already_added": "{username} 已是该组织成员。",
+    "select_member": "选择组织成员",
+    "remove_member": "移除",
+    "remove_member_prompt": "将 {username} 移出此团队？",
+    "manage_team": "管理",
+    "manage_team_title": "管理团队 {team}",
+    "team_permission": "团队权限",
+    "repository_access": "仓库写入权限",
+    "repository_access_hint": "团队写权限适用于此处选择的仓库。组织成员可读取组织仓库。",
+    "repository_scope": "仓库范围",
+    "scope_all": "组织内所有仓库",
+    "scope_selected": "指定仓库",
+    "selected_repo_count": "已选仓库（{count}）",
+    "save_repository_scope": "保存仓库范围",
+    "repository_scope_saved": "仓库范围已保存。",
+    "role": {
+      "owner": "所有者",
+      "admin": "管理员",
+      "member": "成员",
+      "maintainer": "维护者"
+    },
     "title": "组织",
     "subtitle": "查看和管理你所属的组织。",
     "list_title": "我的组织 ({count})",
@@ -446,6 +478,8 @@
       "rendered": "渲染视图",
       "copy_path": "复制路径",
       "copy_link": "复制链接",
+      "copy_permalink": "复制永久链接",
+      "line_link": "第 {line} 行",
       "copied": "已复制",
       "blame": "追溯",
       "history": "历史",
@@ -473,6 +507,12 @@
     "commits_path_title": "{path} 的历史",
     "commits_clear_filter": "显示全部提交",
     "commits_path_empty": "没有提交修改过此路径。",
+    "history": {
+      "pagination": "提交历史分页",
+      "latest": "查看最新历史",
+      "page": "第 {number} 页",
+      "empty_page": "此页没有提交。"
+    },
     "lines_count": "{count} 行",
     "file_size": {
       "b": " B",
@@ -499,7 +539,14 @@
       "branch": "分支",
       "default_branch": "（默认）",
       "recent_commits": "最近提交",
+      "view_history": "查看提交历史",
       "no_diff": "无差异可用。"
+    },
+    "refs": {
+      "navigation": "仓库分支和标签",
+      "no_branches": "暂无分支。",
+      "no_tags": "暂无标签。",
+      "archive": "下载 {ref} 的 {format} 源码包"
     },
     "packages": {
       "title": "包",
@@ -669,6 +716,13 @@
     }
   },
   "pulls": {
+    "compare": {
+      "action": "对比分支",
+      "existing": "这两个分支已有打开的合并请求",
+      "commits": "新增提交（{count}）",
+      "truncated": "当前显示前 50 条提交。",
+      "no_commits": "源分支没有新增提交。"
+    },
     "title": "拉取请求",
     "tabs": {
       "conversation": "对话",
@@ -846,6 +900,15 @@
     "revision_title": "修订 #{id}"
   },
   "pipeline": {
+    "pull_checks": "此提交的检查",
+    "refresh_runs": "刷新运行记录",
+    "no_head_runs": "目标仓库暂无此提交的运行记录。",
+    "open_failure": "查看流水线 #{id} 的失败任务",
+    "back_to_pull": "返回合并请求 #{number}",
+    "failure_summary": "失败摘要",
+    "copy_failure": "复制失败摘要",
+    "rerun_job": "重跑任务",
+    "exit_code": "退出码 {code}",
     "status": {
       "pending": "等待中",
       "running": "运行中",
@@ -943,6 +1006,8 @@
     "keyboard_hint": "提示：按 Ctrl+K 聚焦搜索框"
   },
   "releases": {
+    "build_artifacts": "构建制品",
+    "no_tag_runs": "此发布标签暂无对应的流水线。",
     "source_zip": "源代码（ZIP）",
     "source_targz": "源代码（TAR.GZ）",
     "title": "发布",
@@ -1567,6 +1632,13 @@
     "columnLabel": "列"
   },
   "packages": {
+    "images": "容器镜像",
+    "no_images": "此仓库暂无已发布的容器镜像。",
+    "copy_image_pull": "复制 {tag} 的拉取命令",
+    "all_versions": "全部版本",
+    "no_versions": "没有匹配的软件包版本",
+    "copy_version_link": "复制版本链接",
+    "copy_checksum": "复制 {filename} 的 SHA-256",
     "upload": "上传包",
     "format": "格式",
     "no_packages": "暂无包",

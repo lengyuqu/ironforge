@@ -76,6 +76,20 @@ describe('BlobContentView.svelte', () => {
     expect(document.querySelector('.code-view')).not.toBeInTheDocument();
   });
 
+  it('anchors line numbers and highlights every line in the selected range', () => {
+    const { container } = render(BlobContentView, {
+      ...baseProps,
+      blob: makeBlob({ content: 'first\nsecond\nthird\n' }),
+      selectedLines: { start: 2, end: 3 },
+    });
+
+    expect(container.querySelector('a[href="#L2"]')).toHaveAttribute('aria-current', 'location');
+    expect(container.querySelector('#L1')).not.toHaveClass('line-selected');
+    expect(container.querySelector('#L2')).toHaveClass('line-selected');
+    expect(container.querySelector('#L3')).toHaveClass('line-selected');
+    expect(container.querySelector('#L4')).not.toBeInTheDocument();
+  });
+
   it('renders the empty placeholder when there is no content', () => {
     render(BlobContentView, {
       ...baseProps,

@@ -6,6 +6,7 @@
   import { page } from '$app/state';
   import { packages, type PackageSummaryResponse } from '$lib/api/client.svelte';
   import PackageList from '$lib/components/packages/PackageList.svelte';
+  import ContainerImages from '$lib/components/packages/ContainerImages.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { buildQueryHref, readEnumParam, readPageParam } from '$lib/utils/urlQuery';
@@ -28,7 +29,9 @@
   let totalPages = $state(1);
 
   $effect(() => {
+    if (appliedFormat === 'docker') return;
     void loadPackages();
+    return latest.invalidate;
   });
 
   async function loadPackages() {
@@ -114,7 +117,9 @@
   </div>
 </div>
 
-{#if loading}
+{#if appliedFormat === 'docker'}
+  <ContainerImages {owner} {repo} host={page.url.host} query={appliedQuery} />
+{:else if loading}
   <LoadingState />
 {:else}
   <PackageList

@@ -54,29 +54,6 @@ fn oci_unauthorized(message: &str) -> Response {
     oci_err(StatusCode::UNAUTHORIZED, error_codes::UNAUTHORIZED, message)
 }
 
-/// H-3: Extract Bearer JWT token, returning user_id.
-/// Intentionally separate from `auth::extract_user_id` because OCI endpoints
-/// also accept OCI-scoped bearer tokens (not just user JWTs).
-/// For standard user auth, use `auth::AuthUser` extractor or `auth::extract_user_id`.
-fn extract_user(headers: &HeaderMap, jwt_secret: &str) -> Option<i64> {
-    let auth = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let token = auth.strip_prefix("Bearer ")?;
-
-    // Try normal JWT first (sub is user_id)
-    if let Some(claims) = jwt::validate_token(token, jwt_secret) {
-        return claims.sub.parse().ok();
-    }
-
-    // Try OCI Bearer token (sub is username)
-    if let Some(_claims) = validate_oci_token(token, jwt_secret) {
-        // OCI token doesn't directly carry user_id
-        // Return 0 as sentinel: a scope token identifies its subject by username (`sub`), not by user_id. Do not treat 0 as a real user, and do not use `auth::oci_token::check_repo_access` for authZ — it has no production caller (only tests), and its anonymous branch returns `pull` without looking at repository visibility.
-        return Some(0);
-    }
-
-    None
-}
-
 /// Check if the request has access to perform an OCI repo action.
 ///
 /// Normal IronForge JWTs are checked against repo `can_read_repo`/`can_write_repo`.
@@ -194,7 +171,20 @@ async fn require_access(
         Ok((true, user_id)) => Ok(user_id),
         // Boxed because `Response` is large (~128 bytes); returning it by value
         // tripped `clippy::result_large_err`.
-        Ok((false, _)) => Err(Box::new(oci_unauthorized("authentication required"))),
+        Ok((false, _)) => {
+            let mut response = oci_unauthorized("authentication required");
+            if rg_core::validate_repo_name(owner).is_ok()
+                && rg_core::validate_repo_name(repo).is_ok()
+            {
+                let scope = format!("repository:{owner}/{repo}:{required_action}");
+                if let Ok(challenge) = registry_challenge(headers, &scope).parse() {
+                    response
+                        .headers_mut()
+                        .insert(header::WWW_AUTHENTICATE, challenge);
+                }
+            }
+            Err(Box::new(response))
+        }
         Err(e) => Err(Box::new(oci_err(
             StatusCode::INTERNAL_SERVER_ERROR,
             "UNKNOWN",
@@ -214,9 +204,10 @@ fn parse_namespace(name: &str) -> Option<(&str, &str)> {
     }
 }
 
-/// Build the WWW-Authenticate header for Docker auth challenge.
-fn www_authenticate(realm: &str, service: &str, scope: &str) -> String {
-    build_www_authenticate(realm, service, scope)
+/// Build the challenge for the version check or a specific repository action.
+fn registry_challenge(headers: &HeaderMap, scope: &str) -> String {
+    let realm = format!("{}/v2/auth/token", get_base_url(headers));
+    build_www_authenticate(&realm, "ironforge-registry", scope)
 }
 
 // ── API Version Check ────────────────────────────────────────
@@ -229,14 +220,19 @@ fn www_authenticate(realm: &str, service: &str, scope: &str) -> String {
 /// advertising `registry:catalog:*` only told every client to ask for a scope
 /// the server would then hand out and never accept.
 pub async fn api_version_check(State(state): State<AppState>, headers: HeaderMap) -> Response {
-    // Return 401 to trigger Docker auth flow
-    let _ = extract_user(&headers, &state.jwt_secret);
+    // Docker login repeats the version check with the registry token from its
+    // Basic credentials. Require an authenticated subject for that handshake.
+    let authenticated = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.strip_prefix("Bearer "))
+        .and_then(|token| validate_oci_token(token, &state.jwt_secret))
+        .is_some_and(|claims| claims.uid.is_some());
+    if authenticated {
+        return (StatusCode::OK, [(DOCKER_API_VERSION, API_VERSION)]).into_response();
+    }
 
-    let realm = format!("{}/v2/token", get_base_url(&headers));
-    let service = "ironforge-registry";
-    // Bound to a local: taking `.as_str()` of a temporary would leave the
-    // header pointing at a dropped String by the time `into_response` copies it.
-    let challenge = www_authenticate(&realm, service, "");
+    let challenge = registry_challenge(&headers, "");
 
     (
         StatusCode::UNAUTHORIZED,

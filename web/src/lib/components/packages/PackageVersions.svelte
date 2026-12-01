@@ -3,6 +3,8 @@
   import { packages, type PackageVersionResponse } from '$lib/api/client.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createT } from '$lib/i18n';
+  import { toast } from '$lib/components/toast.svelte';
+  import { encodeRepoPath } from '$lib/utils/repoUrls';
 
   const t = createT();
 
@@ -32,11 +34,9 @@
 
   function getInstallCommand(ver: string): string {
     const f = format.toLowerCase();
-    if (f === 'cargo') return `cargo add ${name}`;
     if (f === 'npm') return `npm install ${name}@${ver}`;
     if (f === 'pypi') return `pip install ${name}==${ver}`;
     if (f === 'maven') return `<version>${ver}</version>`;
-    if (f === 'docker') return `docker pull ${owner}/${repo}:${ver}`;
     if (f === 'nuget') return `dotnet add package ${name} --version ${ver}`;
     if (f === 'rubygems') return `gem install ${name} --version ${ver}`;
     if (f === 'go')
@@ -46,8 +46,17 @@
     return `# install ${name} ${ver}`;
   }
 
-  function copyInstall(ver: string) {
-    navigator.clipboard.writeText(getInstallCommand(ver));
+  async function copy(value: string) {
+    try {
+      await navigator.clipboard.writeText(value);
+      toast.success(t('common.copied'));
+    } catch (e) {
+      toast.error(toErrorMessage(e));
+    }
+  }
+
+  function versionHref(version: string) {
+    return `/${owner}/${repo}/packages/${encodeURIComponent(format)}/${encodeRepoPath(name)}?version=${encodeURIComponent(version)}`;
   }
 
   function formatSize(size?: number): string {
@@ -86,15 +95,20 @@
 {/if}
 
 <div class="versions-section">
-  <h2>{t('packages.version') || 'Versions'}</h2>
+  <h2>{t('packages.version')}</h2>
   {#each versions as version (version.id)}
     <div class="version-card surface">
       <div class="version-header">
-        <span class="version-name">v{version.version}</span>
+        <a class="version-name" href={versionHref(version.version)}>{version.version.startsWith('v') ? version.version : `v${version.version}`}</a>
         <div class="version-actions">
-          <button class="copy-btn" onclick={() => copyInstall(version.version)}>
-            {t('common.copy') || 'Copy'} {t('packages.install') || 'Install'}
+          <button type="button" class="copy-btn" onclick={() => copy(new URL(versionHref(version.version), window.location.origin).href)}>
+            {t('packages.copy_version_link')}
           </button>
+          {#if format.toLowerCase() !== 'cargo' && format.toLowerCase() !== 'docker'}
+            <button type="button" class="copy-btn" onclick={() => copy(getInstallCommand(version.version))}>
+              {t('common.copy')} {t('packages.install')}
+            </button>
+          {/if}
           <button
             class="danger-btn"
             onclick={() => {
@@ -110,12 +124,17 @@
       {#if version.files && version.files.length > 0}
         <div class="version-files">
           {#each version.files as file (file.id)}
-            <a class="file-link" href={packageDownloadUrl(version.version, file.filename)}>
-              <span>{file.filename}</span>
-              {#if file.size !== undefined}
-                <span class="file-size">{formatSize(file.size)}</span>
+            <div class="file-row">
+              <a class="file-link" href={packageDownloadUrl(version.version, file.filename)}>
+                <span>{file.filename}</span>
+                {#if file.size !== undefined}<span class="file-size">{formatSize(file.size)}</span>{/if}
+              </a>
+              {#if file.sha256}
+                {@const checksum = file.sha256}
+                <button type="button" class="copy-btn" title={checksum} onclick={() => copy(checksum)}
+                  aria-label={t('packages.copy_checksum', { filename: file.filename })}>SHA-256</button>
               {/if}
-            </a>
+            </div>
           {/each}
         </div>
       {/if}
@@ -222,6 +241,7 @@
 
   .file-link {
     display: flex;
+    flex: 1;
     justify-content: space-between;
     gap: 12px;
     padding: 6px 10px;
@@ -232,6 +252,8 @@
     color: var(--accent);
     text-decoration: none;
   }
+  .file-row { display: flex; flex-wrap: wrap; gap: 8px; }
+  .file-link span:first-child { overflow-wrap: anywhere; min-width: 0; }
 
   .file-link:hover {
     text-decoration: underline;
