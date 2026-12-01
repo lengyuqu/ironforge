@@ -63,11 +63,12 @@ export interface RepoForkResult {
   origin_repo_id: number | null;
 }
 
-/** forks 列表元素（repository::Model 投影） */
 export interface ForkSummary {
   id: number;
   owner_id: number;
+  owner_name: string | null;
   name: string;
+  description: string | null;
   is_private: boolean;
   default_branch: string;
   stars_count: number;
@@ -207,13 +208,8 @@ export const repos = {
     request<{ deleted: boolean }>(`/repos/${owner}/${repo}`, { method: 'DELETE' }),
   fork: (owner: string, repo: string) =>
     request<RepoForkResult>(`/repos/${owner}/${repo}/fork`, { method: 'POST' }),
-  forks: (owner: string, repo: string, page?: number, perPage?: number) => {
-    const params = new URLSearchParams();
-    if (page) params.set('page', String(page));
-    if (perPage) params.set('per_page', String(perPage));
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    return request<PaginatedResponse<ForkSummary>>(`/repos/${owner}/${repo}/forks${qs}`);
-  },
+  forks: (owner: string, repo: string, page?: number, perPage?: number, options?: RequestOptions) =>
+    request<PaginatedResponse<ForkSummary>>(`/repos/${owner}/${repo}/forks${qs({ page, per_page: perPage })}`, options),
   transfer: (owner: string, repo: string, newOwner: string) =>
     request<RepoInfo>(`/repos/${owner}/${repo}/transfer`, { method: 'POST', body: JSON.stringify({ new_owner: newOwner }) }),
   createCommitStatus: (owner: string, repo: string, sha: string, data: { state: string; context: string; description?: string; target_url?: string }) =>

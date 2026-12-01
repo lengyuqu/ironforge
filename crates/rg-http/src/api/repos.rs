@@ -1154,10 +1154,13 @@ pub async fn fork_repo_handler(
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
     ),
     responses(
-        (status = 200, description = "Success", body = serde_json::Value),
-        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 200, description = "Readable forks, including their owner namespaces", body = serde_json::Value),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Repository access or token scope denied"),
     ),
 )]
 pub async fn list_forks_handler(
@@ -1165,23 +1168,15 @@ pub async fn list_forks_handler(
     headers: HeaderMap,
     Path((owner, name)): Path<(String, String)>,
     Query(params): Query<PaginationParams>,
-) -> impl IntoResponse {
-    if let Err(e) = require_read(&state, &headers, &owner, &name).await {
-        return e.into_response();
-    }
-
+) -> Result<Json<PaginatedResponse<rg_db::ops::repo_ops::ForkListEntry>>, AppError> {
+    let repo = require_read(&state, &headers, &owner, &name).await?;
     let pagination = params.clamp();
-    let offset = pagination.offset();
     let limit = pagination.limit();
-
-    match rg_core::repo::service::list_forks(&state.db, &owner, &name, offset, limit).await {
-        Ok((forks, total)) => (
-            StatusCode::OK,
-            Json(PaginatedResponse::new(forks, &pagination, total as u64)),
-        )
-            .into_response(),
-        Err(e) => AppError::internal(e.to_string()).into_response(),
-    }
+    let offset = (pagination.page - 1).saturating_mul(limit);
+    let reader_id = super::auth::extract_user_id(&headers, &state.jwt_secret);
+    let (forks, total) =
+        rg_core::repo::service::list_forks(&state.db, repo.id, reader_id, offset, limit).await?;
+    Ok(Json(PaginatedResponse::new(forks, &pagination, total)))
 }
 
 // ── Transfer handler ──────────────────────────────────────────────────

@@ -44,6 +44,7 @@
   let stateScope = '';
   let starVersion = 0;
   let watchVersion = 0;
+  let forkVersion = 0;
 
   let currentUsername = $derived(getUser()?.username || '');
   let isOwnRepo = $derived(Boolean(currentUsername) && currentUsername === owner);
@@ -59,6 +60,8 @@
       watchState = 'not_watching';
       changingWatch = false;
       watchVersion += 1;
+      forking = false;
+      forkVersion += 1;
     }
   });
 
@@ -79,6 +82,8 @@
         starring = false;
         watchState = 'not_watching';
         changingWatch = false;
+        forking = false;
+        forkVersion += 1;
       }
       stateScope = scope;
     }
@@ -214,6 +219,7 @@
   }
 
   async function handleFork() {
+    if (forking) return;
     if (!isLoggedIn()) {
       toast.warning(t('repo.fork.login_required'));
       return;
@@ -225,19 +231,25 @@
     }
 
     forking = true;
+    const version = ++forkVersion;
+    const scope = repoHref;
+    const isCurrent = () => version === forkVersion && scope === repoHref;
 
     try {
       const result = await repos.fork(owner, repo);
+      if (!isCurrent()) return;
       const forkOwner = getUser()?.username;
       const forkName = result?.name || repo;
       toast.success(t('repo.fork.success'));
       if (forkOwner) {
-        goto(`/${forkOwner}/${forkName}`);
+        await goto(`/${encodeURIComponent(forkOwner)}/${encodeURIComponent(forkName)}`);
       }
     } catch (e: unknown) {
+      if (!isCurrent()) return;
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(t('repo.fork.failed') + ': ' + msg);
-      forking = false;
+    } finally {
+      if (isCurrent()) forking = false;
     }
   }
 
@@ -300,18 +312,23 @@
     </a>
   </div>
 
-  <button
-    class="action-btn btn btn-outline btn-sm fork-btn"
-    class:loading={forking}
-    class:disabled={!isLoggedIn() || isOwnRepo}
-    onclick={handleFork}
-    disabled={forking || !isLoggedIn()}
-    title={getForkTitle()}
-    aria-label={getForkTitle()}
-  >
-    <span class="fork-icon" aria-hidden="true"><Icon name="git-fork" size={15} /></span>
-    <span class="label">{forking ? t('repo.forking') : t('repo.fork.label')}</span>
-  </button>
+  <div class="action-group">
+    <button
+      class="action-toggle action-btn btn btn-outline btn-sm fork-btn"
+      class:loading={forking}
+      class:disabled={!isLoggedIn() || isOwnRepo}
+      onclick={handleFork}
+      disabled={forking || !isLoggedIn()}
+      title={getForkTitle()}
+      aria-label={getForkTitle()}
+    >
+      <span class="fork-icon" aria-hidden="true"><Icon name="git-fork" size={15} /></span>
+      <span class="label">{forking ? t('repo.forking') : t('repo.fork.label')}</span>
+    </button>
+    <a class="action-link action-btn btn btn-outline btn-sm" href={`${repoHref}/forks`}>
+      {t('repo.forks')}
+    </a>
+  </div>
 
   <div class="clone-area">
     <button

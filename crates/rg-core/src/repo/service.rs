@@ -1404,18 +1404,25 @@ pub async fn fork_repo(
     Ok(forked)
 }
 
-/// List forks of a repository.
+/// List readable forks of a repository whose access the caller has checked.
 pub async fn list_forks(
     db: &DatabaseConnection,
-    owner: &str,
-    repo_name: &str,
+    origin_repo_id: i64,
+    reader_id: Option<i64>,
     offset: u64,
     limit: u64,
-) -> CoreResult<(Vec<rg_db::entities::repository::Model>, i64)> {
-    let repo = find_repo_by_owner_name(db, owner, repo_name)
-        .await?
-        .ok_or_else(|| CoreError::not_found("repository not found"))?;
-    Ok(repo_ops::list_forks(db, repo.id, offset, limit).await?)
+) -> CoreResult<(Vec<repo_ops::ForkListEntry>, u64)> {
+    use crate::agent::OwnerCap;
+
+    let readers = match reader_id {
+        Some(id) => match crate::agent::owner_cap(db, id).await? {
+            OwnerCap::None => vec![id],
+            OwnerCap::Owner(owner_id) => vec![id, owner_id],
+            OwnerCap::Denied => Vec::new(),
+        },
+        None => Vec::new(),
+    };
+    Ok(repo_ops::list_forks(db, origin_repo_id, &readers, offset, limit).await?)
 }
 
 /// Transfer a repository to a new owner (see the authorization rules below:

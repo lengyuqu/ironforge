@@ -465,7 +465,9 @@
       "login_title": "登录后复刻"
     },
     "forking": "复刻中...",
-    "forks": "复刻",
+    "forks": "派生仓库",
+    "forks_count": "派生仓库（{count}）",
+    "forks_empty": "没有你可查看的派生仓库。",
     "clone": "克隆",
     "clone_title": "克隆",
     "clone_http": "HTTPS",

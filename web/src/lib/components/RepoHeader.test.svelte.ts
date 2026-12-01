@@ -88,6 +88,14 @@ describe('RepoHeader.svelte', () => {
     );
   });
 
+  it('links forks while signed out', () => {
+    render(RepoHeader, { owner: 'alice', repo: 'demo' });
+
+    expect(screen.getByRole('link', { name: 'repo.forks' })).toHaveAttribute(
+      'href', '/alice/demo/forks',
+    );
+  });
+
   it('ignores star clicks while logged out (no API call, no toggle)', async () => {
     render(RepoHeader, { owner: 'alice', repo: 'demo' });
 

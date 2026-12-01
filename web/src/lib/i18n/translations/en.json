@@ -465,6 +465,8 @@
     },
     "forking": "Forking...",
     "forks": "Forks",
+    "forks_count": "Forks ({count})",
+    "forks_empty": "There are no forks visible to you.",
     "clone": "Clone",
     "clone_http": "HTTPS",
     "clone_ssh": "SSH",
