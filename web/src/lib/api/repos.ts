@@ -168,8 +168,11 @@ export const repos = {
     })}`, {
       method: 'DELETE',
     }),
-  log: (owner: string, repo: string, ref?: string, path?: string) => {
-    return request<{ commits: RepoCommitEntry[] }>(`/repos/${owner}/${repo}/log${qs({ ref, path })}`);
+  log: (owner: string, repo: string, ref?: string, path?: string,
+    { limit, offset, signal }: { limit?: number; offset?: number; signal?: AbortSignal } = {}) => {
+    return request<{ commits: RepoCommitEntry[]; commit_sha?: string | null; has_more?: boolean }>(
+      `/repos/${owner}/${repo}/log${qs({ ref, path, limit, offset })}`, { signal },
+    );
   },
   branches: (owner: string, repo: string, options?: RequestOptions) =>
     request<BranchRefResponse[]>(`/repos/${owner}/${repo}/branches`, options).then((branches) => branches.map(normalizeBranchRef)),

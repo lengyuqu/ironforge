@@ -109,6 +109,123 @@ async fn configured_default_branch_is_browsable_with_an_unborn_legacy_head() {
     assert!(archive.bytes().await.unwrap().starts_with(b"PK"));
 }
 
+#[tokio::test]
+async fn repository_history_pages_and_blob_links_keep_the_original_tip() {
+    let app = spawn().await;
+    let token = app.user("historyowner").await;
+    let repo = "/repos/historyowner/history";
+    let (status, _) = app.post("/repos", &token, json!({"name":"history"})).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let file = format!("{repo}/blob/guide.md");
+    let contents = format!("{repo}/contents/guide.md");
+    let (status, first) = app
+        .post(
+            &contents,
+            &token,
+            json!({"content":"first", "message":"Add guide"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{first}");
+    let first: Value = serde_json::from_str(&first).unwrap();
+    // Writes to main must resolve the branch even when a same-name tag points to an older tree.
+    rg_git::ops::update_ref(
+        &app.repo_root.join("historyowner/history.git"),
+        "refs/tags/main",
+        first["commit_sha"].as_str().unwrap(),
+        "create history fixture tag",
+    )
+    .unwrap();
+    let (_, blob) = app.get(&file, None).await;
+    let blob: Value = serde_json::from_str(&blob).unwrap();
+
+    let (status, other) = app
+        .post(
+            &format!("{repo}/contents/other.md"),
+            &token,
+            json!({"content":"other", "message":"Add unrelated file"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{other}");
+    let other: Value = serde_json::from_str(&other).unwrap();
+
+    let (status, second) = app
+        .post(
+            &contents,
+            &token,
+            json!({"content":"second", "message":"Update guide", "sha":blob["sha"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    let second: Value = serde_json::from_str(&second).unwrap();
+    let (_, current_blob) = app.get(&file, None).await;
+    let current_blob: Value = serde_json::from_str(&current_blob).unwrap();
+
+    let (status, page_one) = app
+        .get(&format!("{repo}/log?path=guide.md&limit=1"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{page_one}");
+    let page_one: Value = serde_json::from_str(&page_one).unwrap();
+    let tip = page_one["commit_sha"].as_str().unwrap();
+    assert_eq!(page_one["commit_sha"], second["commit_sha"]);
+    assert_eq!(current_blob["commit_sha"], second["commit_sha"]);
+    assert_eq!(page_one["commits"][0]["sha"], second["commit_sha"]);
+    assert_eq!(page_one["has_more"], true);
+
+    let (status, pushed) = app
+        .post(
+            &contents,
+            &token,
+            json!({"content":"new tip", "message":"Advance branch", "sha":current_blob["sha"]}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{pushed}");
+
+    let (status, old_blob) = app.get(&format!("{file}?ref={tip}"), None).await;
+    assert_eq!(status, StatusCode::OK, "{old_blob}");
+    let old_blob: Value = serde_json::from_str(&old_blob).unwrap();
+    assert_eq!(old_blob["content"], "second");
+    assert_eq!(old_blob["commit_sha"], tip);
+
+    let (status, page_two) = app
+        .get(
+            &format!("{repo}/log?ref={tip}&path=guide.md&limit=1&offset=1"),
+            None,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{page_two}");
+    let page_two: Value = serde_json::from_str(&page_two).unwrap();
+    assert_eq!(page_two["commits"].as_array().unwrap().len(), 1);
+    assert_eq!(page_two["commits"][0]["sha"], first["commit_sha"]);
+    assert_eq!(page_two["has_more"], false);
+
+    let (status, unfiltered) = app
+        .get(&format!("{repo}/log?ref={tip}&limit=1&offset=1"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{unfiltered}");
+    let unfiltered: Value = serde_json::from_str(&unfiltered).unwrap();
+    assert_eq!(unfiltered["commits"][0]["sha"], other["commit_sha"]);
+    assert_eq!(unfiltered["has_more"], true);
+
+    let (_, branch_blob) = app.get(&file, None).await;
+    let branch_blob: Value = serde_json::from_str(&branch_blob).unwrap();
+    let sha = branch_blob["sha"].as_str().unwrap();
+    let (status, deleted) = app
+        .delete(
+            &format!("{contents}?message=Remove+guide&sha={sha}"),
+            &token,
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(app.get(&file, None).await.0, StatusCode::NOT_FOUND);
+    let (status, tag_blob) = app
+        .get(&format!("{file}?ref=refs%2Ftags%2Fmain"), None)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{tag_blob}");
+    let tag_blob: Value = serde_json::from_str(&tag_blob).unwrap();
+    assert_eq!(tag_blob["commit_sha"], first["commit_sha"]);
+}
+
 async fn spawn() -> App {
     let (db, dir) = common::setup_test_db().await;
     let repo_root = dir.path().join("repos");

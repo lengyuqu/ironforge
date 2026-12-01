@@ -507,6 +507,12 @@
     "commits_path_title": "{path} 的历史",
     "commits_clear_filter": "显示全部提交",
     "commits_path_empty": "没有提交修改过此路径。",
+    "history": {
+      "pagination": "提交历史分页",
+      "latest": "查看最新历史",
+      "page": "第 {number} 页",
+      "empty_page": "此页没有提交。"
+    },
     "lines_count": "{count} 行",
     "file_size": {
       "b": " B",
@@ -533,6 +539,7 @@
       "branch": "分支",
       "default_branch": "（默认）",
       "recent_commits": "最近提交",
+      "view_history": "查看提交历史",
       "no_diff": "无差异可用。"
     },
     "refs": {

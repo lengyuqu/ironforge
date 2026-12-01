@@ -502,6 +502,12 @@
     "commits_path_title": "History of {path}",
     "commits_clear_filter": "Show all commits",
     "commits_path_empty": "No commits changed this path.",
+    "history": {
+      "pagination": "Commit history pages",
+      "latest": "Latest history",
+      "page": "Page {number}",
+      "empty_page": "There are no commits on this page."
+    },
     "empty": {
       "title": "Quick setup",
       "desc": "If you're new here and want to get started quickly, the easiest way is to push an existing repository.",
@@ -598,6 +604,7 @@
       "branch": "Branch",
       "default_branch": "(default)",
       "recent_commits": "Recent commits",
+      "view_history": "View commit history",
       "no_diff": "No diff available."
     },
     "refs": {

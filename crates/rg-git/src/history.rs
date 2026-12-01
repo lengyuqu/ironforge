@@ -24,6 +24,17 @@ pub fn commits_touching_path(
     path: &str,
     limit: usize,
 ) -> anyhow::Result<Vec<gix::ObjectId>> {
+    commits_touching_path_page(repo_path, commitish, path, 0, limit)
+}
+
+/// Skip `offset` matching commits before collecting up to `limit` results.
+pub fn commits_touching_path_page(
+    repo_path: &Path,
+    commitish: &str,
+    path: &str,
+    mut offset: usize,
+    limit: usize,
+) -> anyhow::Result<Vec<gix::ObjectId>> {
     let repo = gix::open(repo_path)
         .with_context(|| format!("failed to open repository: {}", repo_path.display()))?;
     let path = path.trim_matches('/');
@@ -61,10 +72,8 @@ pub fn commits_touching_path(
         let state = path_state(&commit, path)?;
         let parents: Vec<gix::ObjectId> = commit.parent_ids().map(|p| p.detach()).collect();
 
-        if parents.is_empty() {
-            if state.is_some() {
-                found.push(id);
-            }
+        let changed = if parents.is_empty() {
+            state.is_some()
         } else {
             let mut parent_commits = Vec::with_capacity(parents.len());
             let mut same_as = None;
@@ -84,18 +93,26 @@ pub fn commits_touching_path(
                 Some(index) => {
                     let parent = &parent_commits[index];
                     push(&mut queue, parent.id, commit_time(parent));
+                    false
                 }
                 None => {
-                    found.push(id);
                     for parent in &parent_commits {
                         push(&mut queue, parent.id, commit_time(parent));
                     }
+                    true
                 }
             }
-        }
+        };
 
-        if found.len() >= limit {
-            break;
+        if changed {
+            if offset > 0 {
+                offset -= 1;
+            } else {
+                found.push(id);
+                if found.len() == limit {
+                    break;
+                }
+            }
         }
     }
     Ok(found)

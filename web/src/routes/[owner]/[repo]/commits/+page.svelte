@@ -8,55 +8,67 @@
   import { createT, formatDate } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { page } from '$app/state';
-  import { buildBlobHref, buildHistoryHref } from '$lib/utils/repoUrls';
+  import { buildBlobHref, buildHistoryHref, buildTreeHref, isCommitRef } from '$lib/utils/repoUrls';
+  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
 
   const t = createT();
   const latest = createLatest();
-  
+  const PER_PAGE = 50;
+
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
   // Optional filters from the URL: ?ref=<branch|tag|sha>&path=<file or directory>.
   // Without a ref the server resolves HEAD (the default branch).
   let refName = $derived(page.url.searchParams.get('ref') || '');
-  let filterPath = $derived(page.url.searchParams.get('path') || '');
-  
+  const pathParam = $derived(page.url.searchParams.get('path') ?? '');
+  const filterPath = $derived(pathParam.replace(/\/+$/, ''));
+  const snapshotParam = $derived(page.url.searchParams.get('at') ?? '');
+  const snapshot = $derived(isCommitRef(snapshotParam) ? snapshotParam : '');
+  const pathHref = $derived(pathParam.endsWith('/')
+    ? buildTreeHref(owner, repo, snapshot || refName, filterPath)
+    : buildBlobHref(owner, repo, snapshot || refName, filterPath));
+  const requestedPage = $derived(readPageParam(page.url));
+  const currentPage = $derived(Number.isSafeInteger((requestedPage - 1) * PER_PAGE) ? requestedPage : 1);
+
   let commits = $state<RepoCommitEntry[]>([]);
+  let commitSha = $state<string | null>(null);
+  let hasMore = $state(false);
   let loading = $state(true);
   let error = $state('');
 
   $effect(() => {
-    const reqOwner = owner;
-    const reqRepo = repo;
-    if (!reqOwner || !reqRepo) {
-      latest.invalidate();
-      return;
-    }
-    const reqRef = refName;
-    const reqPath = filterPath;
-    const isCurrent = latest.begin();
+    void loadHistory();
+    return () => latest.invalidate();
+  });
 
+  async function loadHistory() {
+    const isCurrent = latest.begin();
     loading = true;
     error = '';
-
-    repos.log(reqOwner, reqRepo, reqRef || undefined, reqPath || undefined)
-      .then(r => {
-        if (!isCurrent()) return;
-        if (r && r.commits && Array.isArray(r.commits)) {
-          commits = r.commits;
-        } else {
-          error = t('errors.invalid_response');
-        }
-      })
-      .catch((e) => {
-        if (!isCurrent()) return;
-        error = toErrorMessage(e, t('errors.load_failed'));
-      })
-      .finally(() => {
-        if (isCurrent()) {
-          loading = false;
-        }
+    try {
+      const result = await repos.log(owner, repo, snapshot || refName || undefined, filterPath || undefined, {
+        limit: PER_PAGE,
+        offset: (currentPage - 1) * PER_PAGE,
+        signal: isCurrent.signal,
       });
-  });
+      if (!isCurrent()) return;
+      if (!Array.isArray(result?.commits)) {
+        error = t('errors.invalid_response');
+        return;
+      }
+      commits = result.commits;
+      commitSha = result.commit_sha ?? null;
+      hasMore = Boolean(result.has_more);
+    } catch (e) {
+      if (isCurrent()) error = toErrorMessage(e, t('errors.load_failed'));
+    } finally {
+      if (isCurrent()) loading = false;
+    }
+  }
+
+  function historyHref(next: number): string {
+    return buildQueryHref(page.url, { page: next === 1 ? null : next, at: commitSha });
+  }
 </script>
 
 <svelte:head>
@@ -66,7 +78,7 @@
 {#if filterPath}
   <h1>{t('repo.commits_path_title', { path: filterPath })}</h1>
   <p class="filter-links">
-    <a href={buildBlobHref(owner, repo, refName, filterPath)}>{filterPath}</a>
+    <a href={pathHref}>{filterPath}</a>
     <span aria-hidden="true">·</span>
     <a href={buildHistoryHref(owner, repo, refName, '')}>{t('repo.commits_clear_filter')}</a>
   </p>
@@ -76,17 +88,15 @@
 
 {#if error}
   <ErrorBanner message={error}>
-    <button class="btn btn-sm" onclick={() => window.location.reload()}>{t('common.retry')}</button>
+    <button type="button" class="btn btn-sm" onclick={loadHistory}>{t('common.retry')}</button>
   </ErrorBanner>
-{/if}
-
-{#if loading}
+{:else if loading}
   <LoadingState />
 {:else if commits.length === 0}
-  <EmptyState title={filterPath ? t('repo.commits_path_empty') : t('repo.commits_empty', 'No commits yet.')} />
+  <EmptyState title={t(currentPage > 1 ? 'repo.history.empty_page' : filterPath ? 'repo.commits_path_empty' : 'repo.commits_empty')} />
 {:else}
   <div class="commits-list">
-    {#each commits as commit}
+    {#each commits as commit (commit.sha)}
       <div class="commit-item">
         <div class="commit-icon">📝</div>
         <div class="commit-body">
@@ -102,6 +112,21 @@
       </div>
     {/each}
   </div>
+{/if}
+
+{#if !loading && !error && (currentPage > 1 || hasMore || snapshot)}
+  <nav class="history-pages" aria-label={t('repo.history.pagination')}>
+    {#if snapshot || currentPage > 1}
+      <a href={buildQueryHref(page.url, { page: null, at: null })}>{t('repo.history.latest')}</a>
+    {/if}
+    {#if currentPage > 1}
+      <a class="btn-outline btn-sm" rel="prev" href={historyHref(currentPage - 1)}>{t('common.previous')}</a>
+    {/if}
+    <span aria-current="page">{t('repo.history.page', { number: currentPage })}</span>
+    {#if hasMore && commitSha}
+      <a class="btn-outline btn-sm" rel="next" href={historyHref(currentPage + 1)}>{t('common.next')}</a>
+    {/if}
+  </nav>
 {/if}
 
 <style>
@@ -173,5 +198,15 @@
     padding: 2px 6px;
     border-radius: 3px;
     font-size: 12px;
+  }
+
+  .history-pages {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 16px;
+    font-size: 13px;
   }
 </style>
