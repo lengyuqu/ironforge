@@ -1525,6 +1525,28 @@
       "personal": "Personal",
       "organization": "Organization"
     },
+    "health": {
+      "title": "Instance health",
+      "refresh": "Refresh health checks",
+      "load_failed": "Could not load the instance health report.",
+      "version": "Version {version}",
+      "checked": "Last checked {time}",
+      "checks": {
+        "database": "Database",
+        "filesystem": "Repository storage",
+        "git": "Git",
+        "metrics": "Metrics",
+        "smtp": "SMTP (when configured)"
+      },
+      "status": {
+        "ok": "Healthy",
+        "degraded": "Degraded",
+        "unhealthy": "Unhealthy",
+        "error": "Check failed",
+        "builtin": "Built in",
+        "not_initialized": "Not initialized"
+      }
+    },
     "title": "Admin Panel",
     "overview": "Overview",
     "nav_label": "Admin navigation",

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createT } from '$lib/i18n';
+  import InstanceHealthPanel from '$lib/components/admin/InstanceHealthPanel.svelte';
   import Icon, { type IconName } from '$lib/components/Icon.svelte';
 
   const t = createT();
@@ -22,6 +23,8 @@
   <h1>{t('admin.title')}</h1>
   <p class="subtitle">{t('admin.subtitle')}</p>
 </div>
+
+<InstanceHealthPanel />
 
 <div class="cards">
   {#each cards as card (card.href)}
