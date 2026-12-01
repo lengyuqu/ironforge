@@ -21,6 +21,11 @@
   let showCreate = $state(false);
   let newTitle = $state('');
   let newContent = $state('');
+  let pageSearch = $state('');
+  let home = $derived(pageList.find((wikiPage) => wikiPage.title.toLowerCase() === 'home'));
+  let matchingPages = $derived(pageList.filter((wikiPage) =>
+    wikiPage.title.toLowerCase().includes(pageSearch.trim().toLowerCase())
+  ));
 
   $effect(() => { void loadPages(); });
 
@@ -65,7 +70,14 @@
 
 <div class="toolbar">
   <h2>{t('wiki.pages')}</h2>
-  <button class="btn-primary" onclick={() => showCreate = !showCreate}>{t('wiki.new')}</button>
+  <div class="wiki-actions">
+    {#if home}
+      <a class="btn-secondary" href={`/${owner}/${repo}/wiki/${encodeURIComponent(home.title)}`}>
+        {t('wiki.home')}
+      </a>
+    {/if}
+    <button class="btn-primary" onclick={() => showCreate = !showCreate}>{t('wiki.new')}</button>
+  </div>
 </div>
 
 {#if showCreate}
@@ -96,18 +108,26 @@
 {:else if pageList.length === 0}
   <EmptyState title={t('wiki.empty')} />
 {:else}
+  <input class="wiki-search" type="search" bind:value={pageSearch}
+    aria-label={t('wiki.search_pages')} placeholder={t('wiki.search_pages')} />
+  {#if matchingPages.length}
   <div class="page-list">
-    {#each pageList as p}
+    {#each matchingPages as p (p.id)}
       <a href={`/${owner}/${repo}/wiki/${encodeURIComponent(p.title)}`} class="wiki-item">
         📄 {p.title}
         <span class="text-secondary text-sm">{formatDate(p.updated_at)}</span>
       </a>
     {/each}
   </div>
+  {:else}
+    <EmptyState title={t('wiki.no_matching_pages')} />
+  {/if}
 {/if}
 
 <style>
-  .toolbar { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-bottom: 16px; }
+  .wiki-actions { display: flex; align-items: center; gap: 8px; }
+  .wiki-search { display: block; width: min(100%, 22rem); margin-bottom: 12px; }
 
   .create-form {
     padding: 24px;

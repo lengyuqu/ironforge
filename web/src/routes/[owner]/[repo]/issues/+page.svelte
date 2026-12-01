@@ -4,14 +4,13 @@
   import Pagination from '$lib/components/Pagination.svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { issues, type IssueConfig, type IssueTemplate } from '$lib/api/client.svelte';
-  import type { Issue } from '$lib/types/entities';
+  import { issues, labels, milestones, type IssueConfig, type IssueTemplate } from '$lib/api/client.svelte';
+  import type { Issue, Label, Milestone } from '$lib/types/entities';
   import IssueFilterTabs from '$lib/components/issues/IssueFilterTabs.svelte';
   import IssueList from '$lib/components/issues/IssueList.svelte';
   import IssueTemplateChooser from '$lib/components/issues/IssueTemplateChooser.svelte';
   import IssueCreateForm from '$lib/components/issues/IssueCreateForm.svelte';
-  import { milestones } from '$lib/api/client.svelte';
-  import type { Milestone } from '$lib/types/entities';
+  import { getUser } from '$lib/stores/auth.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { buildQueryHref, readEnumParam, readPageParam } from '$lib/utils/urlQuery';
@@ -29,12 +28,17 @@
   let filterState = $derived(readEnumParam(page.url, 'state', 'open', ISSUE_STATES));
   // Milestone filter (M2-2 A1): '' = no constraint, 'none' = no milestone, else String(id).
   let milestoneFilter = $derived(page.url.searchParams.get('milestone') ?? '');
+  let labelFilter = $derived(page.url.searchParams.get('label_id') ?? '');
+  let assigneeFilter = $derived(page.url.searchParams.get('assignee') ?? '');
+  let viewer = $derived(getUser()?.username ?? '');
   let currentPage = $derived(readPageParam(page.url));
   let total = $state(0);
   let milestoneList = $state<Milestone[]>([]);
+  let labelList = $state<Label[]>([]);
 
   const issuesLatest = createLatest();
   const milestonesLatest = createLatest();
+  const labelsLatest = createLatest();
 
   let showCreate = $state(false);
   let showChooser = $state(false);
@@ -56,6 +60,7 @@
 
   $effect(() => {
     void loadMilestones();
+    void loadLabels();
   });
 
   async function loadIssues() {
@@ -63,6 +68,8 @@
     const reqRepo = repo;
     const reqState = filterState;
     const reqMilestone = milestoneFilter;
+    const reqLabel = labelFilter;
+    const reqAssignee = assigneeFilter;
     const reqPage = currentPage;
     const isCurrent = issuesLatest.begin();
     try {
@@ -75,8 +82,9 @@
         reqPage,
         PER_PAGE,
         undefined,
-        undefined,
+        reqAssignee || undefined,
         reqMilestone || undefined,
+        reqLabel || undefined,
       );
       if (!isCurrent()) return;
       issueList = res.data;
@@ -95,6 +103,18 @@
       if (isCurrent()) {
         loading = false;
       }
+    }
+  }
+
+  async function loadLabels() {
+    const reqOwner = owner;
+    const reqRepo = repo;
+    const isCurrent = labelsLatest.begin();
+    try {
+      const list = await labels.list(reqOwner, reqRepo);
+      if (isCurrent()) labelList = list;
+    } catch {
+      if (isCurrent()) labelList = [];
     }
   }
 
@@ -122,6 +142,20 @@
 
   function changeMilestone(next: string) {
     void goto(buildQueryHref(page.url, { milestone: next || null, page: null }), {
+      keepFocus: true,
+      noScroll: true,
+    });
+  }
+
+  function changeLabel(next: string) {
+    void goto(buildQueryHref(page.url, { label_id: next || null, page: null }), {
+      keepFocus: true,
+      noScroll: true,
+    });
+  }
+
+  function changeAssignee(checked: boolean) {
+    void goto(buildQueryHref(page.url, { assignee: checked ? viewer : null, page: null }), {
       keepFocus: true,
       noScroll: true,
     });
@@ -199,9 +233,9 @@
     }
   }
 
-  async function handleCreated() {
+  async function handleCreated(number: number) {
     showCreate = false;
-    await loadIssues();
+    await goto(`/${owner}/${repo}/issues/${number}`);
   }
 </script>
 
@@ -210,13 +244,38 @@
 </svelte:head>
 
 <div class="gh-toolbar issues-toolbar">
-  <IssueFilterTabs
-    filter={filterState}
-    onFilterChange={changeFilter}
-    milestones={milestoneList}
-    milestoneFilter={milestoneFilter}
-    onMilestoneChange={changeMilestone}
-  />
+  <div>
+    <IssueFilterTabs
+      filter={filterState}
+      onFilterChange={changeFilter}
+      milestones={milestoneList}
+      milestoneFilter={milestoneFilter}
+      onMilestoneChange={changeMilestone}
+    />
+    <div class="issue-filters">
+      {#if labelList.length || labelFilter}
+        <label>
+          {t('issues.filter_label')}
+          <select value={labelFilter} onchange={(event) => changeLabel(event.currentTarget.value)}>
+            <option value="">{t('common.all')}</option>
+            {#each labelList as label (label.id)}
+              <option value={String(label.id)}>{label.name}</option>
+            {/each}
+            {#if labelFilter && !labelList.some((label) => String(label.id) === labelFilter)}
+              <option value={labelFilter}>{labelFilter}</option>
+            {/if}
+          </select>
+        </label>
+      {/if}
+      {#if viewer}
+        <label>
+          <input type="checkbox" checked={assigneeFilter === viewer}
+            onchange={(event) => changeAssignee(event.currentTarget.checked)} />
+          {t('issues.assigned_to_me')}
+        </label>
+      {/if}
+    </div>
+  </div>
   <button class="btn-primary" onclick={openCreate}>
     {t('issues.new')}
   </button>
@@ -258,9 +317,20 @@
 <style>
   .issues-toolbar {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
+    gap: 12px;
+    flex-wrap: wrap;
     justify-content: space-between;
     margin-bottom: 16px;
   }
+
+  .issue-filters, .issue-filters label {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .issue-filters { margin-top: 8px; gap: 14px; }
+  .issue-filters label { font-size: 0.8rem; color: var(--text-secondary); }
 
 </style>

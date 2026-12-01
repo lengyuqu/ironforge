@@ -33,8 +33,6 @@ vi.mock('$lib/components/toast.svelte', () => ({
 
 import PullCreateForm from './PullCreateForm.svelte';
 
-// `feature` is listed first so happy-dom (which cannot honour an explicit
-// <select> value) coerces the bound head branch to the first enabled option.
 const BRANCHES = [
   { name: 'feature', is_default: false },
   { name: 'main', is_default: true },
@@ -43,7 +41,7 @@ const BRANCHES = [
 beforeEach(() => {
   [pullsCreate, pullsTemplate, reposBranches, milestonesList].forEach((f) => f.mockReset());
   toastError.mockClear();
-  pullsCreate.mockResolvedValue({});
+  pullsCreate.mockResolvedValue({ number: 7 });
   pullsTemplate.mockResolvedValue(undefined);
   reposBranches.mockResolvedValue(BRANCHES);
   milestonesList.mockResolvedValue([]);
@@ -96,8 +94,7 @@ describe('PullCreateForm.svelte', () => {
     const onCreated = vi.fn();
     const { container } = render(PullCreateForm, { owner: 'o', repo: 'r', onCreated, onCancel: () => {} });
     await screen.findAllByText('feature');
-    // happy-dom coerces the select to its first enabled option ("feature")
-    await fireEvent.change(headSelect(container));
+    await fireEvent.change(headSelect(container), { target: { value: 'feature' } });
     await fireEvent.input(titleInput(container), { target: { value: 'My new PR' } });
 
     expect((screen.getByText('pulls.create_form.submit') as HTMLButtonElement).disabled).toBe(false);
@@ -112,14 +109,31 @@ describe('PullCreateForm.svelte', () => {
         draft: false,
       })
     );
-    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(7));
+  });
+
+  it('uses the repository default branch and blocks identical refs', async () => {
+    reposBranches.mockResolvedValue([
+      { name: 'feature', is_default: false },
+      { name: 'trunk', is_default: false },
+    ]);
+    const { container } = render(PullCreateForm, {
+      owner: 'o', repo: 'r', defaultBranch: 'trunk', onCreated: () => {}, onCancel: () => {},
+    });
+    await screen.findByText(/trunk.*default_branch/);
+    expect(screen.getByLabelText('pulls.create_form.into')).toHaveValue('trunk');
+    await fireEvent.change(headSelect(container), { target: { value: 'trunk' } });
+    await fireEvent.input(titleInput(container), { target: { value: 'Same branch' } });
+    await fireEvent.click(screen.getByText('pulls.create_form.submit'));
+    expect(screen.getByText('pulls.create_form.same_branch')).toBeInTheDocument();
+    expect(pullsCreate).not.toHaveBeenCalled();
   });
 
   it('creates a draft PR when the draft checkbox is set', async () => {
     const onCreated = vi.fn();
     const { container } = render(PullCreateForm, { owner: 'o', repo: 'r', onCreated, onCancel: () => {} });
     await screen.findAllByText('feature');
-    await fireEvent.change(headSelect(container));
+    await fireEvent.change(headSelect(container), { target: { value: 'feature' } });
     await fireEvent.input(titleInput(container), { target: { value: 'Draft PR' } });
     await fireEvent.click(screen.getByLabelText('pulls.create_form.draft'));
     await fireEvent.click(screen.getByText('pulls.create_form.submit'));
@@ -140,7 +154,7 @@ describe('PullCreateForm.svelte', () => {
     const onCreated = vi.fn();
     const { container } = render(PullCreateForm, { owner: 'o', repo: 'r', onCreated, onCancel: () => {} });
     await screen.findAllByText('feature');
-    await fireEvent.change(headSelect(container));
+    await fireEvent.change(headSelect(container), { target: { value: 'feature' } });
     await fireEvent.input(titleInput(container), { target: { value: 'Milestoned PR' } });
     await screen.findByText('v1');
     const milestoneSelect = container.querySelectorAll('select')[2] as HTMLSelectElement;
@@ -166,7 +180,7 @@ describe('PullCreateForm.svelte', () => {
     pullsCreate.mockRejectedValue(new Error('branch conflict'));
     const { container } = render(PullCreateForm, { owner: 'o', repo: 'r', onCreated: () => {}, onCancel: () => {} });
     await screen.findAllByText('feature');
-    await fireEvent.change(headSelect(container));
+    await fireEvent.change(headSelect(container), { target: { value: 'feature' } });
     await fireEvent.input(titleInput(container), { target: { value: 'Broken' } });
     await fireEvent.click(screen.getByText('pulls.create_form.submit'));
     expect(await screen.findByText('branch conflict')).toBeInTheDocument();

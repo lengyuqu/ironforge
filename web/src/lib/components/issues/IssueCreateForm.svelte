@@ -25,7 +25,7 @@
     initialBody?: string;
     initialLabels?: string;
     initialAssignees?: string;
-    onCreated: () => void | Promise<void>;
+    onCreated: (number: number) => void | Promise<void>;
     onCancel: () => void;
   } = $props();
 
@@ -109,7 +109,7 @@
         ? newAssignees.split(',').map((a) => a.trim()).filter(Boolean)
         : undefined;
       await guard.suspend(async () => {
-        await issues.create(
+        const issue = await issues.create(
           owner,
           repo,
           newTitle,
@@ -118,7 +118,7 @@
           assignees,
           selectedMilestone === '' ? undefined : selectedMilestone,
         );
-        await onCreated();
+        await onCreated(issue.number);
       });
     } catch (err) {
       formError = toErrorMessage(err, t('errors.create_failed', 'Create failed'));

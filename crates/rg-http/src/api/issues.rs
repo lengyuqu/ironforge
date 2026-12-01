@@ -106,6 +106,8 @@ pub struct ListQuery {
     pub state: Option<String>,
     #[serde(default)]
     pub labels: Option<String>,
+    /// Filter by an exact repository label ID in addition to any label names.
+    pub label_id: Option<i64>,
     /// Filter by assignee username (ISSUE-105).
     #[serde(default)]
     pub assignee: Option<String>,
@@ -310,119 +312,82 @@ pub async fn list_issues(
     headers: HeaderMap,
     Query(params): Query<ListQuery>,
 ) -> impl IntoResponse {
-    if let Err(e) = resolve_and_check_read_access(&state, &headers, &owner, &repo).await {
-        return e.into_response();
-    }
+    use rg_db::ops::issue_ops::{list_by_repo_filtered, IssueFilters, MilestoneFilter};
 
-    let state_filter = params.state.as_deref();
+    let repository = match resolve_and_check_read_access(&state, &headers, &owner, &repo).await {
+        Ok(repository) => repository,
+        Err(e) => return e.into_response(),
+    };
     let pagination = params.pagination.clamp();
-
-    // Assignee filter (ISSUE-105): resolve via junction table.
-    if let Some(ref assignee) = params.assignee {
-        let assignee = assignee.trim();
-        if !assignee.is_empty() {
-            return match rg_core::issue::list_issues_filtered_by_assignee(
-                &state.db,
-                &owner,
-                &repo,
-                state_filter,
-                assignee,
-                pagination.offset(),
-                pagination.limit(),
-            )
-            .await
-            {
-                Ok((data, total)) => {
-                    let data = issues_with_authors(&state.db, data).await;
-                    (
-                        StatusCode::OK,
-                        Json(PaginatedResponse::new(data, &pagination, total as u64)),
-                    )
-                        .into_response()
+    let assignee = match params.assignee.as_deref().map(str::trim) {
+        Some(username) if !username.is_empty() => {
+            match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
+                Ok(Some(user)) => Some(user.id),
+                Ok(None) => {
+                    return AppError::not_found(format!("unknown assignee: {username}"))
+                        .into_response();
                 }
-                Err(e) => AppError::from(e).into_response(),
-            };
+                Err(e) => return AppError::from(e).into_response(),
+            }
         }
-    }
+        _ => None,
+    };
+    let milestone = match params.milestone.as_deref().map(str::trim) {
+        None | Some("") => None,
+        Some("none") => Some(MilestoneFilter::None),
+        Some("*") => Some(MilestoneFilter::Any),
+        Some(raw) => match raw.parse::<i64>() {
+            Ok(id) if id > 0 => Some(MilestoneFilter::Id(id)),
+            _ => {
+                return AppError::bad_request(format!(
+                    "invalid milestone filter '{raw}': expected an id, 'none' or '*'"
+                ))
+                .into_response();
+            }
+        },
+    };
 
-    // If labels filter is present, use filtered query
-    if let Some(ref labels_str) = params.labels {
-        let label_names: Vec<String> = labels_str
+    let mut label_ids: Vec<i64> = params.label_id.into_iter().collect();
+    if let Some(raw) = params.labels.as_deref() {
+        let names: std::collections::BTreeSet<_> = raw
             .split(',')
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
             .collect();
-        if !label_names.is_empty() {
-            return match rg_core::issue::list_issues_filtered_by_labels(
-                &state.db,
-                &owner,
-                &repo,
-                state_filter,
-                &label_names,
-                pagination.offset(),
-                pagination.limit(),
-            )
-            .await
-            {
-                Ok((data, total)) => {
-                    let data = issues_with_authors(&state.db, data).await;
-                    (
-                        StatusCode::OK,
-                        Json(PaginatedResponse::new(data, &pagination, total as u64)),
-                    )
-                        .into_response()
-                }
-                Err(e) => AppError::from(e).into_response(),
+        if !names.is_empty() {
+            let labels = match rg_db::ops::label_ops::list_by_repo(&state.db, repository.id).await {
+                Ok(labels) => labels,
+                Err(e) => return AppError::from(e).into_response(),
             };
+            let matching: Vec<_> = labels
+                .iter()
+                .filter(|label| names.contains(label.name.as_str()))
+                .map(|label| label.id)
+                .collect();
+            if matching.len() != names.len() {
+                return Json(PaginatedResponse::<IssueResponse>::new(
+                    Vec::new(),
+                    &pagination,
+                    0,
+                ))
+                .into_response();
+            }
+            label_ids.extend(matching);
+            label_ids.sort_unstable();
+            label_ids.dedup();
         }
     }
 
-    // If milestone filter is present: `{id}`, `none` (no milestone) or `*` (any).
-    if let Some(ref raw) = params.milestone {
-        let raw = raw.trim();
-        if !raw.is_empty() {
-            let filter = match raw {
-                "none" => rg_db::ops::issue_ops::MilestoneFilter::None,
-                "*" => rg_db::ops::issue_ops::MilestoneFilter::Any,
-                _ => match raw.parse::<i64>() {
-                    Ok(id) if id > 0 => rg_db::ops::issue_ops::MilestoneFilter::Id(id),
-                    _ => {
-                        return AppError::bad_request(format!(
-                            "invalid milestone filter '{raw}': expected an id, 'none' or '*'"
-                        ))
-                        .into_response()
-                    }
-                },
-            };
-            return match rg_core::issue::list_issues_filtered_by_milestone(
-                &state.db,
-                &owner,
-                &repo,
-                state_filter,
-                filter,
-                pagination.offset(),
-                pagination.limit(),
-            )
-            .await
-            {
-                Ok((data, total)) => {
-                    let data = issues_with_authors(&state.db, data).await;
-                    (
-                        StatusCode::OK,
-                        Json(PaginatedResponse::new(data, &pagination, total as u64)),
-                    )
-                        .into_response()
-                }
-                Err(e) => AppError::from(e).into_response(),
-            };
-        }
-    }
-
-    match rg_core::issue::list_issues_paginated(
+    let filters = IssueFilters {
+        state: params.state.as_deref(),
+        milestone,
+        label_ids: &label_ids,
+        assignee_id: assignee,
+    };
+    match list_by_repo_filtered(
         &state.db,
-        &owner,
-        &repo,
-        state_filter,
+        repository.id,
+        filters,
         pagination.offset(),
         pagination.limit(),
     )
@@ -430,11 +395,7 @@ pub async fn list_issues(
     {
         Ok((data, total)) => {
             let data = issues_with_authors(&state.db, data).await;
-            (
-                StatusCode::OK,
-                Json(PaginatedResponse::new(data, &pagination, total as u64)),
-            )
-                .into_response()
+            Json(PaginatedResponse::new(data, &pagination, total as u64)).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
     }

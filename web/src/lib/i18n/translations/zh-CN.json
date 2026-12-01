@@ -588,6 +588,8 @@
     "clone_ssh_tab": "SSH 克隆"
   },
   "issues": {
+    "filter_label": "标签",
+    "assigned_to_me": "指派给我",
     "title": "问题",
     "tabs": {
       "open": "● 开放",
@@ -678,6 +680,7 @@
     },
     "new": "新建拉取请求",
     "create_form": {
+      "same_branch": "源分支和目标分支必须不同",
       "title": "创建拉取请求",
       "from": "从（head）",
       "into": "并入（base）",
@@ -810,6 +813,9 @@
     "page_title_number": "合并请求 #{number}"
   },
   "wiki": {
+    "home": "Wiki 首页",
+    "search_pages": "搜索 Wiki 页面",
+    "no_matching_pages": "没有匹配的 Wiki 页面",
     "title": "Wiki",
     "pages": "Wiki 页面",
     "new": "新建页面",

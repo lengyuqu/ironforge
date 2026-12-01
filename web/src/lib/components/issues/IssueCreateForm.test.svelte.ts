@@ -21,7 +21,7 @@ describe('IssueCreateForm.svelte', () => {
   beforeEach(() => {
     createMock.mockReset();
     milestonesListMock.mockReset();
-    createMock.mockResolvedValue(undefined);
+    createMock.mockResolvedValue({ number: 7 });
     milestonesListMock.mockResolvedValue([]);
   });
 
@@ -67,7 +67,7 @@ describe('IssueCreateForm.svelte', () => {
     await waitFor(() =>
       expect(createMock).toHaveBeenCalledWith('acme', 'web', 'Bug report', undefined, ['x', 'y'], ['u'], undefined)
     );
-    await waitFor(() => expect(onCreated).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(7));
   });
 
   it('shows a form error and does not call onCreated when create fails', async () => {

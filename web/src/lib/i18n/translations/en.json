@@ -588,6 +588,8 @@
     "clone_ssh_tab": "SSH clone"
   },
   "issues": {
+    "filter_label": "Label",
+    "assigned_to_me": "Assigned to me",
     "title": "Issues",
     "tabs": {
       "open": "● Open",
@@ -678,6 +680,7 @@
     },
     "new": "New Pull Request",
     "create_form": {
+      "same_branch": "The source and target branches must be different",
       "title": "Create Pull Request",
       "from": "From (head)",
       "into": "Into (base)",
@@ -810,6 +813,9 @@
     "page_title_number": "PR #{number}"
   },
   "wiki": {
+    "home": "Wiki home",
+    "search_pages": "Find a Wiki page",
+    "no_matching_pages": "No matching Wiki pages",
     "title": "Wiki",
     "pages": "Wiki Pages",
     "new": "New Page",
