@@ -800,6 +800,10 @@
   "pulls": {
     "compare": {
       "action": "对比分支",
+      "short_action": "对比",
+      "compare_named": "对比分支 {branch}",
+      "sign_in_required": "登录后可对比分支。",
+      "pick_branches": "请选择两个不同的分支，以查看提交和文件变更。",
       "existing": "这两个分支已有打开的合并请求",
       "commits": "新增提交（{count}）",
       "truncated": "当前显示前 50 条提交。",

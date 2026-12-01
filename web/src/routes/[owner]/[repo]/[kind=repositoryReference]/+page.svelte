@@ -11,7 +11,7 @@
   import type { Branch } from '$lib/types/entities';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
-  import { buildArchiveApiPath, buildHistoryHref, buildTreeHref } from '$lib/utils/repoUrls';
+  import { buildArchiveApiPath, buildBranchComparisonHref, buildHistoryHref, buildTreeHref } from '$lib/utils/repoUrls';
 
   const t = createT();
   const latest = createLatest();
@@ -27,9 +27,9 @@
   let search = $state('');
   let loading = $state(true);
   let error = $state('');
+  const defaultBranch = $derived(repoContext?.repoInfo?.default_branch || refs.find((ref) => ref.is_default)?.name);
 
   function isDefault(ref: Branch): boolean {
-    const defaultBranch = repoContext?.repoInfo?.default_branch;
     return !showTags && (defaultBranch ? ref.name === defaultBranch : Boolean(ref.is_default));
   }
 
@@ -111,6 +111,11 @@
                   {label}
                 </a>
               {/each}
+            {:else if !isDefault(ref)}
+              <a href={buildBranchComparisonHref(owner, repo, defaultBranch, ref.name)}
+                class="btn-outline btn-sm" aria-label={t('pulls.compare.compare_named', { branch: ref.name })}>
+                {t('pulls.compare.short_action')}
+              </a>
             {/if}
           </div>
         </li>

@@ -1,12 +1,11 @@
 <script lang="ts">
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import PrDiffView from './PrDiffView.svelte';
+  import BranchComparisonView from './BranchComparisonView.svelte';
   import { milestones, pulls, repos } from '$lib/api/client.svelte';
   import type { BranchComparison } from '$lib/api/pulls';
   import { tick } from 'svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
-  import { buildCommitHref } from '$lib/utils/repoUrls';
   import { useUnsavedChangesGuard } from '$lib/utils/unsavedChanges.svelte';
   import { createT } from '$lib/i18n';
   import type { Milestone } from '$lib/types/entities';
@@ -17,12 +16,16 @@
     owner,
     repo,
     defaultBranch,
+    initialBase,
+    initialHead,
     onCreated,
     onCancel,
   }: {
     owner: string;
     repo: string;
     defaultBranch?: string;
+    initialBase?: string;
+    initialHead?: string;
     onCreated: (number: number) => void | Promise<void>;
     onCancel: () => void;
   } = $props();
@@ -34,8 +37,8 @@
   let newTitle = $state('');
   let newBody = $state('');
   let baselineBody = $state('');
-  let newHead = $state('');
-  let baseChoice = $state('');
+  let newHead = $derived(initialHead ?? '');
+  let baseChoice = $derived(initialBase ?? '');
   let newDraft = $state(false);
   let newMilestone = $state<number | ''>('');
   let branches = $state<{ name: string; is_default: boolean }[]>([]);
@@ -217,28 +220,7 @@
       <ErrorBanner message={compareError} />
     {/if}
     {#if comparison}
-      <section class="comparison" aria-label={t('pulls.compare.action')}>
-        {#if comparison.existing_open_pull_requests.length}
-          <div role="status">
-            {t('pulls.compare.existing')}
-            {#each comparison.existing_open_pull_requests as number (number)}
-              <a href={`/${owner}/${repo}/pulls/${number}`}>#{number}</a>
-            {/each}
-          </div>
-        {/if}
-        {#if comparison.commits.length}
-          <h3>{t('pulls.compare.commits', { count: comparison.commits.length })}</h3>
-          {#if comparison.commits_truncated}<p class="optional">{t('pulls.compare.truncated')}</p>{/if}
-          <ul>
-            {#each comparison.commits as commit (commit.sha)}
-              <li><a href={buildCommitHref(owner, repo, newHead, commit.sha)}><code>{commit.sha.slice(0, 7)}</code></a> {commit.title}</li>
-            {/each}
-          </ul>
-        {:else}
-          <p role="status">{t('pulls.compare.no_commits')}</p>
-        {/if}
-        <PrDiffView {owner} {repo} diffData={comparison.diff} />
-      </section>
+      <BranchComparisonView {owner} {repo} {comparison} />
     {/if}
     <label>
       {t('pulls.create_form.title_label')}
@@ -336,19 +318,6 @@
     flex-wrap: wrap;
     align-items: flex-end;
     gap: 12px;
-  }
-
-  .comparison {
-    padding: 12px;
-    border: 1px solid var(--border);
-    border-radius: 6px;
-    overflow-wrap: anywhere;
-  }
-
-  .comparison ul {
-    padding-inline-start: 22px;
-    max-height: 16rem;
-    overflow: auto;
   }
 
   .arrow {

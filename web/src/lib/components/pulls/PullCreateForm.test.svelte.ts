@@ -101,6 +101,23 @@ describe('PullCreateForm.svelte', () => {
     expect(screen.getByText('main')).toBeInTheDocument();
   });
 
+  it('uses the branch pair carried over from comparison', async () => {
+    reposBranches.mockResolvedValue([...BRANCHES, { name: 'review/topic+qa', is_default: false }]);
+    const { container } = render(PullCreateForm, {
+      owner: 'o', repo: 'r', initialBase: 'feature', initialHead: 'review/topic+qa',
+      onCreated: () => {}, onCancel: () => {},
+    });
+    await screen.findAllByText('review/topic+qa');
+    expect(headSelect(container).value).toBe('review/topic+qa');
+    expect(container.querySelectorAll('select')[1].value).toBe('feature');
+
+    await fireEvent.input(titleInput(container), { target: { value: 'Review docs' } });
+    await fireEvent.click(screen.getByText('pulls.create_form.submit'));
+    await waitFor(() => expect(pullsCreate).toHaveBeenCalledWith('o', 'r', expect.objectContaining({
+      head_branch: 'review/topic+qa', base_branch: 'feature',
+    })));
+  });
+
   it('does not create a PR until a title and head branch are provided, and says why', async () => {
     render(PullCreateForm, { owner: 'o', repo: 'r', onCreated: () => {}, onCancel: () => {} });
     await screen.findAllByText('feature');

@@ -1,6 +1,14 @@
 // Shared repo URL builders — keep tree/blob/commit links consistent between
 // the repo overview page and its sub-components.
 
+export function buildBranchComparisonHref(owner: string, repo: string, base = '', head = ''): string {
+  const params = new URLSearchParams();
+  if (base) params.set('base', base);
+  if (head) params.set('head', head);
+  const path = `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare`;
+  return params.size ? `${path}?${params}` : path;
+}
+
 export function buildWikiHistoryHref(owner: string, repo: string, title: string, revision?: number): string {
   const path = `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/wiki/${encodeURIComponent(title)}/history`;
   return revision === undefined ? path : `${path}?revision=${revision}`;
