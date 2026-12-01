@@ -32,7 +32,9 @@
     { path: '/admin/orgs', label: t('admin.orgs.title'), icon: 'building' },
     { path: '/admin/repos', label: t('admin.repositories.title'), icon: 'folder' },
     { path: '/admin/audit', label: t('admin.audit.title'), icon: 'clipboard' },
+    { path: '/admin/login-attempts', label: t('admin.login_attempts.title'), icon: 'clock' },
     { path: '/admin/runners', label: t('admin.runners.title'), icon: 'cpu' },
+    { path: '/admin/auth', label: t('admin.sso.title'), icon: 'key' },
     { path: '/admin/settings', label: t('admin.settings.title'), icon: 'settings' },
   ]);
 </script>

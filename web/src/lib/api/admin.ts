@@ -210,7 +210,7 @@ export const admin = {
     })}`),
   getAuditLog: (id: number) =>
     request<AuditLogEntry>(`/admin/audit/logs/${id}`),
-  listLoginAttempts: (query?: LoginAttemptQuery) =>
+  listLoginAttempts: (query?: LoginAttemptQuery, options?: RequestOptions) =>
     request<LoginAttemptResponse>(`/admin/login-attempts${qs({
       page: query?.page,
       per_page: query?.per_page,
@@ -219,16 +219,16 @@ export const admin = {
       success: query?.success,
       start_time: query?.start_time,
       end_time: query?.end_time,
-    })}`),
-  getSettings: () =>
-    request<AdminSettings>('/admin/settings'),
+    })}`, options),
+  getSettings: (options?: RequestOptions) =>
+    request<AdminSettings>('/admin/settings', options),
   updateSettings: (payload: Partial<AdminSettings>) =>
     request<AdminSettings>('/admin/settings', {
       method: 'PATCH',
       body: JSON.stringify(payload),
     }),
-  listSsoProviders: () =>
-    request<AdminSsoProvider[]>('/admin/sso/providers'),
+  listSsoProviders: (options?: RequestOptions) =>
+    request<AdminSsoProvider[]>('/admin/sso/providers', options),
   createSsoProvider: (payload: SsoProviderPayload) =>
     request<AdminSsoProvider>('/admin/sso/providers', {
       method: 'POST',
