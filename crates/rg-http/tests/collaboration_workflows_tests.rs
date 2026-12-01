@@ -229,7 +229,7 @@ async fn branch_preview_and_related_runs_use_the_correct_commits() {
 
 #[tokio::test]
 async fn oci_standard_manifest_and_tags_work_through_the_registry_routes() {
-    let (base, _, _) = spawn_test_app_with_root().await;
+    let (base, db, repo_root) = spawn_test_app_with_root().await;
     let client = Client::new();
     let ping = client.get(format!("{base}/v2/")).send().await.unwrap();
     assert_eq!(ping.status(), StatusCode::UNAUTHORIZED);
@@ -284,8 +284,19 @@ async fn oci_standard_manifest_and_tags_work_through_the_registry_routes() {
         .send()
         .await
         .unwrap();
-    assert_eq!(upload.status(), StatusCode::ACCEPTED);
+    assert_eq!(
+        upload.status(),
+        StatusCode::ACCEPTED,
+        "{}",
+        upload.text().await.unwrap()
+    );
     let location = upload.headers()["location"].to_str().unwrap();
+    let upload_id = upload.headers()["docker-upload-uuid"].to_str().unwrap();
+    let session = rg_db::ops::oci_ops::find_upload(&db, upload_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(Path::new(&session.upload_path).starts_with(repo_root.join("_oci_uploads")));
     let config = b"{\"architecture\":\"arm64\",\"os\":\"linux\",\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[]}}";
     let digest = format!("sha256:{}", hex::encode(Sha256::digest(config)));
     let completed = client
