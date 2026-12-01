@@ -8,8 +8,11 @@ import { render, screen, fireEvent } from '@testing-library/svelte';
 // files (the module-level runes now compile thanks to i18n.svelte.ts, but
 // stable keys beat locale-dependent strings in tests).
 vi.mock('$lib/i18n', () => ({
-  createT: () => (key: string, fallbackOrParams?: string | Record<string, unknown>) =>
-    typeof fallbackOrParams === 'string' ? fallbackOrParams : key,
+  createT: () => (key: string, fallbackOrParams?: string | Record<string, unknown>) => {
+    if (typeof fallbackOrParams === 'string') return fallbackOrParams;
+    if (key === 'issues.milestones.due') return `Due ${fallbackOrParams?.date}`;
+    return key;
+  },
   formatDate: (iso: string) => `fmt(${iso})`,
 }));
 
@@ -40,9 +43,8 @@ describe('MilestoneGrid.svelte', () => {
 
     expect(screen.getByText('v1.0 Launch')).toBeInTheDocument();
     expect(screen.getByText('v2.0')).toBeInTheDocument();
-    // state badges render the raw state string, styled by class
-    expect(screen.getByText('open')).toBeInTheDocument();
-    expect(screen.getByText('closed')).toBeInTheDocument();
+    expect(screen.getByText('Open')).toBeInTheDocument();
+    expect(screen.getByText('Closed')).toBeInTheDocument();
     expect(screen.getByText('First stable release')).toBeInTheDocument();
   });
 
@@ -109,5 +111,15 @@ describe('MilestoneGrid.svelte', () => {
       onDelete: () => {},
     });
     expect(document.querySelector('.progress-track')).not.toBeInTheDocument();
+  });
+
+  it('links each status count from the read-only view to the matching issues', () => {
+    render(MilestoneGrid, {
+      items: [{ ...baseMilestone, open_issues: 3, closed_issues: 1 }],
+      issueHref: (id, state) => `/owner/repo/issues?milestone=${id}&state=${state}`,
+    });
+    expect(screen.getByRole('link', { name: baseMilestone.title })).toHaveAttribute('href', '/owner/repo/issues?milestone=1&state=all');
+    expect(screen.getByRole('link', { name: 'settings.milestone_closed_count' })).toHaveAttribute('href', '/owner/repo/issues?milestone=1&state=closed');
+    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 });

@@ -701,6 +701,14 @@
     "clone_ssh_tab": "SSH 克隆"
   },
   "issues": {
+    "milestones": {
+      "back": "返回议题",
+      "filters": "里程碑状态",
+      "open": "进行中",
+      "closed": "已关闭",
+      "due": "截止日期 {date}",
+      "progress": "议题完成进度"
+    },
     "filter_label": "标签",
     "assigned_to_me": "指派给我",
     "title": "问题",

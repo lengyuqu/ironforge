@@ -701,6 +701,14 @@
     "clone_ssh_tab": "SSH clone"
   },
   "issues": {
+    "milestones": {
+      "back": "Back to issues",
+      "filters": "Milestone status",
+      "open": "Open",
+      "closed": "Closed",
+      "due": "Due {date}",
+      "progress": "Issue completion"
+    },
     "filter_label": "Label",
     "assigned_to_me": "Assigned to me",
     "title": "Issues",

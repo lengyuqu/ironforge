@@ -276,9 +276,10 @@
       {/if}
     </div>
   </div>
-  <button class="btn-primary" onclick={openCreate}>
-    {t('issues.new')}
-  </button>
+  <div class="issue-actions">
+    <a class="btn-outline" href={`/${owner}/${repo}/milestones`}>{t('settings.milestones')}</a>
+    <button class="btn-primary" onclick={openCreate}>{t('issues.new')}</button>
+  </div>
 </div>
 
 {#if showChooser}
@@ -324,7 +325,7 @@
     margin-bottom: 16px;
   }
 
-  .issue-filters, .issue-filters label {
+  .issue-actions, .issue-filters, .issue-filters label {
     display: flex;
     align-items: center;
     gap: 8px;
