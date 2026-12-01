@@ -1,13 +1,21 @@
-import { request, qs, type PaginatedResponse } from './_base.svelte';
+import { request, qs, type PaginatedResponse, type RequestOptions } from './_base.svelte';
 import type {
   Pipeline,
   PipelineDetailResponse,
   PipelineJob,
 } from '$lib/types/entities';
 
+export interface PipelineListFilters {
+  status?: string;
+  trigger?: string;
+  ref?: string;
+}
+
 export const pipelines = {
-  list: (owner: string, repo: string, page?: number, perPage?: number) =>
-    request<PaginatedResponse<Pipeline>>(`/repos/${owner}/${repo}/pipelines${qs({ page, per_page: perPage })}`),
+  list: (owner: string, repo: string, page?: number, perPage?: number, filters?: PipelineListFilters, options?: RequestOptions) =>
+    request<PaginatedResponse<Pipeline>>(
+      `/repos/${owner}/${repo}/pipelines${qs({ page, per_page: perPage, ...filters })}`, options,
+    ),
   listForPull: (owner: string, repo: string, number: number, signal?: AbortSignal) =>
     request<Pick<Pipeline, 'id' | 'status'>[]>(`/repos/${owner}/${repo}/pulls/${number}/pipelines`, { signal }),
   listForRelease: (owner: string, repo: string, id: number, signal?: AbortSignal) =>

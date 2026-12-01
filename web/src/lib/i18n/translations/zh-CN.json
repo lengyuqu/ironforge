@@ -998,6 +998,19 @@
     "invalid_revision_selection": "请选择有效的修订进行查看，或选择不同的两个修订进行对比。"
   },
   "pipeline": {
+    "filters": {
+      "status": "状态",
+      "trigger": "触发方式",
+      "ref": "Git 引用",
+      "ref_placeholder": "main 或 refs/tags/v1.0",
+      "push": "推送",
+      "manual": "手动运行",
+      "webhook": "Webhook",
+      "schedule": "定时运行",
+      "apply": "应用筛选",
+      "clear": "清除筛选",
+      "empty": "没有符合筛选条件的流水线运行。"
+    },
     "run": {
       "title": "运行流水线",
       "ref": "Git 引用",

@@ -1023,10 +1023,15 @@ async fn pipeline_evidence_access_handles_legacy_integer_columns() {
             .id,
         p.id
     );
-    let (page, total) =
-        rg_db::ops::pipeline_ops::list_pipelines_by_repo_paginated(&*f.db, f.repo_id, 0, 10)
-            .await
-            .unwrap();
+    let (page, total) = rg_db::ops::pipeline_ops::list_pipelines_by_repo_paginated(
+        &*f.db,
+        f.repo_id,
+        rg_db::ops::pipeline_ops::PipelineListFilters::default(),
+        0,
+        10,
+    )
+    .await
+    .unwrap();
     assert_eq!((page[0].id, total), (p.id, 1));
     assert!(rg_db::ops::pipeline_ops::update_pipeline_status(
         &*f.db,

@@ -998,6 +998,19 @@
     "invalid_revision_selection": "Choose two distinct revisions for comparison."
   },
   "pipeline": {
+    "filters": {
+      "status": "Status",
+      "trigger": "Trigger",
+      "ref": "Git reference",
+      "ref_placeholder": "main or refs/tags/v1.0",
+      "push": "Push",
+      "manual": "Manual run",
+      "webhook": "Webhook",
+      "schedule": "Scheduled",
+      "apply": "Apply filters",
+      "clear": "Clear filters",
+      "empty": "No pipeline runs match these filters."
+    },
     "run": {
       "title": "Run pipeline",
       "ref": "Git reference",
