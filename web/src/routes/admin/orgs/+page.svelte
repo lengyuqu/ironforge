@@ -157,14 +157,14 @@
   {#if showDeleteConfirm && deleteTarget}
     <Modal
       open={true}
-      title={t('admin.orgs.delete_confirm')}
+      title={t('orgs.delete')}
       submitLabel={deleting ? t('common.loading') : t('common.delete')}
       submitVariant="danger"
       busy={deleting}
       onClose={() => (showDeleteConfirm = false)}
       onSubmit={handleDelete}
     >
-      <p class="modal-text">{t('admin.orgs.delete_warning', { name: deleteTarget.name })}</p>
+      <p class="modal-text">{t('orgs.delete_warning', { name: deleteTarget.name })}</p>
       {#if error}
         <ErrorBanner message={error} />
       {/if}

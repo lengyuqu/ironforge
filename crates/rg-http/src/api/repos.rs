@@ -79,7 +79,7 @@ pub struct CreateRepoRequest {
     /// Repository to copy into the new one. Takes precedence over `auto_init`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub template_repo_id: Option<i64>,
-    /// .gitignore template key (e.g., "go", "rust", "python")
+    /// One or more comma-separated .gitignore template keys, e.g. "rust,python".
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gitignores: Option<String>,
     /// LICENSE template key (e.g., "mit", "apache-2.0", "gpl-3.0")

@@ -3,20 +3,32 @@
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createT } from '$lib/i18n';
+  import type { Organization } from '$lib/types/entities';
 
   const t = createT();
+  const MANUAL_OWNER = ':manual';
 
   let {
     initialOwner = '',
+    organizations = [],
+    preferredOwner = '',
     onStarted,
   }: {
     initialOwner?: string;
+    organizations?: Pick<Organization, 'name' | 'display_name'>[];
+    preferredOwner?: string;
     onStarted: () => void | Promise<void>;
   } = $props();
 
   let platform = $state<StartImportPayload['platform']>('github');
   let sourceUrl = $state('');
-  let targetOwner = $derived(initialOwner);
+  let ownerChoice = $state<string | null>(null);
+  let manualOwner = $state('');
+  let availableOrganizations = $derived(organizations.filter((org) => org.name !== initialOwner));
+  let selectedOwner = $derived(ownerChoice ?? (
+    availableOrganizations.some((org) => org.name === preferredOwner) ? preferredOwner : initialOwner
+  ));
+  let targetOwner = $derived(selectedOwner === MANUAL_OWNER ? manualOwner.trim() : selectedOwner);
   let targetName = $state('');
   let authToken = $state('');
   let importRepo = $state(true);
@@ -28,8 +40,9 @@
   let importMilestones = $state(true);
   let submitting = $state(false);
 
-  const supportsExtendedMetadata = $derived(platform === 'github' || platform === 'gitlab');
+  const supportsExtendedMetadata = $derived(platform === 'github' || platform === 'gitlab' || platform === 'gitea');
   const supportsMetadata = $derived(supportsExtendedMetadata || platform === 'cnb');
+  const supportsWiki = $derived(platform === 'gitlab');
 
   function sourcePlaceholder(): string {
     switch (platform) {
@@ -52,8 +65,8 @@
       importPullRequests = false;
       importLabels = false;
     }
+    if (!supportsWiki) importWiki = false;
     if (!supportsExtendedMetadata) {
-      importWiki = false;
       importReleases = false;
       importMilestones = false;
     }
@@ -61,11 +74,12 @@
 
   async function startImport(e: Event) {
     e.preventDefault();
+    if (submitting || !sourceUrl.trim() || !targetOwner) return;
 
     const payload: StartImportPayload = {
       platform,
       source_url: sourceUrl.trim(),
-      target_owner: targetOwner.trim(),
+      target_owner: targetOwner,
       import_repo: importRepo,
       import_issues: importIssues,
       import_pull_requests: importPullRequests,
@@ -116,13 +130,38 @@
 
   <label>
     {t('imports.target_owner')}
-    <input type="text" bind:value={targetOwner} required />
+    <select
+      value={selectedOwner}
+      onchange={(event) => { ownerChoice = event.currentTarget.value; }}
+      required
+    >
+      {#if initialOwner}
+        <option value={initialOwner}>{t('imports.owner_personal', { username: initialOwner })}</option>
+      {/if}
+      {#if availableOrganizations.length}
+        <optgroup label={t('orgs.title')}>
+          {#each availableOrganizations as organization (organization.name)}
+            <option value={organization.name}>
+              {organization.display_name ? `${organization.display_name} (@${organization.name})` : organization.name}
+            </option>
+          {/each}
+        </optgroup>
+      {/if}
+      <option value={MANUAL_OWNER}>{t('imports.owner_other')}</option>
+    </select>
   </label>
 
   <label>
     {t('imports.target_repo')}
     <input type="text" bind:value={targetName} placeholder={t('imports.target_repo_placeholder')} />
   </label>
+
+  {#if selectedOwner === MANUAL_OWNER}
+    <label class="wide">
+      {t('imports.owner_manual')}
+      <input type="text" bind:value={manualOwner} required />
+    </label>
+  {/if}
 
   <label class="wide">
     {t('imports.source_token')}
@@ -134,14 +173,14 @@
     <label><input type="checkbox" bind:checked={importRepo} /> {t('imports.content_repo')}</label>
     <label><input type="checkbox" bind:checked={importIssues} disabled={!supportsMetadata} /> {t('imports.content_issues')}</label>
     <label><input type="checkbox" bind:checked={importPullRequests} disabled={!supportsMetadata} /> {t('imports.content_pulls')}</label>
-    <label><input type="checkbox" bind:checked={importWiki} disabled={!supportsExtendedMetadata} /> {t('imports.content_wiki')}</label>
+    <label><input type="checkbox" bind:checked={importWiki} disabled={!supportsWiki} /> {t('imports.content_wiki')}</label>
     <label><input type="checkbox" bind:checked={importReleases} disabled={!supportsExtendedMetadata} /> {t('imports.content_releases')}</label>
     <label><input type="checkbox" bind:checked={importLabels} disabled={!supportsMetadata} /> {t('imports.content_labels')}</label>
     <label><input type="checkbox" bind:checked={importMilestones} disabled={!supportsExtendedMetadata} /> {t('imports.content_milestones')}</label>
   </fieldset>
 
   <div class="actions wide">
-    <button class="btn-primary" type="submit" disabled={submitting || !sourceUrl.trim() || !targetOwner.trim()}>
+    <button class="btn-primary" type="submit" disabled={submitting || !sourceUrl.trim() || !targetOwner}>
       {submitting ? t('imports.starting') : t('imports.start')}
     </button>
   </div>

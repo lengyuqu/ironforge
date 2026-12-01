@@ -545,6 +545,11 @@ export interface Organization {
   updated_at: string;
 }
 
+export interface OrganizationDetails extends Organization {
+  can_edit: boolean;
+  can_delete: boolean;
+}
+
 export interface OrgSummary {
   id: number;
   name: string;

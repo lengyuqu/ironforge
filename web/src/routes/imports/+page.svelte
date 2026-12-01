@@ -4,8 +4,10 @@
   import LoadingState from '$lib/components/LoadingState.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { goto } from '$app/navigation';
-  import { imports, type ImportTask } from '$lib/api/client.svelte';
-  import { isLoggedIn, getUser } from '$lib/stores/auth.svelte';
+  import { page } from '$app/state';
+  import { imports, orgs, type ImportTask } from '$lib/api/client.svelte';
+  import { isAuthReady, getUser } from '$lib/stores/auth.svelte';
+  import type { Organization } from '$lib/types/entities';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import ImportForm from '$lib/components/imports/ImportForm.svelte';
@@ -13,25 +15,39 @@
 
   const t = createT();
   const latest = createLatest();
+  const orgsLatest = createLatest();
 
   let taskList = $state<ImportTask[]>([]);
   let loading = $state(true);
   let error = $state('');
 
-  let initialOwner = $state('');
+  let user = $derived(getUser());
+  let preferredOwner = $derived(page.url.searchParams.get('owner') ?? '');
+  let organizations = $state<Organization[]>([]);
+  let orgsError = $state('');
 
   $effect(() => {
-    if (!isLoggedIn()) {
+    if (!isAuthReady()) return;
+    if (!user) {
       goto('/login');
       return;
     }
 
-    if (!initialOwner) {
-      initialOwner = getUser()?.username || '';
-    }
-
     void loadImports();
+    void loadOrganizations();
   });
+
+  async function loadOrganizations() {
+    const isCurrent = orgsLatest.begin();
+    orgsError = '';
+    organizations = [];
+    try {
+      const list = await orgs.list();
+      if (isCurrent()) organizations = list;
+    } catch (e) {
+      if (isCurrent()) orgsError = toErrorMessage(e, t('errors.load_failed'));
+    }
+  }
 
   async function loadImports() {
     const isCurrent = latest.begin();
@@ -79,7 +95,10 @@
 
   <section class="panel surface">
     <h2>{t('imports.new_title')}</h2>
-    <ImportForm initialOwner={initialOwner} onStarted={loadImports} />
+    {#if orgsError}
+      <ErrorBanner message={orgsError} />
+    {/if}
+    <ImportForm initialOwner={user?.username} {organizations} {preferredOwner} onStarted={loadImports} />
   </section>
 
   <section class="panel surface">

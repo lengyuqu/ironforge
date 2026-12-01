@@ -4,13 +4,16 @@
   import LoadingState from '$lib/components/LoadingState.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import Pagination from '$lib/components/Pagination.svelte';
+  import OrgSettingsModal from '$lib/components/orgs/OrgSettingsModal.svelte';
+  import CreateRepoForm from '$lib/components/dashboard/CreateRepoForm.svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { orgs, repos, type RepoListEntry } from '$lib/api/client.svelte';
-  import type { Organization, OrganizationTeam, OrgMember } from '$lib/types/entities';
+  import type { OrganizationDetails, OrganizationTeam, OrgMember } from '$lib/types/entities';
   import { createT, formatDate } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
+  import { getUser } from '$lib/stores/auth.svelte';
 
   const t = createT();
   const PER_PAGE = 20;
@@ -18,7 +21,9 @@
   let orgName = $derived(page.params.name!);
   let currentPage = $derived(readPageParam(page.url));
 
-  let org = $state<Organization | null>(null);
+  let org = $state<OrganizationDetails | null>(null);
+  let showSettings = $state(false);
+  let showCreateRepo = $state(false);
   let teams = $state<OrganizationTeam[]>([]);
   let members = $state<OrgMember[]>([]);
   let orgRepos = $state<RepoListEntry[]>([]);
@@ -28,8 +33,8 @@
   let error = $state('');
   let newTeamName = $state('');
   let newTeamPermission = $state('read');
-  let newRepoName = $state('');
-  let newRepoPrivate = $state(false);
+  let user = $derived(getUser());
+  let canCreateRepo = $derived(members.some((member) => member.user_id === user?.id));
 
   const orgLatest = createLatest();
   const reposLatest = createLatest();
@@ -48,6 +53,8 @@
     loading = true;
     error = '';
     org = null;
+    showSettings = false;
+    showCreateRepo = false;
     members = [];
     teams = [];
     try {
@@ -115,19 +122,9 @@
     }
   }
 
-  async function createOrgRepo() {
-    if (!newRepoName.trim()) return;
-    try {
-      await repos.create({
-        name: newRepoName,
-        is_private: newRepoPrivate,
-        org: orgName,
-      });
-      newRepoName = '';
-      await loadRepos();
-    } catch (e) {
-      error = toErrorMessage(e, t('common.unknown_error'));
-    }
+  async function handleRepoCreated(repoName: string, repoOwner: string) {
+    showCreateRepo = false;
+    await goto(`/${repoOwner}/${repoName}`);
   }
 </script>
 
@@ -148,7 +145,21 @@
         <p class="org-meta">@{org.name} · {t(`orgs.visibility_${org.visibility}`)} · {t('common.created', { date: formatDate(org.created_at) })}</p>
         {#if org.description}<p class="org-desc">{org.description}</p>{/if}
       </div>
+      {#if org.can_edit || org.can_delete}
+        <button type="button" class="btn-secondary org-settings" onclick={() => (showSettings = true)}>
+          {t('orgs.settings')}
+        </button>
+      {/if}
     </div>
+
+    {#if showSettings}
+      <OrgSettingsModal
+        organization={org}
+        onClose={() => (showSettings = false)}
+        onUpdated={(updated) => { if (org?.id === updated.id) org = { ...org, ...updated }; }}
+        onDeleted={() => void goto('/orgs')}
+      />
+    {/if}
 
     {#if error}
       <ErrorBanner message={error} />
@@ -156,15 +167,27 @@
 
     <!-- Organization Repositories -->
     <div class="section surface" style="margin-bottom: 1.5rem;">
-      <h2>{t('orgs.repositories', { count: String(totalRepos) })}</h2>
-      <div class="create-form">
-        <input type="text" bind:value={newRepoName} placeholder={t('orgs.new_repo')} />
-        <label class="checkbox-label">
-          <input type="checkbox" bind:checked={newRepoPrivate} />
-          {t('orgs.private')}
-        </label>
-        <button class="btn-sm" onclick={createOrgRepo}>{t('orgs.create_repo')}</button>
+      <div class="org-repos-header">
+        <h2>{t('orgs.repositories', { count: String(totalRepos) })}</h2>
+        {#if canCreateRepo}
+          <div class="org-repo-actions">
+            <button type="button" class="btn-primary" onclick={() => (showCreateRepo = !showCreateRepo)}>
+              {t('orgs.create_repo')}
+            </button>
+            <a class="btn-secondary" href={`/imports?owner=${encodeURIComponent(org.name)}`}>
+              {t('orgs.import_repo')}
+            </a>
+          </div>
+        {/if}
       </div>
+      {#if showCreateRepo && user && canCreateRepo}
+        <CreateRepoForm
+          owner={user.username}
+          organization={org.name}
+          onCreated={handleRepoCreated}
+          onCancel={() => (showCreateRepo = false)}
+        />
+      {/if}
       {#if reposLoading && orgRepos.length === 0}
         <LoadingState />
       {:else if orgRepos.length === 0}
@@ -227,7 +250,8 @@
 </div>
 
 <style>
-  .org-header { display: flex; align-items: center; gap: 1rem; margin-bottom: 2rem; }
+  .org-header { display: flex; align-items: center; flex-wrap: wrap; gap: 1rem; margin-bottom: 2rem; }
+  .org-settings { margin-left: auto; }
   .org-avatar { width: 64px; height: 64px; border-radius: 50%; background: var(--accent); color: white; display: flex; align-items: center; justify-content: center; font-size: 1.5rem; font-weight: 700; }
   h1 { color: var(--text-primary); margin: 0; }
   .org-meta { color: var(--text-secondary); font-size: 0.9rem; margin: 0.3rem 0 0; }
@@ -244,10 +268,14 @@
   .create-form input, .create-form select {
     flex: 1;
   }
-  .checkbox-label {
-    font-size: 0.85rem;
-    white-space: nowrap;
+  .org-repos-header, .org-repo-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 0.5rem;
   }
+  .org-repos-header { justify-content: space-between; margin-bottom: 1rem; }
+  .org-repos-header h2 { margin: 0; }
   .item { display: flex; align-items: center; justify-content: space-between; padding: 0.5rem 0; border-bottom: 1px solid var(--border); }
   .item:last-child { border-bottom: none; }
   .item-name { color: var(--text-primary); }

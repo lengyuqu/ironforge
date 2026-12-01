@@ -101,12 +101,15 @@ pub async fn update_org(
     Ok(org_ops::update_org(db, id, display_name, description, visibility).await?)
 }
 
-/// Delete an organization (only owner can do this).
+/// Delete an organization with no active repositories (only its owner can do this).
 pub async fn delete_org(
     db: &DatabaseConnection,
     id: i64,
     requesting_user_id: i64,
 ) -> CoreResult<()> {
+    // Creating, restoring, or transferring a repository must finish before
+    // checking whether its organization can be removed.
+    let _lifecycle = crate::repo::service::lifecycle_lock().lock().await;
     let org = org_ops::get_org(db, id)
         .await?
         .ok_or_else(|| CoreError::not_found("organization not found"))?;
@@ -114,6 +117,13 @@ pub async fn delete_org(
     if org.owner_id != requesting_user_id {
         return Err(CoreError::forbidden(
             "only the organization owner can delete it",
+        ));
+    }
+
+    let (_, live_repos) = rg_db::ops::repo_ops::list_by_org_paginated(db, id, 0, 1).await?;
+    if live_repos > 0 {
+        return Err(CoreError::conflict(
+            "transfer or delete the organization's repositories before deleting it",
         ));
     }
 

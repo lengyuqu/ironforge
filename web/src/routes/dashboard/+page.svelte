@@ -81,9 +81,9 @@
     });
   }
 
-  async function handleCreated(repoName: string) {
+  async function handleCreated(repoName: string, repoOwner: string) {
     showCreate = false;
-    await goto(`/${owner}/${repoName}`);
+    await goto(`/${repoOwner}/${repoName}`);
   }
 </script>
 

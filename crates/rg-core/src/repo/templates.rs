@@ -3,7 +3,7 @@
 //! These templates are embedded at compile time for zero-disk dependency.
 //! Inspired by Gitea's template system with a curated subset of common choices.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 // ── Template metadata types ───────────────────────────────────────────
 
@@ -178,6 +178,19 @@ pub fn gitignore_content(key: &str) -> Option<TemplateContent> {
             description: desc.to_string(),
             content,
         })
+}
+
+/// Combine known .gitignore templates in the order requested.
+pub(crate) fn merge_gitignore(keys: &str) -> Option<String> {
+    let templates = gitignore_map();
+    let mut seen = BTreeSet::new();
+    let sections: Vec<&str> = keys
+        .split(',')
+        .map(str::trim)
+        .filter_map(|key| templates.get(key).map(|&(_, _, content)| (key, content)))
+        .filter_map(|(key, content)| seen.insert(key).then_some(content))
+        .collect();
+    (!sections.is_empty()).then(|| sections.join("\n"))
 }
 
 // ── LICENSE templates ─────────────────────────────────────────────────

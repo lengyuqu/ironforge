@@ -453,6 +453,7 @@ pub async fn get_org(
         (status = 200, description = "Deleted", body = serde_json::Value),
         (status = 204, description = "No content"),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 409, description = "Organization still contains repositories", body = serde_json::Value),
     ),
 )]
 pub async fn delete_org(
