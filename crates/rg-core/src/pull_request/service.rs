@@ -591,6 +591,76 @@ pub struct DiffStats {
     pub files_changed: i64,
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct CompareCommit {
+    pub sha: String,
+    pub title: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct BranchComparison {
+    pub base_sha: String,
+    pub head_sha: String,
+    pub commits: Vec<CompareCommit>,
+    pub commits_truncated: bool,
+    pub diff: PrDiff,
+}
+
+/// Read both branches at a fixed revision and preview the same changes as a PR.
+pub fn compare_branches(
+    repo_path: &std::path::Path,
+    base: &str,
+    head: &str,
+) -> CoreResult<BranchComparison> {
+    const COMMIT_LIMIT: usize = 50;
+    let repository = gix::open(repo_path).context("failed to open repository for comparison")?;
+    let base_id = comparison_branch(&repository, base)?;
+    let head_id = comparison_branch(&repository, head)?;
+    let walk = repository
+        .rev_walk([head_id])
+        .with_hidden([base_id])
+        .all()
+        .context("failed to walk comparison commits")?;
+    let mut commits = Vec::with_capacity(COMMIT_LIMIT);
+    let mut commits_truncated = false;
+    for entry in walk {
+        let id = entry.context("failed to walk comparison commit")?.id;
+        if commits.len() == COMMIT_LIMIT {
+            commits_truncated = true;
+            break;
+        }
+        let commit = repository
+            .find_commit(id)
+            .context("failed to read comparison commit")?;
+        let message = commit
+            .message_raw()
+            .context("failed to read commit title")?;
+        commits.push(CompareCommit {
+            sha: id.to_string(),
+            title: message
+                .to_string()
+                .lines()
+                .next()
+                .unwrap_or_default()
+                .to_owned(),
+        });
+    }
+    Ok(BranchComparison {
+        base_sha: base_id.to_string(),
+        head_sha: head_id.to_string(),
+        commits,
+        commits_truncated,
+        diff: diff_same_repo_snapshot(repo_path, &repository, base, head, base_id, head_id)?,
+    })
+}
+
+fn comparison_branch(repository: &gix::Repository, branch: &str) -> CoreResult<gix::ObjectId> {
+    let name = format!("refs/heads/{branch}");
+    gix::refs::FullName::try_from(name.as_str())
+        .map_err(|_| CoreError::invalid_input("invalid branch name"))?;
+    Ok(resolve_ref_for_diff(repository, &name)?.detach())
+}
+
 /// Compute the diff between base and head branches using `git diff`.
 /// Supports cross-repository (fork) PRs.
 ///
@@ -675,24 +745,42 @@ pub async fn compute_diff(
 
 /// Compute diff for same-repo PR.
 fn compute_same_repo_diff(repo_path: &std::path::Path, pr: &PullRequest) -> CoreResult<PrDiff> {
-    // Use gix tree-diff for numstat (files_changed + per-file additions/deletions)
-    let (files_changed, stats) = gix_diff_numstat(
+    let repository = gix::open(repo_path).context("failed to open repository for PR diff")?;
+    let base = comparison_branch(&repository, &pr.base_branch)?;
+    let head = comparison_branch(&repository, &pr.head_branch)?;
+    diff_same_repo_snapshot(
         repo_path,
-        format!("refs/heads/{}", pr.base_branch),
-        format!("refs/heads/{}", pr.head_branch),
-    )?;
+        &repository,
+        &pr.base_branch,
+        &pr.head_branch,
+        base,
+        head,
+    )
+}
 
-    // Unified diff patch via gix blob-diff（与 `git diff` 字节级对拍通过，见 gix_patch.rs）
-    let patch_bytes = super::gix_patch::unified_patch(repo_path, &pr.base_branch, &pr.head_branch)
-        .map_err(CoreError::internal)?;
-    let patch_text = String::from_utf8_lossy(&patch_bytes);
-
-    let mut files = files_changed;
-    attach_patches(&mut files, &patch_text);
-
+fn diff_same_repo_snapshot(
+    repo_path: &std::path::Path,
+    repository: &gix::Repository,
+    base_branch: &str,
+    head_branch: &str,
+    base: gix::ObjectId,
+    head: gix::ObjectId,
+) -> CoreResult<PrDiff> {
+    let merge_base = repository
+        .merge_base(base, head)
+        .context("failed to compute the common ancestor")?
+        .ok_or_else(|| CoreError::invalid_input("branches do not have a common ancestor"))?
+        .to_string();
+    let head = head.to_string();
+    let (mut files, stats) = gix_diff_numstat(repo_path, merge_base.clone(), head.clone())?;
+    if !files.is_empty() {
+        let patch = super::gix_patch::unified_patch(repo_path, &merge_base, &head)
+            .map_err(CoreError::internal)?;
+        attach_patches(&mut files, &String::from_utf8_lossy(&patch));
+    }
     Ok(PrDiff {
-        base_branch: pr.base_branch.clone(),
-        head_branch: pr.head_branch.clone(),
+        base_branch: base_branch.to_owned(),
+        head_branch: head_branch.to_owned(),
         stats,
         files_changed: files,
     })
@@ -931,6 +1019,9 @@ fn gix_diff_numstat(
                 // gix 0.90 requires the callback to return `gix::Result<Action>`
                 // (`Action = ControlFlow<()>`) instead of an anyhow error.
                 |change| -> std::result::Result<gix::object::tree::diff::Action, gix::Error> {
+                    if super::gix_patch::is_tree_change(&change) {
+                        return Ok(std::ops::ControlFlow::Continue(()));
+                    }
                     let location = change.location().to_str_lossy().to_string();
 
                     let (additions, deletions) = change

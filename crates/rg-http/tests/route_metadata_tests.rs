@@ -123,6 +123,9 @@ mod legacy {
         let ["repos", _owner, _name, rest @ ..] = segments.as_slice() else {
             return false;
         };
+        if rest == ["pulls", "compare"] {
+            return false;
+        }
         matches!(
             rest,
             ["collaboration", ..]
@@ -160,6 +163,10 @@ mod legacy {
             .iter()
             .any(|s| s.is_empty() || *s == "." || *s == "..")
         {
+            return false;
+        }
+        // The comparison endpoint only serves reads.
+        if matches!(segments.as_slice(), ["repos", _, _, "pulls", "compare"]) {
             return false;
         }
         matches!(

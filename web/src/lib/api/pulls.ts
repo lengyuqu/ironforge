@@ -24,6 +24,15 @@ export type PrDiff = {
   stats: { total_additions: number; total_deletions: number; files_changed: number };
 };
 
+export type BranchComparison = {
+  base_sha: string;
+  head_sha: string;
+  commits: { sha: string; title: string }[];
+  commits_truncated: boolean;
+  diff: PrDiff;
+  existing_open_pull_requests: number[];
+};
+
 export type MergeQueueEntry = {
   id: number;
   position: number;
@@ -78,6 +87,8 @@ export const pulls = {
     }),
   diff: (owner: string, repo: string, number: number) =>
     request<PrDiff>(`/repos/${owner}/${repo}/pulls/${number}/diff`),
+  compare: (owner: string, repo: string, base: string, head: string, signal?: AbortSignal) =>
+    request<BranchComparison>(`/repos/${owner}/${repo}/pulls/compare${qs({ base, head })}`, { signal }),
   merge: (owner: string, repo: string, number: number, strategy: string) =>
     request<MergeResult>(`/repos/${owner}/${repo}/pulls/${number}/merge`, {
       method: 'POST',

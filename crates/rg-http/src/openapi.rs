@@ -146,6 +146,7 @@ pub struct PaginatedRepoResponse {
         crate::api::pulls::list_prs,
         crate::api::pulls::get_pr,
         crate::api::pulls::create_pr,
+        crate::api::pulls::compare_branches,
         crate::api::pulls::update_pr,
         crate::api::pulls::get_diff,
         crate::api::pulls::merge_pr,

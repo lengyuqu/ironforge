@@ -915,6 +915,10 @@ fn build_routes(
             get(api::pulls::list_prs).post(api::pulls::create_pr),
         )
         .route(
+            "/repos/{owner}/{name}/pulls/compare",
+            get(api::pulls::compare_branches),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls/{number}",
             get(api::pulls::get_pr).patch(api::pulls::update_pr),
         )

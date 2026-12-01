@@ -669,6 +669,13 @@
     }
   },
   "pulls": {
+    "compare": {
+      "action": "对比分支",
+      "existing": "这两个分支已有打开的合并请求",
+      "commits": "新增提交（{count}）",
+      "truncated": "当前显示前 50 条提交。",
+      "no_commits": "源分支没有新增提交。"
+    },
     "title": "拉取请求",
     "tabs": {
       "conversation": "对话",

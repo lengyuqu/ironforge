@@ -669,6 +669,13 @@
     }
   },
   "pulls": {
+    "compare": {
+      "action": "Compare branches",
+      "existing": "Open pull requests for these branches",
+      "commits": "New commits ({count})",
+      "truncated": "Showing the first 50 commits.",
+      "no_commits": "The source branch has no new commits."
+    },
     "title": "Pull Requests",
     "tabs": {
       "conversation": "Conversation",
