@@ -118,17 +118,19 @@
 {:else}
   <div class="deliveries">
     {#each deliveries as delivery (delivery.id)}
+      {@const rejected = delivery.response_body?.startsWith('receiver rejected the event')}
       <article class="gh-card delivery">
         <div class="record-header">
           <div class="record-meta">
             <strong>{delivery.event}</strong>
             {#if delivery.response_status != null}
-              <span class:success={delivery.response_status >= 200 && delivery.response_status < 300} class:failure={delivery.response_status >= 300}>
+              <span class:success={!rejected && delivery.response_status >= 200 && delivery.response_status < 300} class:failure={rejected || delivery.response_status >= 300}>
                 HTTP {delivery.response_status}
               </span>
             {:else}
               <span>{t('settings.webhooks.no_response')}</span>
             {/if}
+            {#if rejected}<span class="failure">{t('settings.webhooks.receiver_rejected')}</span>{/if}
             <time datetime={delivery.created_at}>{formatDateTime(delivery.created_at)}</time>
             {#if delivery.duration_ms != null}<span>{t('settings.webhooks.duration', { duration: delivery.duration_ms })}</span>{/if}
           </div>

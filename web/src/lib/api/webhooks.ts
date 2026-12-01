@@ -1,11 +1,19 @@
 import { request, type RequestOptions } from './_base.svelte';
 
+export const WEBHOOK_CHANNELS = [
+  'ironforge', 'gitea', 'gogs', 'slack', 'discord', 'dingtalk', 'telegram', 'msteams',
+  'feishu', 'matrix', 'wechatwork', 'packagist',
+] as const;
+export type WebhookChannel = (typeof WEBHOOK_CHANNELS)[number];
+
 export interface RepositoryWebhook {
   id: number;
   repo_id: number;
   url: string;
+  channel?: WebhookChannel;
   content_type: 'json' | 'form' | string;
   secret: string | null;
+  has_secret?: boolean;
   active: boolean;
   events: string;
   created_at: string;
@@ -26,6 +34,7 @@ export interface WebhookDelivery {
 
 export interface WebhookPayload {
   url: string;
+  channel?: WebhookChannel;
   content_type?: 'json' | 'form';
   secret?: string;
   active?: boolean;

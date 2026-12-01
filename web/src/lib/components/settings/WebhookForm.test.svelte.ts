@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen, fireEvent, waitFor, within } from '@testing-library/svelte';
 
 const webhookCreate = vi.fn();
 
@@ -73,6 +73,7 @@ describe('WebhookForm.svelte', () => {
     await waitFor(() =>
       expect(webhookCreate).toHaveBeenCalledWith('alice', 'demo', {
         url: 'https://hooks.example/cb',
+        channel: 'ironforge',
         content_type: 'json',
         secret: 's3cret',
         active: true,
@@ -130,5 +131,43 @@ describe('WebhookForm.svelte', () => {
     await waitFor(() => expect(webhookCreate).toHaveBeenCalled());
     const events = webhookCreate.mock.calls.at(-1)![2].events as string[];
     expect(events).toEqual(expect.arrayContaining(['push', 'collab.question.asked', 'collab.task.blocked']));
+  });
+
+  it('offers all channels and submits Telegram with the configured chat and topic', async () => {
+    renderForm();
+    const channel = screen.getByLabelText('settings.webhooks.channel');
+    expect(channel.querySelectorAll('option')).toHaveLength(12);
+    await fireEvent.change(channel, { target: { value: 'telegram' } });
+    expect(screen.queryByLabelText('Payload URL')).not.toBeInTheDocument();
+    await fireEvent.input(screen.getByLabelText('settings.webhooks.bot_token'), { target: { value: '123:fixture-token' } });
+    await fireEvent.input(screen.getByLabelText('settings.webhooks.chat_id'), { target: { value: '-700' } });
+    await fireEvent.input(screen.getByLabelText('settings.webhooks.topic_id'), { target: { value: '92' } });
+    await fireEvent.submit(screen.getByRole('button', { name: 'Add webhook' }).closest('form')!);
+
+    await waitFor(() => expect(webhookCreate).toHaveBeenCalledTimes(1));
+    const payload = webhookCreate.mock.calls[0][2];
+    expect(payload.channel).toBe('telegram');
+    const url = new URL(payload.url);
+    expect(url.pathname).toBe('/bot123:fixture-token/sendMessage');
+    expect(url.searchParams.get('chat_id')).toBe('-700');
+    expect(url.searchParams.get('message_thread_id')).toBe('92');
+  });
+
+  it('associates inputs with their own labels when the create and edit forms are open together', () => {
+    const props = { owner: 'alice', repo: 'demo', onCreated: vi.fn() };
+    const create = render(WebhookForm, props);
+    const edit = render(WebhookForm, {
+      ...props,
+      hook: {
+        id: 8, repo_id: 1, channel: 'slack', url: 'https://hooks.example',
+        content_type: 'json', secret: null, active: true, events: 'push',
+        created_at: '', updated_at: '',
+      },
+    });
+
+    const createUrl = within(create.container).getByLabelText('Payload URL');
+    const editUrl = within(edit.container).getByLabelText('Payload URL');
+    expect(createUrl.id).not.toBe(editUrl.id);
+    expect(editUrl).toHaveValue('');
   });
 });

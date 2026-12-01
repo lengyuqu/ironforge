@@ -13,11 +13,13 @@
     repo,
     hooks,
     onChanged,
+    onEdit,
   }: {
     owner: string;
     repo: string;
     hooks: RepositoryWebhook[];
     onChanged: () => void | Promise<void>;
+    onEdit?: (hook: RepositoryWebhook) => void;
   } = $props();
 
   let deletingId = $state<number | null>(null);
@@ -59,16 +61,20 @@
     {#each hooks as hook (hook.id)}
       <article class="hook-item surface">
         <div class="hook-main">
-          <div class="hook-url">{hook.url}</div>
+          <div class="hook-url">{hook.url || t('settings.webhooks.unknown_target')}</div>
           <div class="hook-meta">
+            <span>{t(`settings.webhooks.channels.${hook.channel ?? 'ironforge'}`)}</span>
             <span>{hook.content_type}</span>
-            <span>{eventList(hook)}</span>
+            <span>{hook.events === '*' ? t('settings.webhooks.all_events') : eventList(hook)}</span>
           </div>
         </div>
         <div class="hook-actions">
           <a class="btn-outline" href={`/${owner}/${repo}/settings/webhooks/${hook.id}/deliveries`}>
             {t('settings.webhooks.delivery_history')}
           </a>
+          {#if onEdit}
+            <button class="btn-outline" type="button" onclick={() => onEdit?.(hook)}>{t('common.edit')}</button>
+          {/if}
           <label class="checkbox-row compact">
             <input type="checkbox" checked={hook.active} onchange={(e) => setActive(hook, e.currentTarget.checked)} />
             <span>{hook.active ? t('settings.webhooks.enabled', 'Enabled') : t('settings.webhooks.disabled', 'Disabled')}</span>
@@ -119,7 +125,7 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
-    flex-shrink: 0;
+    flex-wrap: wrap;
   }
 
   .checkbox-row.compact {
