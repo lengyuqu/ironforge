@@ -437,6 +437,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/star"),
     repo("/repos/{owner}/{name}/starred"),
     repo("/repos/{owner}/{name}/stargazers"),
+    repo("/repos/{owner}/{name}/watchers"),
     repo("/repos/{owner}/{name}/watch"),
     repo("/repos/{owner}/{name}/releases").idem(),
     repo("/repos/{owner}/{name}/releases/tags/{tag}").idem(),

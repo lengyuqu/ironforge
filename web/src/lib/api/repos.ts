@@ -41,6 +41,10 @@ export interface Stargazer {
   username: string | null;
 }
 
+export interface Watcher extends Stargazer {
+  updated_at: string;
+}
+
 /** fork 端点返回 repository::Model JSON（无 owner_name，跳转需自行拼 owner） */
 export interface RepoForkResult {
   id: number;
@@ -191,6 +195,8 @@ export const repos = {
   },
   stargazers: (owner: string, repo: string, page?: number, perPage?: number, options?: RequestOptions) =>
     request<PaginatedResponse<Stargazer>>(`/repos/${owner}/${repo}/stargazers${qs({ page, per_page: perPage })}`, options),
+  watchers: (owner: string, repo: string, page?: number, perPage?: number, options?: RequestOptions) =>
+    request<PaginatedResponse<Watcher>>(`/repos/${owner}/${repo}/watchers${qs({ page, per_page: perPage })}`, options),
   watch: (owner: string, repo: string, state: string) =>
     request<{ watch_state: string }>(`/repos/${owner}/${repo}/watch`, { method: 'PUT', body: JSON.stringify({ state }) }),
   watchStatus: (owner: string, repo: string) =>

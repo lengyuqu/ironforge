@@ -27,6 +27,7 @@
   let starred = $state(false);
   let starring = $state(false);
   let watchState = $state<WatchState>('not_watching');
+  let changingWatch = $state(false);
   let forking = $state(false);
   let starsLocalCount = $state(0);
   let archiveRef = $state('main');
@@ -46,6 +47,7 @@
 
   let currentUsername = $derived(getUser()?.username || '');
   let isOwnRepo = $derived(Boolean(currentUsername) && currentUsername === owner);
+  let repoHref = $derived(`/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
 
   // Sync when prop changes
   $effect(() => {
@@ -54,6 +56,9 @@
       starred = false;
       starring = false;
       starVersion += 1;
+      watchState = 'not_watching';
+      changingWatch = false;
+      watchVersion += 1;
     }
   });
 
@@ -73,6 +78,7 @@
         starred = false;
         starring = false;
         watchState = 'not_watching';
+        changingWatch = false;
       }
       stateScope = scope;
     }
@@ -122,7 +128,11 @@
       repos
         .watchStatus(owner, repo)
         .then((res) => {
-          if (watchIsCurrent()) watchState = res.watch_state;
+          if (watchIsCurrent()) {
+            watchState = res.watch_state === 'watching' || res.watch_state === 'ignoring'
+              ? res.watch_state
+              : 'not_watching';
+          }
         })
         .catch(() => {
           if (watchIsCurrent()) watchState = 'not_watching';
@@ -168,13 +178,13 @@
   }
 
   async function cycleWatch() {
-    if (!isLoggedIn()) return;
+    if (!isLoggedIn() || changingWatch) return;
 
     // Same guards as toggleStar, for the watch field only.
-    watchVersion += 1;
+    const version = ++watchVersion;
 
     const scope = `${owner}/${repo}`;
-    const isCurrent = () => scope === `${owner}/${repo}`;
+    const isCurrent = () => version === watchVersion && scope === `${owner}/${repo}`;
 
     const states: WatchState[] = ['not_watching', 'watching', 'ignoring'];
     const currentIndex = states.indexOf(watchState);
@@ -182,6 +192,7 @@
     const prevState = watchState;
 
     // Optimistic update
+    changingWatch = true;
     watchState = nextState;
 
     try {
@@ -190,12 +201,15 @@
       } else {
         await repos.watch(owner, repo, nextState);
       }
+      if (isCurrent()) repoContext?.onWatchChange();
     } catch (e: unknown) {
       if (!isCurrent()) return;
       // Revert on error and show feedback
       watchState = prevState;
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(t('repo.watch_failed', 'Failed to update watch status') + ': ' + msg);
+    } finally {
+      if (isCurrent()) changingWatch = false;
     }
   }
 
@@ -246,9 +260,9 @@
 </script>
 
 <div class="repo-actions">
-  <div class="star-actions">
+  <div class="action-group">
     <button
-      class="star-button action-btn btn btn-outline btn-sm"
+      class="action-toggle action-btn btn btn-outline btn-sm"
       class:starred={starred}
       disabled={!isLoggedIn() || starring}
       onclick={toggleStar}
@@ -260,26 +274,31 @@
         <Icon name={starred ? 'star-filled' : 'star'} size={15} />
       </span>
     </button>
-    <a class="count action-btn btn btn-outline btn-sm"
-      href={`/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/stars`}
+    <a class="count action-link action-btn btn btn-outline btn-sm"
+      href={`${repoHref}/stars`}
       aria-label={t('repo.stargazers_count', { count: starsLocalCount })}
       title={t('repo.stargazers')}>{starsLocalCount}</a>
   </div>
 
-  <button
-    class="action-btn btn btn-outline btn-sm"
-    class:watching={watchState !== 'not_watching'}
-    class:ignoring={watchState === 'ignoring'}
-    class:disabled={!isLoggedIn()}
-    onclick={cycleWatch}
-    title={isLoggedIn() ? getWatchLabel() : t('repo.login_to_watch')}
-    aria-label={isLoggedIn() ? getWatchLabel() : t('repo.login_to_watch')}
-  >
-    <span class="watch-icon" aria-hidden="true">
-      <Icon name={watchState === 'ignoring' ? 'eye-off' : 'eye'} size={15} />
-    </span>
-    <span class="label">{getWatchLabel()}</span>
-  </button>
+  <div class="action-group">
+    <button
+      class="action-toggle action-btn btn btn-outline btn-sm"
+      class:watching={watchState !== 'not_watching'}
+      class:ignoring={watchState === 'ignoring'}
+      disabled={!isLoggedIn() || changingWatch}
+      onclick={cycleWatch}
+      title={isLoggedIn() ? getWatchLabel() : t('repo.login_to_watch')}
+      aria-label={isLoggedIn() ? getWatchLabel() : t('repo.login_to_watch')}
+    >
+      <span class="watch-icon" aria-hidden="true">
+        <Icon name={watchState === 'ignoring' ? 'eye-off' : 'eye'} size={15} />
+      </span>
+      <span class="label">{getWatchLabel()}</span>
+    </button>
+    <a class="action-link action-btn btn btn-outline btn-sm" href={`${repoHref}/watchers`}>
+      {t('repo.watchers')}
+    </a>
+  </div>
 
   <button
     class="action-btn btn btn-outline btn-sm fork-btn"
@@ -364,17 +383,17 @@
     align-items: center;
   }
 
-  .star-actions {
+  .action-group {
     display: inline-flex;
     align-items: stretch;
   }
 
-  .star-button {
+  .action-toggle {
     border-start-end-radius: 0;
     border-end-end-radius: 0;
   }
 
-  .count {
+  .action-link {
     justify-content: center;
     border-inline-start: 0;
     border-start-start-radius: 0;

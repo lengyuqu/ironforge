@@ -1713,6 +1713,7 @@ fn build_routes(
             "/repos/{owner}/{name}/stargazers",
             get(api::repos::get_stargazers),
         )
+        .route("/repos/{owner}/{name}/watchers", get(api::repos::list_watchers))
         .route(
             "/repos/{owner}/{name}/watch",
             get(api::repos::get_watch_status)

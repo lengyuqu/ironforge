@@ -77,6 +77,7 @@ pub struct PaginatedRepoResponse {
         crate::api::repos::star_repo,
         crate::api::repos::get_starred_status,
         crate::api::repos::get_stargazers,
+        crate::api::repos::list_watchers,
         crate::api::repos::get_watch_status,
         crate::api::repos::watch_repo,
         crate::api::repos::unwatch_repo,

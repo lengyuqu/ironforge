@@ -67,7 +67,7 @@ pub async fn remove_watch(db: &DatabaseConnection, user_id: i64, repo_id: i64) -
     Ok(())
 }
 
-/// List watchers of a repo with pagination.
+/// List active watchers. An ignored or removed watch remains in the table.
 pub async fn list_watchers(
     db: &DatabaseConnection,
     repo_id: i64,
@@ -76,9 +76,14 @@ pub async fn list_watchers(
 ) -> Result<(Vec<Model>, i64)> {
     let base = RepoWatchEntity::find()
         .filter(repo_watch::Column::RepoId.eq(repo_id))
-        .order_by_desc(repo_watch::Column::UpdatedAt);
+        .filter(repo_watch::Column::WatchState.eq("watching"))
+        .order_by_desc(repo_watch::Column::UpdatedAt)
+        .order_by_desc(repo_watch::Column::Id);
 
-    let total = base.clone().count(db).await.context("db: count watchers")? as i64;
+    let total = base.clone().count(db).await.context("db: count watchers")?;
+    if offset >= total {
+        return Ok((Vec::new(), total as i64));
+    }
 
     let watchers = base
         .offset(offset)
@@ -87,5 +92,5 @@ pub async fn list_watchers(
         .await
         .context("db: list watchers")?;
 
-    Ok((watchers, total))
+    Ok((watchers, total as i64))
 }

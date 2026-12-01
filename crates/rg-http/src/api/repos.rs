@@ -4,6 +4,8 @@
 //! GET  /api/v1/repos/:owner       — list repos by owner (user or org)
 //! GET  /api/v1/repos/:owner/:name — get single repo
 
+use std::collections::HashMap;
+
 use axum::{
     extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
@@ -785,6 +787,18 @@ pub struct StargazerResponse {
     username: Option<String>,
 }
 
+async fn participant_usernames(
+    db: &sea_orm::DatabaseConnection,
+    user_ids: impl Iterator<Item = i64>,
+) -> Result<HashMap<i64, String>, AppError> {
+    let ids: Vec<_> = user_ids.collect();
+    Ok(rg_db::ops::user_ops::find_by_ids(db, &ids)
+        .await?
+        .into_iter()
+        .map(|user| (user.id, user.username))
+        .collect())
+}
+
 /// GET /api/v1/repos/:owner/:name/stargazers
 #[utoipa::path(
     get,
@@ -822,15 +836,11 @@ pub async fn get_stargazers(
             Ok(result) => result,
             Err(error) => return AppError::from(error).into_response(),
         };
-    let user_ids: Vec<_> = stargazers.iter().map(|star| star.user_id).collect();
-    let users = match rg_db::ops::user_ops::find_by_ids(&state.db, &user_ids).await {
-        Ok(users) => users,
-        Err(error) => return AppError::from(error).into_response(),
-    };
-    let mut usernames: std::collections::HashMap<_, _> = users
-        .into_iter()
-        .map(|user| (user.id, user.username))
-        .collect();
+    let mut usernames =
+        match participant_usernames(&state.db, stargazers.iter().map(|star| star.user_id)).await {
+            Ok(usernames) => usernames,
+            Err(error) => return error.into_response(),
+        };
     let rows = stargazers
         .into_iter()
         .map(|star| StargazerResponse {
@@ -842,6 +852,65 @@ pub async fn get_stargazers(
         })
         .collect();
     Json(PaginatedResponse::new(rows, &pagination, total as u64)).into_response()
+}
+
+#[derive(serde::Serialize, ToSchema)]
+pub struct WatcherResponse {
+    id: i64,
+    user_id: i64,
+    repo_id: i64,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    username: Option<String>,
+}
+
+/// List the active watchers of a readable repository.
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/watchers",
+    tag = "Repositories",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
+    ),
+    responses(
+        (status = 200, description = "Active watchers of a readable repository", body = PaginatedResponse<WatcherResponse>),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Repository is not readable by the viewer"),
+    ),
+)]
+pub async fn list_watchers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<WatcherResponse>>, AppError> {
+    let repo = require_read(&state, &headers, &owner, &name).await?;
+    let pagination = params.clamp();
+    let limit = pagination.limit();
+    let offset = (pagination.page - 1).saturating_mul(limit);
+    let (watchers, total) =
+        rg_db::ops::repo_watch_ops::list_watchers(&state.db, repo.id, offset, limit).await?;
+    let mut usernames =
+        participant_usernames(&state.db, watchers.iter().map(|watcher| watcher.user_id)).await?;
+    let rows = watchers
+        .into_iter()
+        .map(|watcher| WatcherResponse {
+            id: watcher.id,
+            user_id: watcher.user_id,
+            repo_id: watcher.repo_id,
+            created_at: watcher.created_at,
+            updated_at: watcher.updated_at,
+            username: usernames.remove(&watcher.user_id),
+        })
+        .collect();
+    Ok(Json(PaginatedResponse::new(
+        rows,
+        &pagination,
+        total as u64,
+    )))
 }
 
 /// GET /api/v1/repos/:owner/:name/watch

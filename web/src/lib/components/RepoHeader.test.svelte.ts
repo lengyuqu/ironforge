@@ -80,6 +80,14 @@ describe('RepoHeader.svelte', () => {
     expect(count).toHaveAttribute('href', '/alice/demo/stars');
   });
 
+  it('links the watchers list while signed out', () => {
+    render(RepoHeader, { owner: 'alice', repo: 'demo' });
+
+    expect(screen.getByRole('link', { name: 'repo.watchers' })).toHaveAttribute(
+      'href', '/alice/demo/watchers',
+    );
+  });
+
   it('ignores star clicks while logged out (no API call, no toggle)', async () => {
     render(RepoHeader, { owner: 'alice', repo: 'demo' });
 

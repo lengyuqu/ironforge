@@ -904,7 +904,8 @@ pub async fn list_stargazers(
     Ok(rg_db::ops::repo_star_ops::list_stargazers(db, repo_id, offset, limit).await?)
 }
 
-/// Set watch state for a repo. Returns new watch_state. `state` is written verbatim — no enum check, and `DELETE /watch` only rewrites it to `not_watching` (row kept), so an unrecognised value still gets watcher notifications (today only `milestone.closed` fans out).
+/// Set and return the watch state for a repo. The active watcher list and
+/// notification fan-out use the explicit `watching` state.
 pub async fn set_watch(
     db: &DatabaseConnection,
     user_id: i64,

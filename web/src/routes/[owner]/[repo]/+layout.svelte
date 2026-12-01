@@ -17,6 +17,7 @@
 
   let repoInfo = $state<RepoInfo | null>(null);
   let stargazersVersion = $state(0);
+  let watchersVersion = $state(0);
   let loadedScope = '';
   let loadVersion = 0;
 
@@ -66,6 +67,9 @@
     get stargazersVersion() {
       return stargazersVersion;
     },
+    get watchersVersion() {
+      return watchersVersion;
+    },
     refresh,
     setRepoInfo(info) {
       repoInfo = info;
@@ -73,6 +77,9 @@
     onStarChange() {
       stargazersVersion += 1;
       void refresh();
+    },
+    onWatchChange() {
+      watchersVersion += 1;
     },
   });
 
