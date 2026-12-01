@@ -213,6 +213,12 @@ pub async fn get_release(
     }
 }
 
+#[derive(Deserialize)]
+pub struct ReleaseByTagQuery {
+    #[serde(default)]
+    published_only: bool,
+}
+
 /// GET /api/v1/repos/:owner/:name/releases/tags/{tag}
 ///
 /// Clients need a by-tag lookup that does not page through every release
@@ -225,6 +231,7 @@ pub async fn get_release(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
         ("tag" = String, Path, description = "release tag"),
+        ("published_only" = Option<bool>, Query, description = "Resolve only published releases"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
@@ -235,6 +242,7 @@ pub async fn get_release_by_tag(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((owner, name, tag)): Path<(String, String, String)>,
+    Query(query): Query<ReleaseByTagQuery>,
 ) -> impl IntoResponse {
     let repo = match super::repo_access::require_read(&state, &headers, &owner, &name).await {
         Ok(repo) => repo,
@@ -242,10 +250,10 @@ pub async fn get_release_by_tag(
     };
 
     match rg_db::ops::release_ops::find_by_repo_and_tag(&state.db, repo.id, &tag).await {
-        Ok(Some(release)) => (StatusCode::OK, Json(serde_json::json!(release))).into_response(),
-        Ok(None) => {
-            AppError::not_found(format!("release with tag '{tag}' not found")).into_response()
+        Ok(Some(release)) if !query.published_only || !release.is_draft => {
+            (StatusCode::OK, Json(serde_json::json!(release))).into_response()
         }
+        Ok(_) => AppError::not_found(format!("release with tag '{tag}' not found")).into_response(),
         Err(e) => {
             tracing::error!(%e, "handler error");
             AppError::from(e).into_response()

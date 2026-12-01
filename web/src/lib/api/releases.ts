@@ -1,4 +1,4 @@
-import { API_BASE, downloadApiFile, request, qs, type PaginatedResponse } from './_base.svelte';
+import { API_BASE, downloadApiFile, request, qs, type PaginatedResponse, type RequestOptions } from './_base.svelte';
 import type { Release } from '$lib/types/entities';
 
 export interface ReleaseAsset {
@@ -21,6 +21,11 @@ export const releases = {
     request<PaginatedResponse<Release>>(`/repos/${owner}/${repo}/releases${qs({ page, per_page: perPage })}`),
   get: (owner: string, repo: string, id: number) =>
     request<Release>(`/repos/${owner}/${repo}/releases/${id}`),
+  publishedByTag: (owner: string, repo: string, tag: string, options?: RequestOptions) =>
+    request<Release>(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/tags/${encodeURIComponent(tag)}?published_only=true`,
+      options,
+    ),
   create: (owner: string, repo: string, data: { tag_name: string; title: string; body?: string; target_commitish?: string; is_draft?: boolean; is_prerelease?: boolean }) =>
     request<Release>(`/repos/${owner}/${repo}/releases`, {
       method: 'POST',
@@ -33,8 +38,8 @@ export const releases = {
     }),
   delete: (owner: string, repo: string, id: number) =>
     request<void>(`/repos/${owner}/${repo}/releases/${id}`, { method: 'DELETE' }),
-  listAssets: (owner: string, repo: string, releaseId: number) =>
-    request<ReleaseAsset[]>(`/repos/${owner}/${repo}/releases/${releaseId}/assets`),
+  listAssets: (owner: string, repo: string, releaseId: number, options?: RequestOptions) =>
+    request<ReleaseAsset[]>(`/repos/${owner}/${repo}/releases/${releaseId}/assets`, options),
   uploadAsset: (owner: string, repo: string, releaseId: number, file: File) =>
     request<ReleaseAsset>(`/repos/${owner}/${repo}/releases/${releaseId}/assets`, {
       method: 'POST',

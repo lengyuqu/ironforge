@@ -20,7 +20,7 @@ import type { ReleaseAsset } from '$lib/api/releases';
 const releases: Release[] = [
   {
     id: 1,
-    tag_name: 'v1.0.0',
+    tag_name: 'release/v1.0.0+qa',
     target_commitish: 'main',
     title: 'First stable',
     body: 'Initial release',
@@ -55,10 +55,30 @@ describe('ReleaseList.svelte', () => {
       onPageChange: () => {},
     });
 
-    expect(screen.getByText('First stable')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'First stable' })).toHaveAttribute(
+      'href',
+      '/alice/demo/releases/tag/release%2Fv1.0.0%2Bqa',
+    );
     expect(screen.getByText('RC build')).toBeInTheDocument();
     expect(screen.getAllByText(/v1\.0\.0/).length).toBeGreaterThan(0);
     expect(screen.getAllByText(/v0\.9\.0/).length).toBeGreaterThan(0);
+  });
+
+  it('marks the latest stable release on the first page only', async () => {
+    const rows = [
+      { ...releases[0], id: 3, title: 'Working draft', is_draft: true },
+      releases[1],
+      releases[0],
+    ];
+    const { rerender } = render(ReleaseList, {
+      owner: 'alice', repo: 'demo', releases: rows, assets,
+      currentPage: 1, totalPages: 2, onReload: () => {}, onPageChange: () => {},
+    });
+
+    expect(screen.queryByRole('link', { name: 'Working draft' })).toBeNull();
+    expect(screen.getByText('releases.latest').closest('.release-card')).toHaveTextContent('First stable');
+    await rerender({ currentPage: 2 });
+    expect(screen.queryByText('releases.latest')).toBeNull();
   });
 
   it('shows pagination controls only when there is more than one page', () => {

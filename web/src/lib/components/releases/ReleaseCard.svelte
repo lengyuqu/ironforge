@@ -21,11 +21,12 @@
     release: Release;
     assets: ReleaseAsset[];
     isLatest?: boolean;
-    /** Called after a successful delete so the page can reload. */
-    onChanged: () => void;
+    standalone?: boolean;
+    /** When provided, enables the management actions and reloads after deletion. */
+    onChanged?: () => void;
   }
 
-  let { owner, repo, release, assets, isLatest = false, onChanged }: Props = $props();
+  let { owner, repo, release, assets, isLatest = false, standalone = false, onChanged }: Props = $props();
 
   const t = createT();
 
@@ -33,6 +34,11 @@
   let deleting = $state(false);
   let downloadingAssetId = $state<number | null>(null);
   let tagRef = $derived(`refs/tags/${release.tag_name}`);
+  let permalink = $derived(
+    !release.is_draft && !['.', '..'].includes(release.tag_name)
+      ? `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/tag/${encodeURIComponent(release.tag_name)}`
+      : null,
+  );
   const latest = createLatest();
   let showRuns = $state(false);
   let loadingRuns = $state(false);
@@ -78,7 +84,7 @@
       deleting = true;
       await releases.delete(owner, repo, release.id);
       toast.success(t('releases.deleted', 'Release deleted'));
-      onChanged();
+      onChanged?.();
     } catch (e: unknown) {
       toast.error(toErrorMessage(e, t('errors.delete_failed', 'Delete failed')));
     } finally {
@@ -114,7 +120,14 @@
     </div>
   </div>
 
-  <h2 class="release-title">{release.title}</h2>
+  {#if standalone}
+    <h1 class="release-title">{release.title}</h1>
+  {:else}
+    <h2 class="release-title">
+      {#if permalink}<a href={permalink}>{release.title}</a>
+      {:else}{release.title}{/if}
+    </h2>
+  {/if}
 
   {#if release.body}
     <div class="release-body markdown-body">{@html renderMarkdown(release.body)}</div>
@@ -147,18 +160,19 @@
       <a href={withApiBase(buildArchiveApiPath(owner, repo, tagRef, 'tar.gz'))} class="action-link">{t('releases.source_targz')}</a>
       <button type="button" class="action-link" aria-expanded={showRuns} onclick={toggleRuns}>{t('releases.build_artifacts')}</button>
     {/if}
-    <a href={buildEditReleaseLink(release.id)} class="action-link">{t('releases.edit')}</a>
-
-    {#if confirmDelete}
-      <div class="delete-confirm">
-        <span>{t('releases.confirm_delete')}</span>
-        <button class="btn-danger" onclick={handleDelete} disabled={deleting}>
-          {deleting ? '...' : t('common.delete')}
-        </button>
-        <button class="btn-secondary" onclick={() => (confirmDelete = false)}>{t('common.cancel')}</button>
-      </div>
-    {:else}
-      <button class="action-link danger" onclick={() => (confirmDelete = true)}>{t('releases.delete')}</button>
+    {#if onChanged}
+      <a href={buildEditReleaseLink(release.id)} class="action-link">{t('releases.edit')}</a>
+      {#if confirmDelete}
+        <div class="delete-confirm">
+          <span>{t('releases.confirm_delete')}</span>
+          <button class="btn-danger" onclick={handleDelete} disabled={deleting}>
+            {deleting ? '...' : t('common.delete')}
+          </button>
+          <button class="btn-secondary" onclick={() => (confirmDelete = false)}>{t('common.cancel')}</button>
+        </div>
+      {:else}
+        <button class="action-link danger" onclick={() => (confirmDelete = true)}>{t('releases.delete')}</button>
+      {/if}
     {/if}
   </div>
   {#if showRuns}

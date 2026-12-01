@@ -21,16 +21,17 @@
 
   let { owner, repo, releases, assets, currentPage, totalPages, onReload, onPageChange }: Props =
     $props();
+  let latestStable = $derived(currentPage === 1 ? releases.find((release) => !release.is_draft && !release.is_prerelease) : undefined);
 </script>
 
 <div class="release-list">
-  {#each releases as release, index (release.id)}
+  {#each releases as release (release.id)}
     <ReleaseCard
       {owner}
       {repo}
       release={release}
       assets={assets[release.id] || []}
-      isLatest={index === 0}
+      isLatest={release.id === latestStable?.id}
       onChanged={onReload}
     />
   {/each}
