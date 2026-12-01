@@ -1617,6 +1617,9 @@
     "columnLabel": "Column"
   },
   "packages": {
+    "images": "Container images",
+    "no_images": "No container images have been published to this repository.",
+    "copy_image_pull": "Copy pull command for {tag}",
     "all_versions": "All versions",
     "no_versions": "No matching package version",
     "copy_version_link": "Copy version link",

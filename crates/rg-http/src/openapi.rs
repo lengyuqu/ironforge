@@ -401,6 +401,7 @@ pub struct PaginatedRepoResponse {
         crate::api::mcp_servers::get_version,
         crate::api::packages::publish,
         crate::api::packages::list_registries,
+        crate::api::packages::list_container_tags,
         crate::api::packages::list_packages,
         crate::api::packages::get_package,
         crate::api::packages::list_versions,

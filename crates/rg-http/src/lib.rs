@@ -614,6 +614,10 @@ fn build_v2_routes(state: &AppState) -> Router<AppState> {
             get(oci::get_blob).head(oci::head_blob),
         )
         // Uploads (with body size limit)
+        .route(
+            "/{owner}/{repo}/blobs/uploads/",
+            post(oci::start_upload).layer(upload_body_limit),
+        )
         .nest("/{owner}/{repo}/blobs/uploads", upload_routes)
         .with_state(state.clone())
 }
@@ -1825,6 +1829,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/packages",
             get(api::packages::list_registries),
+        )
+        .route(
+            "/repos/{owner}/{name}/packages/container-tags",
+            get(api::packages::list_container_tags),
         )
         .route(
             "/repos/{owner}/{name}/packages/{pkg_type}/publish",

@@ -467,6 +467,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/mcp-servers/{namespace}/{server}/resolve"),
     repo("/repos/{owner}/{name}/mcp-servers/{namespace}/{server}/versions/{version}"),
     repo("/repos/{owner}/{name}/packages"),
+    repo("/repos/{owner}/{name}/packages/container-tags"),
     repo("/repos/{owner}/{name}/packages/{pkg_type}/publish"),
     repo("/repos/{owner}/{name}/packages/{pkg_type}/list"),
     repo("/repos/{owner}/{name}/packages/cargo/index/{pkg}"),

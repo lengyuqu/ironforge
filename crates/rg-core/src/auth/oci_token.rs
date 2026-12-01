@@ -269,11 +269,9 @@ pub fn build_www_authenticate(realm: &str, service: &str, scope: &str) -> String
     if scope.is_empty() {
         return format!(r#"Bearer realm="{}",service="{}""#, realm, service);
     }
-    // URL-encode the parameters
-    let scope_encoded = urlencoding::encode(scope);
     format!(
         r#"Bearer realm="{}",service="{}",scope="{}""#,
-        realm, service, scope_encoded
+        realm, service, scope
     )
 }
 
@@ -427,7 +425,7 @@ mod tests {
         );
         assert!(www.contains(r#"realm="https://example.com/v2/auth/token""#));
         assert!(www.contains(r#"service="registry""#));
-        assert!(www.contains("scope="));
+        assert!(www.contains(r#"scope="repository:alice/hello:pull,push""#));
     }
 
     /// An empty scope must be omitted entirely, not rendered as `scope=""`.

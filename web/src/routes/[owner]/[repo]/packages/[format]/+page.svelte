@@ -3,6 +3,7 @@
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
+  import ContainerImages from '$lib/components/packages/ContainerImages.svelte';
   import { page } from '$app/state';
   import { packages, type PackageSummaryResponse } from '$lib/api/client.svelte';
   import { createT, formatDate } from '$lib/i18n';
@@ -23,7 +24,9 @@
   let totalPages = $state(1);
 
   $effect(() => {
+    if (format === 'docker') return;
     void loadPackages();
+    return latest.invalidate;
   });
 
   async function loadPackages() {
@@ -56,7 +59,6 @@
     if (f === 'npm') return `npm install ${name}`;
     if (f === 'pypi') return `pip install ${name}`;
     if (f === 'maven') return `<dependency>\n  <groupId>...</groupId>\n  <artifactId>${name}</artifactId>\n  <version>${version}</version>\n</dependency>`;
-    if (f === 'docker') return `docker pull ${owner}/${repo}:${version}`;
     if (f === 'nuget') return `dotnet add package ${name}`;
     if (f === 'rubygems') return `gem install ${name}`;
     if (f === 'go') return `GOPROXY=<IronForge URL>/api/v1/repos/${owner}/${repo}/packages/go go get ${name}`;
@@ -86,7 +88,9 @@
   <ErrorBanner message={error} />
 {/if}
 
-{#if loading}
+{#if format === 'docker'}
+  <ContainerImages {owner} {repo} host={page.url.host} />
+{:else if loading}
   <LoadingState />
 {:else if packageList.length === 0}
   <EmptyState title={t('packages.no_packages')} />

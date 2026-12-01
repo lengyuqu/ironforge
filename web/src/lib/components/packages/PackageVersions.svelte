@@ -37,7 +37,6 @@
     if (f === 'npm') return `npm install ${name}@${ver}`;
     if (f === 'pypi') return `pip install ${name}==${ver}`;
     if (f === 'maven') return `<version>${ver}</version>`;
-    if (f === 'docker') return `docker pull ${owner}/${repo}:${ver}`;
     if (f === 'nuget') return `dotnet add package ${name} --version ${ver}`;
     if (f === 'rubygems') return `gem install ${name} --version ${ver}`;
     if (f === 'go')
@@ -105,7 +104,7 @@
           <button type="button" class="copy-btn" onclick={() => copy(new URL(versionHref(version.version), window.location.origin).href)}>
             {t('packages.copy_version_link')}
           </button>
-          {#if format.toLowerCase() !== 'cargo'}
+          {#if format.toLowerCase() !== 'cargo' && format.toLowerCase() !== 'docker'}
             <button type="button" class="copy-btn" onclick={() => copy(getInstallCommand(version.version))}>
               {t('common.copy')} {t('packages.install')}
             </button>

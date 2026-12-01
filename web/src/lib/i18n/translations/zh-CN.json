@@ -1617,6 +1617,9 @@
     "columnLabel": "列"
   },
   "packages": {
+    "images": "容器镜像",
+    "no_images": "此仓库暂无已发布的容器镜像。",
+    "copy_image_pull": "复制 {tag} 的拉取命令",
     "all_versions": "全部版本",
     "no_versions": "没有匹配的软件包版本",
     "copy_version_link": "复制版本链接",

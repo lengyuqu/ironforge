@@ -2,10 +2,11 @@ mod common;
 
 use std::path::Path;
 
-use common::{create_issue, register_full, spawn_test_app_with_root};
+use common::{create_issue, register_full, register_user, spawn_test_app_with_root};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use rg_git::ops::{commit_tree_edits, update_ref, CommitTreeOutcome, TreeEdit};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 
 async fn json_response(request: RequestBuilder, status: StatusCode) -> Value {
     let response = request.send().await.unwrap();
@@ -224,4 +225,135 @@ async fn branch_preview_and_related_runs_use_the_correct_commits() {
         json_response(work(), StatusCode::OK).await,
         json!({"assigned_issues": [], "requested_reviews": [], "failed_runs": []})
     );
+}
+
+#[tokio::test]
+async fn oci_standard_manifest_and_tags_work_through_the_registry_routes() {
+    let (base, _, _) = spawn_test_app_with_root().await;
+    let client = Client::new();
+    let ping = client.get(format!("{base}/v2/")).send().await.unwrap();
+    assert_eq!(ping.status(), StatusCode::UNAUTHORIZED);
+    let challenge = ping.headers()["www-authenticate"].to_str().unwrap();
+    let realm = challenge
+        .split("realm=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap();
+    assert_eq!(realm, format!("{base}/v2/auth/token"));
+    let token = json_response(client.get(realm), StatusCode::OK).await;
+    let anonymous_ping = client
+        .get(format!("{base}/v2/"))
+        .bearer_auth(token["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(anonymous_ping.status(), StatusCode::UNAUTHORIZED);
+
+    let password = format!("Aa9!{}", uuid::Uuid::new_v4());
+    let owner = register_user(&base, "flow-image", "flow-image@example.com", &password).await;
+    let token = json_response(
+        client
+            .get(realm)
+            .basic_auth("flow-image", Some(password.as_str())),
+        StatusCode::OK,
+    )
+    .await;
+    let authenticated_ping = client
+        .get(format!("{base}/v2/"))
+        .bearer_auth(token["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(authenticated_ping.status(), StatusCode::OK);
+    let api = format!("{base}/api/v1/repos");
+    json_response(
+        client
+            .post(&api)
+            .bearer_auth(&owner)
+            .json(&json!({"name": "demo", "is_private": true})),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    let image = format!("{base}/v2/flow-image/demo");
+    let upload = client
+        .post(format!("{image}/blobs/uploads/"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(upload.status(), StatusCode::ACCEPTED);
+    let location = upload.headers()["location"].to_str().unwrap();
+    let config = b"{\"architecture\":\"arm64\",\"os\":\"linux\",\"rootfs\":{\"type\":\"layers\",\"diff_ids\":[]}}";
+    let digest = format!("sha256:{}", hex::encode(Sha256::digest(config)));
+    let completed = client
+        .put(format!("{base}{location}"))
+        .query(&[("digest", &digest)])
+        .bearer_auth(&owner)
+        .body(config.to_vec())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(completed.status(), StatusCode::CREATED);
+
+    let media_type = "application/vnd.oci.image.manifest.v1+json";
+    let manifest = json!({
+        "schemaVersion": 2,
+        "mediaType": media_type,
+        "config": {
+            "mediaType": "application/vnd.oci.image.config.v1+json",
+            "digest": digest,
+            "size": config.len(),
+        },
+        "layers": [],
+    })
+    .to_string();
+    let manifest_url = format!("{image}/manifests/v1.0");
+    let pushed = client
+        .put(&manifest_url)
+        .header("content-type", media_type)
+        .bearer_auth(&owner)
+        .body(manifest.clone())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        pushed.status(),
+        StatusCode::CREATED,
+        "{}",
+        pushed.text().await.unwrap()
+    );
+    let denied = client.head(&manifest_url).send().await.unwrap();
+    assert_eq!(denied.status(), StatusCode::UNAUTHORIZED);
+    let scope = "repository:flow-image/demo:pull";
+    assert!(denied.headers()["www-authenticate"]
+        .to_str()
+        .unwrap()
+        .contains(scope));
+    let scoped_token = json_response(
+        client
+            .get(realm)
+            .query(&[("scope", scope)])
+            .basic_auth("flow-image", Some(password)),
+        StatusCode::OK,
+    )
+    .await;
+    let pulled = client
+        .get(&manifest_url)
+        .bearer_auth(scoped_token["token"].as_str().unwrap())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(pulled.status(), StatusCode::OK);
+    assert_eq!(pulled.text().await.unwrap(), manifest);
+
+    let tags_url = format!("{api}/flow-image/demo/packages/container-tags");
+    assert_eq!(
+        client.get(&tags_url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let tags = json_response(client.get(&tags_url).bearer_auth(owner), StatusCode::OK).await;
+    assert_eq!(tags, json!({"image": "flow-image/demo", "tags": ["v1.0"]}));
 }
