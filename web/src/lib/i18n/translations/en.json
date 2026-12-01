@@ -853,6 +853,15 @@
     "revision_title": "Revision #{id}"
   },
   "pipeline": {
+    "pull_checks": "Checks for this commit",
+    "refresh_runs": "Refresh runs",
+    "no_head_runs": "No runs for this commit in the target repository.",
+    "open_failure": "View failure in pipeline #{id}",
+    "back_to_pull": "Back to pull request #{number}",
+    "failure_summary": "Failure summary",
+    "copy_failure": "Copy failure summary",
+    "rerun_job": "Rerun job",
+    "exit_code": "Exit code {code}",
     "status": {
       "pending": "Pending",
       "running": "Running",

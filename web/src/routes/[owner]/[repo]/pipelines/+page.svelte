@@ -15,9 +15,10 @@
   import { pipelines } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
-  import { isRunning } from '$lib/utils/pipelineStatus';
+  import { isFailed, isRunning } from '$lib/utils/pipelineStatus';
   import { createLatest } from '$lib/utils/latest';
-  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
+  import { buildQueryHref, readPageParam, readPositiveIntParam } from '$lib/utils/urlQuery';
+  import { isLoggedIn } from '$lib/stores/auth.svelte';
   import type { Pipeline, PipelineDetail, PipelineDetailResponse, PipelineJob } from '$lib/types/entities';
 
   const t = createT();
@@ -26,16 +27,27 @@
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
   let currentPage = $derived(readPageParam(page.url));
+  let requestedRun = $derived(readPositiveIntParam(page.url, 'run'));
+  let requestedJob = $derived(readPositiveIntParam(page.url, 'job'));
+  let returnPull = $derived(readPositiveIntParam(page.url, 'pr'));
+  let focusFailure = $derived(page.url.searchParams.get('failed') === '1');
   let pipelineList = $state<Pipeline[]>([]);
   let total = $state(0);
   let selectedPipeline = $state<PipelineDetail | null>(null);
   let loading = $state(true);
   let error = $state('');
   let selectedJob = $state<PipelineJob | null>(null);
+  let jobLoadError = $state('');
+  let retrying = $state<number | null>(null);
   let approvedJobs = $state<number[]>([]);
+  let runId = $derived(requestedRun ?? pipelineList[0]?.id);
+  let jobId = $derived(requestedJob ?? (focusFailure && selectedPipeline
+    ? selectedPipeline.stages.flatMap((stage) => stage.jobs).find((job) => isFailed(job.status))?.id
+    : undefined));
 
   const listLatest = createLatest();
   const detailLatest = createLatest();
+  const jobLatest = createLatest();
   let loadedScope = '';
 
   function normalizePipelineDetail(detail: PipelineDetailResponse): PipelineDetail {
@@ -52,12 +64,26 @@
     const scope = `${owner}/${repo}`;
     if (scope !== loadedScope) {
       loadedScope = scope;
-      selectedPipeline = null;
-      selectedJob = null;
-      approvedJobs = [];
-      detailLatest.invalidate();
+      pipelineList = [];
     }
     void loadPipelines();
+    return listLatest.invalidate;
+  });
+
+  $effect(() => {
+    const reqOwner = owner;
+    const reqRepo = repo;
+    const id = runId;
+    selectedPipeline = null;
+    approvedJobs = [];
+    if (id != null) void loadRun(reqOwner, reqRepo, id);
+    return detailLatest.invalidate;
+  });
+
+  $effect(() => {
+    selectedJob = null;
+    if (runId != null && jobId != null) void loadJob(owner, repo, runId, jobId);
+    return jobLatest.invalidate;
   });
 
   const running = $derived(isRunning(selectedPipeline?.status ?? ''));
@@ -68,16 +94,7 @@
     const reqOwner = owner;
     const reqRepo = repo;
     const id = selectedId;
-    const timer = setInterval(() => {
-      pipelines
-        .get(reqOwner, reqRepo, id)
-        .then((p) => {
-          if (selectedPipeline?.id === id && owner === reqOwner && repo === reqRepo) {
-            selectedPipeline = normalizePipelineDetail(p);
-          }
-        })
-        .catch(() => {});
-    }, 5000);
+    const timer = setInterval(() => void loadRun(reqOwner, reqRepo, id, false), 5000);
     return () => clearInterval(timer);
   });
 
@@ -101,12 +118,6 @@
         });
         return;
       }
-      if (pipelineList.length > 0 && !selectedPipeline) {
-        const isDetailCurrent = detailLatest.begin();
-        const detail = await pipelines.get(reqOwner, reqRepo, pipelineList[0].id);
-        if (!isCurrent() || !isDetailCurrent()) return;
-        selectedPipeline = normalizePipelineDetail(detail);
-      }
     } catch (e: unknown) {
       if (!isCurrent()) return;
       error = toErrorMessage(e);
@@ -123,25 +134,40 @@
     });
   }
 
-  async function selectPipeline(id: number) {
-    selectedJob = null;
+  async function loadRun(reqOwner: string, reqRepo: string, id: number, showError = true) {
     const isCurrent = detailLatest.begin();
     try {
-      const detail = await pipelines.get(owner, repo, id);
+      const detail = await pipelines.get(reqOwner, reqRepo, id);
       if (!isCurrent()) return;
       selectedPipeline = normalizePipelineDetail(detail);
     } catch (e: unknown) {
-      if (!isCurrent()) return;
-      error = toErrorMessage(e);
+      if (isCurrent() && showError) error = toErrorMessage(e);
     }
   }
 
+  function updateSelection(updates: Parameters<typeof buildQueryHref>[1], replaceState = false) {
+    return goto(buildQueryHref(page.url, updates), { noScroll: true, keepFocus: true, replaceState });
+  }
+
+  function selectPipeline(id: number) {
+    void updateSelection({ run: id, job: null, failed: null });
+  }
+
   async function handleRetry(id: number) {
+    if (retrying != null) return;
+    const reqOwner = owner;
+    const reqRepo = repo;
+    retrying = id;
     try {
-      await pipelines.retry(owner, repo, id);
-      await loadPipelines();
+      const run = await pipelines.retry(reqOwner, reqRepo, id);
+      if (owner === reqOwner && repo === reqRepo && runId === id) {
+        await updateSelection({ run: run.id, job: null, failed: null, page: null });
+        void loadPipelines();
+      }
     } catch (e: unknown) {
       error = toErrorMessage(e);
+    } finally {
+      retrying = null;
     }
   }
 
@@ -164,11 +190,20 @@
     }
   }
 
+  async function rerunJob(jobId: number) {
+    const pipelineId = selectedPipeline?.id;
+    if (pipelineId == null) return;
+    const reqOwner = owner;
+    const reqRepo = repo;
+    await pipelines.rerun(reqOwner, reqRepo, pipelineId, jobId);
+    if (reqOwner !== owner || reqRepo !== repo || pipelineId !== runId) return;
+    if (selectedJob?.id === jobId) await closeLog();
+    await loadRun(reqOwner, reqRepo, pipelineId);
+  }
+
   async function handleRerun(jobId: number) {
-    if (!selectedPipeline) return;
     try {
-      await pipelines.rerun(owner, repo, selectedPipeline.id, jobId);
-      selectedPipeline = normalizePipelineDetail(await pipelines.get(owner, repo, selectedPipeline.id));
+      await rerunJob(jobId);
     } catch (e: unknown) {
       error = toErrorMessage(e);
     }
@@ -185,22 +220,25 @@
     }
   }
 
-  let jobLoadError = $state('');
+  function viewJobLog(jobId: number) {
+    if (selectedPipeline) void updateSelection({ run: selectedPipeline.id, job: jobId, failed: null });
+  }
 
-  async function viewJobLog(jobId: number) {
-    if (!selectedPipeline) return;
+  async function loadJob(reqOwner: string, reqRepo: string, pipelineId: number, id: number) {
+    const isCurrent = jobLatest.begin();
+    jobLoadError = '';
     try {
-      jobLoadError = '';
-      selectedJob = await pipelines.job(owner, repo, selectedPipeline.id, jobId);
+      const job = await pipelines.job(reqOwner, reqRepo, pipelineId, id);
+      if (isCurrent()) selectedJob = job;
     } catch (e: unknown) {
-      // Open the panel anyway and show the load failure inside it.
+      if (!isCurrent()) return;
       jobLoadError = t('errors.load_log', { message: toErrorMessage(e) });
-      selectedJob = { id: jobId, stage_id: 0, name: `Job #${jobId}`, status: 'error' };
+      selectedJob = { id, stage_id: 0, name: `Job #${id}`, status: 'error' };
     }
   }
 
   function closeLog() {
-    selectedJob = null;
+    return updateSelection({ job: null, failed: null }, true);
   }
 </script>
 
@@ -212,9 +250,13 @@
   <ErrorBanner message={error} />
 {/if}
 
+{#if returnPull}
+  <p><a href={`/${owner}/${repo}/pulls/${returnPull}`}>{t('pipeline.back_to_pull', { number: returnPull })}</a></p>
+{/if}
+
 {#if loading}
   <LoadingState />
-{:else if pipelineList.length === 0}
+{:else if pipelineList.length === 0 && requestedRun == null}
   <EmptyState title={t('pipeline.no_pipelines')} description={t('pipeline.hint', { file: t('pipeline.file') })} />
 {:else}
   <div class="pipeline-layout">
@@ -238,6 +280,7 @@
           {repo}
           pipeline={selectedPipeline}
           {approvedJobs}
+          retrying={retrying === selectedPipeline.id}
           onRetry={handleRetry}
           onCancel={handleCancel}
           onOpenJobLog={viewJobLog}
@@ -255,7 +298,8 @@
 <!-- Log Viewer Modal -->
 {#if selectedJob}
   {#key selectedJob.id}
-    <JobLogModal job={selectedJob} initialError={jobLoadError} onClose={closeLog} />
+    <JobLogModal job={selectedJob} initialError={jobLoadError} onClose={closeLog}
+      onRerun={!jobLoadError && isLoggedIn() && isFailed(selectedJob.status) ? rerunJob : undefined} />
   {/key}
 {/if}
 

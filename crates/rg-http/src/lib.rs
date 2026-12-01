@@ -919,6 +919,10 @@ fn build_routes(
             get(api::pulls::compare_branches),
         )
         .route(
+            "/repos/{owner}/{name}/pulls/{number}/pipelines",
+            get(api::ci::list_pull_pipelines),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls/{number}",
             get(api::pulls::get_pr).patch(api::pulls::update_pr),
         )

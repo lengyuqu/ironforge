@@ -94,6 +94,57 @@ pub struct ListPipelinesQuery {
     pagination: PaginationParams,
 }
 
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct PipelineRunSummary {
+    id: i64,
+    status: String,
+}
+
+/// Recent runs in the target repository for this pull request's current head.
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/pulls/{number}/pipelines",
+    tag = "CI/CD",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+        ("number" = i64, Path, description = "Pull request number"),
+    ),
+    responses(
+        (status = 200, description = "Recent runs for the current pull request head", body = [PipelineRunSummary]),
+        (status = 404, description = "Pull request or repository not found"),
+    ),
+)]
+pub async fn list_pull_pipelines(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+) -> Result<Json<Vec<PipelineRunSummary>>, AppError> {
+    let repo = repo_access::require_read(&state, &headers, &owner, &name).await?;
+    let pull = rg_db::ops::pull_request_ops::find_by_repo_and_number(&state.db, repo.id, number)
+        .await?
+        .ok_or_else(|| AppError::not_found("pull request not found"))?;
+    let Some(head_sha) = pull.head_sha else {
+        return Ok(Json(Vec::new()));
+    };
+    Ok(Json(runs_for_commit(&state.db, repo.id, &head_sha).await?))
+}
+
+async fn runs_for_commit(
+    db: &rg_db::DatabaseConnection,
+    repo_id: i64,
+    sha: &str,
+) -> Result<Vec<PipelineRunSummary>, AppError> {
+    let runs = rg_db::ops::pipeline_ops::list_by_repo_and_commit(db, repo_id, sha, 10).await?;
+    Ok(runs
+        .into_iter()
+        .map(|run| PipelineRunSummary {
+            id: run.id,
+            status: run.status,
+        })
+        .collect())
+}
+
 // ── Handlers ─────────────────────────────────────────────────────
 
 /// GET /api/v1/repos/:owner/:name/pipelines

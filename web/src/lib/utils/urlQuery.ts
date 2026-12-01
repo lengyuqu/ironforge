@@ -3,10 +3,15 @@
  * Falls back to `1` for missing, non-integer, zero, negative, or unsafe values.
  */
 export function readPageParam(url: URL, key = 'page'): number {
+  return readPositiveIntParam(url, key) ?? 1;
+}
+
+/** Parse an optional positive integer query parameter. */
+export function readPositiveIntParam(url: URL, key: string): number | null {
   const raw = url.searchParams.get(key);
-  if (!raw || !/^\d+$/.test(raw)) return 1;
+  if (!raw || !/^\d+$/.test(raw)) return null;
   const parsed = Number(raw);
-  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : 1;
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
 }
 
 /**

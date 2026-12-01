@@ -165,8 +165,11 @@ mod legacy {
         {
             return false;
         }
-        // The comparison endpoint only serves reads.
-        if matches!(segments.as_slice(), ["repos", _, _, "pulls", "compare"]) {
+        // The comparison and related-run endpoints only serve reads.
+        if matches!(
+            segments.as_slice(),
+            ["repos", _, _, "pulls", "compare"] | ["repos", _, _, "pulls", _, "pipelines"]
+        ) {
             return false;
         }
         matches!(

@@ -16,6 +16,7 @@
   import { pulls, reviews } from '$lib/api/client.svelte';
   import PrReviewList from '$lib/components/pulls/PrReviewList.svelte';
   import PrHeader from '$lib/components/pulls/PrHeader.svelte';
+  import PrChecks from '$lib/components/pulls/PrChecks.svelte';
   import type { MergeQueueEntry, PrDiff } from '$lib/api/pulls';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
@@ -125,6 +126,10 @@
         <PrReviewersBox {owner} {repo} prNumber={number} />
 
         <PrMilestoneBox {owner} {repo} {pr} onChanged={loadPR} />
+
+        {#if pr.head_sha}
+          <PrChecks {owner} {repo} {number} headSha={pr.head_sha} />
+        {/if}
 
         {#if pr.state === 'open'}
           <PrMergeBox {owner} {repo} prNumber={number} {pr} {mergeQueue} onChanged={loadPR} />

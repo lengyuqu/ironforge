@@ -38,14 +38,15 @@ fn commit(path: &Path, branch: &str, filename: &str, message: &str) -> String {
 }
 
 #[tokio::test]
-async fn branch_preview_uses_the_merge_base_and_finds_open_requests() {
-    let (base, _, repo_root) = spawn_test_app_with_root().await;
-    let (owner, _) = register_full(&base, "flow-owner", "flow-owner@example.com").await;
-    let (reviewer, _) = register_full(&base, "flow-reviewer", "flow-reviewer@example.com").await;
+async fn branch_preview_and_related_runs_use_the_correct_commits() {
+    let (base, db, repo_root) = spawn_test_app_with_root().await;
+    let (owner, owner_id) = register_full(&base, "flow-owner", "flow-owner@example.com").await;
+    let (reviewer, reviewer_id) =
+        register_full(&base, "flow-reviewer", "flow-reviewer@example.com").await;
     let client = Client::new();
     let api = format!("{base}/api/v1");
     let repo = format!("{api}/repos/flow-owner/flow-demo");
-    json_response(
+    let created = json_response(
         client
             .post(format!("{api}/repos"))
             .bearer_auth(&owner)
@@ -53,6 +54,7 @@ async fn branch_preview_uses_the_merge_base_and_finds_open_requests() {
         StatusCode::CREATED,
     )
     .await;
+    let repo_id = created["id"].as_i64().unwrap();
     let path = repo_root.join("flow-owner/flow-demo.git");
     let common = commit(&path, "trunk", "root.txt", "Start");
     update_ref(&path, "refs/heads/feature/docs", &common, "fixture").unwrap();
@@ -110,4 +112,37 @@ async fn branch_preview_uses_the_merge_base_and_finds_open_requests() {
     )
     .await;
     assert_eq!(preview["diff"], diff);
+
+    let _trunk_run = rg_db::ops::pipeline_ops::create_pipeline(
+        &db,
+        repo_id,
+        &trunk,
+        "refs/heads/trunk",
+        "manual",
+        Some(owner_id),
+    )
+    .await
+    .unwrap();
+    let checked = rg_db::ops::pipeline_ops::create_pipeline(
+        &db,
+        repo_id,
+        &head,
+        "refs/heads/feature/docs",
+        "manual",
+        Some(reviewer_id),
+    )
+    .await
+    .unwrap();
+    rg_db::ops::pipeline_ops::update_pipeline_status(&db, checked.id, "failed", None, None)
+        .await
+        .unwrap();
+
+    let checks = json_response(
+        client
+            .get(format!("{pull_url}/pipelines"))
+            .bearer_auth(&owner),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(checks, json!([{"id": checked.id, "status": "failed"}]));
 }

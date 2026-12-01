@@ -43,3 +43,7 @@ export function statusColor(status: string): string {
 export function isRunning(status: string): boolean {
   return status === 'running' || status === 'pending';
 }
+
+export function isFailed(status: string): boolean {
+  return status === 'failed' || status === 'failure' || status === 'error';
+}

@@ -193,6 +193,7 @@ pub struct PaginatedRepoResponse {
         crate::api::webhooks::redeliver,
         // CI/CD
         crate::api::ci::list_pipelines,
+        crate::api::ci::list_pull_pipelines,
         crate::api::ci::get_pipeline,
         crate::api::ci::get_job,
         crate::api::ci_feedback::get_job_log,

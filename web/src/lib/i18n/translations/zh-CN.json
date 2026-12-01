@@ -853,6 +853,15 @@
     "revision_title": "修订 #{id}"
   },
   "pipeline": {
+    "pull_checks": "此提交的检查",
+    "refresh_runs": "刷新运行记录",
+    "no_head_runs": "目标仓库暂无此提交的运行记录。",
+    "open_failure": "查看流水线 #{id} 的失败任务",
+    "back_to_pull": "返回合并请求 #{number}",
+    "failure_summary": "失败摘要",
+    "copy_failure": "复制失败摘要",
+    "rerun_job": "重跑任务",
+    "exit_code": "退出码 {code}",
     "status": {
       "pending": "等待中",
       "running": "运行中",

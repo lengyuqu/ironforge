@@ -4,7 +4,7 @@
   import ArtifactsPanel from '$lib/components/pipelines/ArtifactsPanel.svelte';
   import type { PipelineDetail } from '$lib/types/entities';
   import { createT } from '$lib/i18n';
-  import { formatDuration } from '$lib/utils/pipelineStatus';
+  import { formatDuration, isFailed } from '$lib/utils/pipelineStatus';
 
   const t = createT();
 
@@ -13,6 +13,7 @@
     repo,
     pipeline,
     approvedJobs,
+    retrying = false,
     onRetry,
     onCancel,
     onOpenJobLog,
@@ -24,6 +25,7 @@
     repo: string;
     pipeline: PipelineDetail;
     approvedJobs: number[];
+    retrying?: boolean;
     onRetry: (id: number) => void;
     onCancel: (id: number) => void;
     onOpenJobLog: (jobId: number) => void;
@@ -32,9 +34,7 @@
     onRerunJob: (jobId: number) => void;
   } = $props();
 
-  let retryable = $derived(
-    pipeline.status === 'failed' || pipeline.status === 'failure' || pipeline.status === 'error'
-  );
+  let retryable = $derived(isFailed(pipeline.status));
   let cancellable = $derived(
     pipeline.status === 'running' ||
       pipeline.status === 'pending' ||
@@ -48,7 +48,7 @@
   <PipelineBadge status={pipeline.status} />
   <div class="detail-actions">
     {#if retryable}
-      <button class="btn-outline" onclick={() => onRetry(pipeline.id)}>{t('pipeline.retry')}</button>
+      <button class="btn-outline" disabled={retrying} onclick={() => onRetry(pipeline.id)}>{t('pipeline.retry')}</button>
     {/if}
     {#if cancellable}
       <button class="btn-outline btn-danger" onclick={() => onCancel(pipeline.id)}

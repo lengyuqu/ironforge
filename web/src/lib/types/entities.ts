@@ -324,6 +324,7 @@ export interface PipelineJob {
   exit_code?: number | null;
   /** Only present in single-job responses */
   log?: string;
+  failure_summary?: { exit_code: number | null; error_lines: string[]; tail: string[]; truncated: boolean };
   /** ISO 8601 or null */
   started_at?: string | null;
   /** ISO 8601 or null */
