@@ -275,7 +275,7 @@ pub struct RepositoryInventoryEntry {
     pub updated_at: chrono::DateTime<Utc>,
 }
 
-fn repository_namespace() -> SimpleExpr {
+pub(super) fn repository_namespace() -> SimpleExpr {
     Expr::case(
         repository::Column::OrgId.is_not_null(),
         Expr::col((organization::Entity, organization::Column::Name)),

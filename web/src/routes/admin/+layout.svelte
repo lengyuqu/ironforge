@@ -31,6 +31,7 @@
     { path: '/admin/users', label: t('admin.users.title'), icon: 'users' },
     { path: '/admin/orgs', label: t('admin.orgs.title'), icon: 'building' },
     { path: '/admin/repos', label: t('admin.repositories.title'), icon: 'folder' },
+    { path: '/admin/packages', label: t('admin.packages.title'), icon: 'package' },
     { path: '/admin/audit', label: t('admin.audit.title'), icon: 'clipboard' },
     { path: '/admin/login-attempts', label: t('admin.login_attempts.title'), icon: 'clock' },
     { path: '/admin/runners', label: t('admin.runners.title'), icon: 'cpu' },

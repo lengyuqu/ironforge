@@ -454,6 +454,7 @@ pub struct PaginatedRepoResponse {
         crate::api::admin::unlock_user,
         crate::api::admin::list_orgs,
         crate::api::admin::list_repositories,
+        crate::api::admin::list_package_inventory,
         crate::api::admin::get_org,
         crate::api::admin::delete_org,
         // Admin settings

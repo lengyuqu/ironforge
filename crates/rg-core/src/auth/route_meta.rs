@@ -502,6 +502,7 @@ pub const ROUTES: &[RouteMeta] = &[
     admin("/admin/users/{id}/collaboration-impact"),
     admin("/admin/orgs"),
     admin("/admin/repos"),
+    admin("/admin/packages"),
     admin("/admin/orgs/{name}"),
     admin("/admin/sso/providers"),
     admin("/admin/sso/providers/{id}"),

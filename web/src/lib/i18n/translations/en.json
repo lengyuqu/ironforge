@@ -1582,6 +1582,16 @@
       "personal": "Personal",
       "organization": "Organization"
     },
+    "packages": {
+      "title": "Package Inventory",
+      "search": "Package name or owner/repository",
+      "total": "Found {count} package versions and image tags",
+      "empty": "No package versions or image tags match these filters.",
+      "package": "Package or image",
+      "published": "Published",
+      "yanked": "Yanked",
+      "registry_disabled": "Registry disabled"
+    },
     "health": {
       "title": "Instance health",
       "refresh": "Refresh health checks",

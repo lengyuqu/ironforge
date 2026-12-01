@@ -48,6 +48,7 @@ pub mod oauth_account_ops;
 pub mod oci_ops;
 pub mod org_ops;
 pub mod package_file_ops;
+pub mod package_inventory_ops;
 pub mod package_ops;
 pub mod package_registry_ops;
 pub mod package_version_ops;

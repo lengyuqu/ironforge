@@ -45,6 +45,27 @@ interface AdminRepositoryQuery {
   per_page?: number;
 }
 
+export interface AdminPackageEntry {
+  kind: 'package' | 'container';
+  id: number;
+  name: string;
+  version: string;
+  format: string;
+  namespace: string | null;
+  repository: string;
+  is_private: boolean;
+  registry_enabled: boolean;
+  is_yanked: boolean;
+  published_at: string;
+}
+
+interface AdminPackageQuery {
+  q?: string;
+  format?: string;
+  page?: number;
+  per_page?: number;
+}
+
 export interface UpdateUserData {
   display_name?: string;
   bio?: string;
@@ -198,6 +219,8 @@ export const admin = {
     request<{ deleted: boolean }>(`/admin/orgs/${name}`, { method: 'DELETE' }),
   listRepositories: (query: AdminRepositoryQuery, options?: RequestOptions) =>
     request<PaginatedResponse<AdminRepository>>(`/admin/repos${qs({ ...query })}`, options),
+  listPackageInventory: (query: AdminPackageQuery, options?: RequestOptions) =>
+    request<PaginatedResponse<AdminPackageEntry>>(`/admin/packages${qs({ ...query })}`, options),
   listAuditLogs: (query?: AuditLogQuery) =>
     request<AuditLogResponse>(`/admin/audit/logs${qs({
       page: query?.page,

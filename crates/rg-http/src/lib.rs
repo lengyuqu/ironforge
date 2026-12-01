@@ -1957,6 +1957,7 @@ fn build_routes(
         )
         .route("/admin/orgs", get(api::admin::list_orgs))
         .route("/admin/repos", get(api::admin::list_repositories))
+        .route("/admin/packages", get(api::admin::list_package_inventory))
         .route("/admin/orgs/{name}", get(api::admin::get_org))
         .route("/admin/orgs/{name}", delete(api::admin::delete_org))
         // Admin SSO
