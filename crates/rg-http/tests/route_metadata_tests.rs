@@ -50,6 +50,10 @@ mod legacy {
         if path.starts_with("/admin") || path == "/runners/register" {
             return Some("admin");
         }
+        // The dashboard reads across repositories as the current user.
+        if path == "/users/me/work" {
+            return Some(if is_read { "repo:read" } else { "repo:write" });
+        }
         if path.starts_with("/users")
             // The singular `/user/` family (notification preferences, #19
             // step 5). The trailing slash keeps `/users` in charge of the rest.

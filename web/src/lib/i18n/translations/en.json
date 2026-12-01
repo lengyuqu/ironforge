@@ -271,6 +271,14 @@
     "back_to_login": "Back to Login"
   },
   "dashboard": {
+    "work": {
+      "title": "My work",
+      "assigned_issues": "Issues assigned to me",
+      "requested_reviews": "Review requests",
+      "failed_runs": "My failed runs",
+      "unread": "Unread notifications ({count})",
+      "empty": "Nothing here yet."
+    },
     "title": "Dashboard",
     "new_repo": "New Repository",
     "create_form": {

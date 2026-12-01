@@ -2,7 +2,7 @@ mod common;
 
 use std::path::Path;
 
-use common::{register_full, spawn_test_app_with_root};
+use common::{create_issue, register_full, spawn_test_app_with_root};
 use reqwest::{Client, RequestBuilder, StatusCode};
 use rg_git::ops::{commit_tree_edits, update_ref, CommitTreeOutcome, TreeEdit};
 use serde_json::{json, Value};
@@ -145,4 +145,64 @@ async fn branch_preview_and_related_runs_use_the_correct_commits() {
     )
     .await;
     assert_eq!(checks, json!([{"id": checked.id, "status": "failed"}]));
+    json_response(
+        client
+            .post(format!("{repo}/collaborators"))
+            .bearer_auth(&owner)
+            .json(&json!({"user_id": reviewer_id, "permission": "read"})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let (issue_id, _) = create_issue(
+        &base,
+        &owner,
+        "flow-owner",
+        "flow-demo",
+        "Write documentation",
+    )
+    .await;
+    rg_db::ops::issue_assignee_ops::set_assignees(&db, issue_id, &[reviewer_id])
+        .await
+        .unwrap();
+    json_response(
+        client
+            .post(format!("{pull_url}/reviewers"))
+            .bearer_auth(&owner)
+            .json(&json!({"username": "flow-reviewer"})),
+        StatusCode::CREATED,
+    )
+    .await;
+
+    let work = || {
+        client
+            .get(format!("{api}/users/me/work"))
+            .bearer_auth(&reviewer)
+    };
+    let inbox = json_response(work(), StatusCode::OK).await;
+    assert_eq!(inbox["assigned_issues"][0]["title"], "Write documentation");
+    assert_eq!(inbox["requested_reviews"][0]["title"], "Add guide");
+    assert_eq!(inbox["failed_runs"][0]["number"], checked.id);
+
+    json_response(
+        client
+            .post(format!("{pull_url}/reviews"))
+            .bearer_auth(&reviewer)
+            .json(&json!({"action": "approve"})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let after_review = json_response(work(), StatusCode::OK).await;
+    assert_eq!(after_review["requested_reviews"], json!([]));
+
+    let revoked = client
+        .delete(format!("{repo}/collaborators/{reviewer_id}"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert!(revoked.status().is_success());
+    assert_eq!(
+        json_response(work(), StatusCode::OK).await,
+        json!({"assigned_issues": [], "requested_reviews": [], "failed_runs": []})
+    );
 }

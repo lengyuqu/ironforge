@@ -271,6 +271,14 @@
     "back_to_login": "返回登录"
   },
   "dashboard": {
+    "work": {
+      "title": "我的工作",
+      "assigned_issues": "分配给我的议题",
+      "requested_reviews": "待我评审",
+      "failed_runs": "我触发的失败流水线",
+      "unread": "未读通知（{count}）",
+      "empty": "暂无记录。"
+    },
     "title": "仪表板",
     "new_repo": "新建仓库",
     "create_form": {
