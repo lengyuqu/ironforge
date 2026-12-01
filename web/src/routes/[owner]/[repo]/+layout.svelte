@@ -16,6 +16,7 @@
   let repo = $derived(page.params.repo!);
 
   let repoInfo = $state<RepoInfo | null>(null);
+  let stargazersVersion = $state(0);
   let loadedScope = '';
   let loadVersion = 0;
 
@@ -62,9 +63,16 @@
     get repoInfo() {
       return repoInfo;
     },
+    get stargazersVersion() {
+      return stargazersVersion;
+    },
     refresh,
     setRepoInfo(info) {
       repoInfo = info;
+    },
+    onStarChange() {
+      stargazersVersion += 1;
+      void refresh();
     },
   });
 

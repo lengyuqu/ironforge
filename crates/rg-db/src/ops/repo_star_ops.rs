@@ -57,7 +57,8 @@ pub async fn list_stargazers(
 ) -> Result<(Vec<Model>, i64)> {
     let base = RepoStarEntity::find()
         .filter(repo_star::Column::RepoId.eq(repo_id))
-        .order_by_desc(repo_star::Column::CreatedAt);
+        .order_by_desc(repo_star::Column::CreatedAt)
+        .order_by_desc(repo_star::Column::Id);
 
     let total = base
         .clone()

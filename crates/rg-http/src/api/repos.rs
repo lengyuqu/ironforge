@@ -776,6 +776,15 @@ pub async fn get_starred_status(
     }
 }
 
+#[derive(serde::Serialize, ToSchema)]
+pub struct StargazerResponse {
+    id: i64,
+    user_id: i64,
+    repo_id: i64,
+    created_at: chrono::DateTime<chrono::Utc>,
+    username: Option<String>,
+}
+
 /// GET /api/v1/repos/:owner/:name/stargazers
 #[utoipa::path(
     get,
@@ -784,10 +793,13 @@ pub async fn get_starred_status(
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
     ),
     responses(
-        (status = 200, description = "Success", body = serde_json::Value),
-        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 200, description = "Stargazers of a readable repository", body = PaginatedResponse<StargazerResponse>),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Repository is not readable by the viewer"),
     ),
 )]
 pub async fn get_stargazers(
@@ -805,18 +817,31 @@ pub async fn get_stargazers(
         Err(e) => return e.into_response(),
     };
 
-    match rg_core::repo::service::list_stargazers(&state.db, repo.id, offset, limit).await {
-        Ok((stargazers, total)) => (
-            StatusCode::OK,
-            Json(PaginatedResponse::new(
-                stargazers,
-                &pagination,
-                total as u64,
-            )),
-        )
-            .into_response(),
-        Err(e) => AppError::internal(e.to_string()).into_response(),
-    }
+    let (stargazers, total) =
+        match rg_core::repo::service::list_stargazers(&state.db, repo.id, offset, limit).await {
+            Ok(result) => result,
+            Err(error) => return AppError::from(error).into_response(),
+        };
+    let user_ids: Vec<_> = stargazers.iter().map(|star| star.user_id).collect();
+    let users = match rg_db::ops::user_ops::find_by_ids(&state.db, &user_ids).await {
+        Ok(users) => users,
+        Err(error) => return AppError::from(error).into_response(),
+    };
+    let mut usernames: std::collections::HashMap<_, _> = users
+        .into_iter()
+        .map(|user| (user.id, user.username))
+        .collect();
+    let rows = stargazers
+        .into_iter()
+        .map(|star| StargazerResponse {
+            id: star.id,
+            user_id: star.user_id,
+            repo_id: star.repo_id,
+            created_at: star.created_at,
+            username: usernames.remove(&star.user_id),
+        })
+        .collect();
+    Json(PaginatedResponse::new(rows, &pagination, total as u64)).into_response()
 }
 
 /// GET /api/v1/repos/:owner/:name/watch

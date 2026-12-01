@@ -33,12 +33,12 @@ function normalizeTagRef(tag: TagRefResponse): { name: string } {
   return { name: tag.name };
 }
 
-/** rg-db repo_star::Model（stargazers 列表元素，无 username enrich） */
 export interface Stargazer {
   id: number;
   user_id: number;
   repo_id: number;
   created_at: string;
+  username: string | null;
 }
 
 /** fork 端点返回 repository::Model JSON（无 owner_name，跳转需自行拼 owner） */
@@ -189,8 +189,8 @@ export const repos = {
     if (!status.starred) return { starred: false };
     return repos.star(owner, repo);
   },
-  stargazers: (owner: string, repo: string, page?: number, perPage?: number) =>
-    request<PaginatedResponse<Stargazer>>(`/repos/${owner}/${repo}/stargazers${qs({ page, per_page: perPage })}`),
+  stargazers: (owner: string, repo: string, page?: number, perPage?: number, options?: RequestOptions) =>
+    request<PaginatedResponse<Stargazer>>(`/repos/${owner}/${repo}/stargazers${qs({ page, per_page: perPage })}`, options),
   watch: (owner: string, repo: string, state: string) =>
     request<{ watch_state: string }>(`/repos/${owner}/${repo}/watch`, { method: 'PUT', body: JSON.stringify({ state }) }),
   watchStatus: (owner: string, repo: string) =>
