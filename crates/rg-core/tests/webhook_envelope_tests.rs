@@ -585,13 +585,16 @@ async fn webhook_redelivery_reuses_the_envelope_instead_of_wrapping_it_twice() {
     let (db, _dir, repo_id, _owner_id) = test_db().await;
     let mut receiver = Receiver::spawn(200).await;
     subscribe(&db, repo_id, &receiver.url(), &["push"]).await;
+    let hook = hook_id(&db, repo_id).await;
+    let mut other = Receiver::spawn(200).await;
+    subscribe(&db, repo_id, &other.url(), &["push"]).await;
 
     trigger_event(&db, repo_id, "push", &serde_json::json!({ "after": "abc" }))
         .await
         .unwrap();
     let first = receiver.next().await.json();
+    assert_eq!(other.next().await.json()["id"], first["id"]);
 
-    let hook = hook_id(&db, repo_id).await;
     let delivery = wait_for_delivery(&db, hook)
         .await
         .first()
@@ -606,4 +609,17 @@ async fn webhook_redelivery_reuses_the_envelope_instead_of_wrapping_it_twice() {
         "no second envelope layer: {replay}"
     );
     assert_eq!(replay["data"]["after"], "abc");
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), other.requests.recv())
+            .await
+            .is_err()
+    );
+    let events = repo_event_ops::list_after(&db, repo_id, 0, &[], 10)
+        .await
+        .unwrap();
+    assert_eq!(
+        events.len(),
+        1,
+        "replaying a delivery does not publish a second event"
+    );
 }

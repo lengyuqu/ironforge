@@ -4,11 +4,26 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
+use rg_core::webhook::channel::destination_origin;
 use sea_orm::DatabaseConnection;
 
 use crate::api::repo_access::{require_read, require_write};
 use crate::error::AppError;
 use crate::AppState;
+
+// An incoming webhook URL is often a credential. Only its origin is returned,
+// including on writes, so the channel can be identified without revealing the
+// endpoint's path, query, or embedded credentials.
+fn webhook_response(hook: rg_db::entities::webhook::Model) -> serde_json::Value {
+    let origin = destination_origin(&hook.url);
+    serde_json::json!({
+        "id": hook.id, "repo_id": hook.repo_id, "url": origin.unwrap_or_default(),
+        "content_type": hook.content_type,
+        "secret": null, "has_secret": hook.secret.is_some_and(|secret| !secret.is_empty()),
+        "active": hook.active, "events": hook.events,
+        "created_at": hook.created_at, "updated_at": hook.updated_at,
+    })
+}
 
 // -- Handlers ---------------------------------------------------------------
 
@@ -38,11 +53,8 @@ pub async fn list_webhooks(
     };
 
     match rg_core::webhook::service::list_webhooks(&state.db, repo_model.id).await {
-        Ok(mut hooks) => {
-            for hook in &mut hooks {
-                hook.secret = None;
-            }
-            (StatusCode::OK, Json(serde_json::json!(hooks))).into_response()
+        Ok(hooks) => {
+            Json(hooks.into_iter().map(webhook_response).collect::<Vec<_>>()).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
     }
@@ -85,7 +97,7 @@ pub async fn create_webhook(
     }
 
     match rg_core::webhook::service::create_webhook(&state.db, repo_model.id, &body).await {
-        Ok(hook) => (StatusCode::CREATED, Json(serde_json::json!(hook))).into_response(),
+        Ok(hook) => (StatusCode::CREATED, Json(webhook_response(hook))).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
 }
@@ -117,10 +129,7 @@ pub async fn get_webhook(
     };
 
     match resolve_webhook_in_repo(&state.db, repo_model.id, id).await {
-        Ok(mut hook) => {
-            hook.secret = None;
-            (StatusCode::OK, Json(serde_json::json!(hook))).into_response()
-        }
+        Ok(hook) => Json(webhook_response(hook)).into_response(),
         Err(e) => e.into_response(),
     }
 }
@@ -159,7 +168,7 @@ pub async fn update_webhook(
     };
 
     match rg_core::webhook::service::update_webhook(&state.db, &existing, &body).await {
-        Ok(hook) => (StatusCode::OK, Json(serde_json::json!(hook))).into_response(),
+        Ok(hook) => Json(webhook_response(hook)).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
 }
@@ -231,12 +240,25 @@ pub async fn list_deliveries(
     }
 
     match rg_core::webhook::service::list_deliveries(&state.db, id).await {
-        Ok(deliveries) => (StatusCode::OK, Json(serde_json::json!(deliveries))).into_response(),
+        Ok(mut deliveries) => {
+            for delivery in &mut deliveries {
+                // Older transport errors included the full endpoint in the
+                // error chain. URLs in those records may contain credentials.
+                if delivery
+                    .response_body
+                    .as_deref()
+                    .is_some_and(|body| body.starts_with("delivery error:") && body.contains("://"))
+                {
+                    delivery.response_body = Some("delivery error: webhook request failed".into());
+                }
+            }
+            Json(deliveries).into_response()
+        }
         Err(e) => AppError::from(e).into_response(),
     }
 }
 
-/// Redeliver a webhook.
+/// Redeliver to the selected hook using its current configuration.
 #[utoipa::path(
     post,
     path = "/repos/{owner}/{name}/hooks/{id}/deliveries/{delivery_id}/redeliver",
@@ -248,7 +270,7 @@ pub async fn list_deliveries(
         ("delivery_id" = i64, Path, description = "delivery_id"),
     ),
     responses(
-        (status = 201, description = "Created", body = serde_json::Value),
+        (status = 200, description = "Single-hook redelivery requested", body = serde_json::Value),
         (status = 400, description = "Bad request", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
         (status = 403, description = "Forbidden", body = serde_json::Value),

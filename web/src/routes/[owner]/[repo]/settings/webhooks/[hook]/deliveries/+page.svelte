@@ -64,7 +64,7 @@
   }
 
   async function resend(delivery: WebhookDelivery) {
-    if (!hook || pendingId !== null) return;
+    if (!hook?.active || !delivery.request_payload || pendingId !== null) return;
     const reqOwner = owner;
     const reqRepo = repo;
     const reqId = hookId;
@@ -75,7 +75,7 @@
     try {
       const confirmed = await confirmDialog({
         title: t('settings.webhooks.resend'),
-        message: t('settings.webhooks.resend_confirm', { event: delivery.event }),
+        message: t('settings.webhooks.resend_confirm', { event: delivery.event, target: hook.url }),
         confirmLabel: t('settings.webhooks.resend'),
       });
       if (!confirmed || version !== scopeVersion) return;
@@ -109,6 +109,7 @@
 {#if loadError}<ErrorBanner message={loadError} />{/if}
 {#if resendError}<ErrorBanner message={resendError} />{/if}
 {#if replayed}<SuccessBanner message={t('settings.webhooks.resend_queued')} />{/if}
+{#if hook && !hook.active}<p class="muted inactive">{t('settings.webhooks.resend_inactive')}</p>{/if}
 
 {#if loading && !hook}
   <LoadingState />
@@ -131,14 +132,14 @@
             <time datetime={delivery.created_at}>{formatDateTime(delivery.created_at)}</time>
             {#if delivery.duration_ms != null}<span>{t('settings.webhooks.duration', { duration: delivery.duration_ms })}</span>{/if}
           </div>
-          <button class="btn-outline btn-sm" type="button" disabled={pendingId !== null} onclick={() => resend(delivery)}>
+          <button class="btn-outline btn-sm" type="button" disabled={pendingId !== null || !hook?.active || !delivery.request_payload} onclick={() => resend(delivery)}>
             {pendingId === delivery.id ? t('common.loading') : t('settings.webhooks.resend')}
           </button>
         </div>
         <details>
           <summary>{t('settings.webhooks.delivery_details')}</summary>
           <p class="muted">{t('settings.webhooks.delivery_id', { id: delivery.delivery_id })}</p>
-          <h2>{t('settings.webhooks.request_payload')}</h2>
+          <h2>{t('settings.webhooks.source_event')}</h2>
           <pre>{delivery.request_payload || t('settings.webhooks.no_body')}</pre>
           <h2>{t('settings.webhooks.response_body')}</h2>
           <pre>{delivery.response_body || t('settings.webhooks.no_body')}</pre>
@@ -155,6 +156,7 @@
   h1, p { margin: 0; }
   h2 { font-size: 14px; }
   .muted, .record-meta { color: var(--text-secondary); font-size: 13px; }
+  .inactive { margin-bottom: 12px; }
   .record-meta strong { color: var(--text-primary); }
   .success { color: var(--green); }
   .failure { color: var(--red); }
