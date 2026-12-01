@@ -64,21 +64,6 @@ fn subscribes_to(events: &str, event: &str) -> bool {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::subscribes_to;
-
-    #[test]
-    fn webhook_subscriptions_support_event_families_without_partial_matches() {
-        assert!(subscribes_to("issues,push", "issue.opened"));
-        assert!(subscribes_to("pull_request", "pull_request.merged"));
-        assert!(subscribes_to("create", "branch.created"));
-        assert!(subscribes_to("*", "release.deleted"));
-        assert!(!subscribes_to("otherpush,push.partial", "push"));
-        assert!(!subscribes_to("pull_request.opened", "pull_request.closed"));
-    }
-}
-
 /// Create a new webhook.
 pub async fn create_webhook(db: &DatabaseConnection, model: WebhookActiveModel) -> Result<Webhook> {
     model.insert(db).await.context("db: create webhook")
@@ -135,4 +120,19 @@ pub async fn find_delivery_by_id(
         .one(db)
         .await
         .context("db: find webhook delivery by id")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subscribes_to;
+
+    #[test]
+    fn webhook_subscriptions_support_event_families_without_partial_matches() {
+        assert!(subscribes_to("issues,push", "issue.opened"));
+        assert!(subscribes_to("pull_request", "pull_request.merged"));
+        assert!(subscribes_to("create", "branch.created"));
+        assert!(subscribes_to("*", "release.deleted"));
+        assert!(!subscribes_to("otherpush,push.partial", "push"));
+        assert!(!subscribes_to("pull_request.opened", "pull_request.closed"));
+    }
 }
