@@ -733,6 +733,7 @@ fn build_routes(
         .route("/users/logout", post(api::users::logout))
         .route("/users/me", get(api::users::me))
         .route("/users/me/work", get(api::dashboard::my_work))
+        .route("/users/me/milestones", get(api::dashboard::my_milestones))
         .route("/users/{username}", get(api::users::get_user))
         // Handshake endpoints a Gitea client calls before anything else.
         .route("/version", get(api::gitea_compat::version))

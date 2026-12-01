@@ -197,6 +197,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/users/logout"),
     user("/users/me"),
     repo("/users/me/work"),
+    repo("/users/me/milestones"),
     user("/users/{username}"),
     user("/users/tokens"),
     user("/users/tokens/{id}"),

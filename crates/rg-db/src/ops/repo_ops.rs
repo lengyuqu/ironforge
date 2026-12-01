@@ -488,7 +488,7 @@ pub struct ForkListEntry {
 
 /// The direct grants on a private repository. Read access follows org membership
 /// and does not depend on team write mappings.
-fn private_repo_read_grant(user_id: i64) -> Condition {
+pub(super) fn private_repo_read_grant(user_id: i64) -> Condition {
     use crate::entities::{organization_member, repo_collaborator};
 
     let collaborations = Query::select()
@@ -507,6 +507,18 @@ fn private_repo_read_grant(user_id: i64) -> Condition {
         .add(repository::Column::OrgId.in_subquery(organizations))
 }
 
+pub(super) fn repository_read_visibility(readers: &[i64]) -> Condition {
+    let mut visible = Condition::any().add(repository::Column::IsPrivate.eq(false));
+    if !readers.is_empty() {
+        let mut grants = Condition::all();
+        for &reader in readers {
+            grants = grants.add(private_repo_read_grant(reader));
+        }
+        visible = visible.add(grants);
+    }
+    visible
+}
+
 /// List forks readable by the viewer. For a private fork all supplied readers
 /// must have a direct grant (the viewer and, for an agent, its owner).
 /// An empty slice limits discovery to public forks.
@@ -517,18 +529,10 @@ pub async fn list_forks(
     offset: u64,
     limit: u64,
 ) -> Result<(Vec<ForkListEntry>, u64)> {
-    let mut visible = Condition::any().add(repository::Column::IsPrivate.eq(false));
-    if !readers.is_empty() {
-        let mut grants = Condition::all();
-        for &reader in readers {
-            grants = grants.add(private_repo_read_grant(reader));
-        }
-        visible = visible.add(grants);
-    }
     let base = RepoEntity::find()
         .filter(repository::Column::OriginRepoId.eq(Some(origin_repo_id)))
         .filter(repository::Column::DeletedAt.is_null())
-        .filter(visible);
+        .filter(repository_read_visibility(readers));
     let total = base.clone().count(db).await.context("db: count forks")?;
     if offset >= total {
         return Ok((Vec::new(), total));

@@ -96,9 +96,12 @@
 <div class="page-container">
   <div class="dashboard-header">
     <h1>{t('dashboard.title')}</h1>
-    <button class="btn-primary" onclick={() => showCreate = !showCreate}>
-      + {t('dashboard.new_repo')}
-    </button>
+    <div class="dashboard-actions">
+      {#if user}<a href="/dashboard/milestones" class="btn-outline">{t('dashboard.milestones.title')}</a>{/if}
+      <button class="btn-primary" onclick={() => showCreate = !showCreate}>
+        + {t('dashboard.new_repo')}
+      </button>
+    </div>
   </div>
 
   {#if showCreate}
@@ -128,7 +131,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 12px;
     margin-bottom: 24px;
   }
+  .dashboard-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 </style>

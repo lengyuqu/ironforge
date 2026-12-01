@@ -8,22 +8,30 @@
     items: Milestone[];
     onEdit?: (milestone: Milestone) => void;
     onDelete?: (milestone: Milestone) => void;
-    issueHref?: (id: number, state: 'open' | 'closed' | 'all') => string;
+    issueHref?: (id: number, state: 'open' | 'closed' | 'all') => string | undefined;
+    repositoryInfo?: (id: number) => { label: string; href?: string } | undefined;
   }
 
-  let { items, onEdit, onDelete, issueHref }: Props = $props();
+  let { items, onEdit, onDelete, issueHref, repositoryInfo }: Props = $props();
 
   const t = createT();
 </script>
 
 <div class="milestones-grid">
   {#each items as milestone (milestone.id)}
+    {@const repository = repositoryInfo?.(milestone.id)}
+    {@const allIssues = issueHref?.(milestone.id, 'all')}
     <div class="milestone-card surface">
       <div class="milestone-info">
         <div class="milestone-text">
+          {#if repository?.href}
+            <a class="milestone-repository" href={repository.href}>{repository.label}</a>
+          {:else if repository}
+            <span class="milestone-repository">{repository.label}</span>
+          {/if}
           <div class="milestone-title-row">
-            {#if issueHref}
-              <a class="milestone-name" href={issueHref(milestone.id, 'all')}>{milestone.title}</a>
+            {#if allIssues}
+              <a class="milestone-name" href={allIssues}>{milestone.title}</a>
             {:else}
               <span class="milestone-name">{milestone.title}</span>
             {/if}
@@ -44,16 +52,21 @@
           {@const open = milestone.open_issues ?? 0}
           {@const closed = milestone.closed_issues ?? 0}
           {@const total = open + closed}
+          {@const openIssues = issueHref?.(milestone.id, 'open')}
+          {@const closedIssues = issueHref?.(milestone.id, 'closed')}
           <div class="progress-track" role="progressbar" aria-label={t('issues.milestones.progress')}
             aria-valuenow={closed} aria-valuemin={0} aria-valuemax={total || 1}>
             <div class="progress-fill" style:width={total > 0 ? `${Math.round((closed / total) * 100)}%` : '0%'}></div>
           </div>
           <div class="progress-counts">
-            {#if issueHref}
-              <a href={issueHref(milestone.id, 'open')}>{t('settings.milestone_open_count', { n: open })}</a>
-              <a href={issueHref(milestone.id, 'closed')}>{t('settings.milestone_closed_count', { n: closed })}</a>
+            {#if openIssues}
+              <a href={openIssues}>{t('settings.milestone_open_count', { n: open })}</a>
             {:else}
               <span>{t('settings.milestone_open_count', { n: open })}</span>
+            {/if}
+            {#if closedIssues}
+              <a href={closedIssues}>{t('settings.milestone_closed_count', { n: closed })}</a>
+            {:else}
               <span>{t('settings.milestone_closed_count', { n: closed })}</span>
             {/if}
           </div>
@@ -122,6 +135,8 @@
   }
 
   a.milestone-name { color: var(--accent); }
+  .milestone-repository { font-size: 0.8rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+  a.milestone-repository { color: var(--accent); }
 
   .state-badge {
     font-size: 0.75rem;

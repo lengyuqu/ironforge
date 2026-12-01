@@ -271,6 +271,13 @@
     "back_to_login": "返回登录"
   },
   "dashboard": {
+    "milestones": {
+      "title": "工作台里程碑",
+      "search": "里程碑标题或所有者/仓库名",
+      "clear_search": "清空搜索",
+      "total": "找到 {count} 个里程碑",
+      "empty": "没有符合筛选条件的里程碑。"
+    },
     "work": {
       "title": "我的工作",
       "assigned_issues": "分配给我的议题",

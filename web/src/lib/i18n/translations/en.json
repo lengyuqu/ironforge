@@ -271,6 +271,13 @@
     "back_to_login": "Back to Login"
   },
   "dashboard": {
+    "milestones": {
+      "title": "Workspace milestones",
+      "search": "Milestone title or owner/repository",
+      "clear_search": "Clear search",
+      "total": "Milestones found ({count})",
+      "empty": "No milestones match these filters."
+    },
     "work": {
       "title": "My work",
       "assigned_issues": "Issues assigned to me",

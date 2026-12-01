@@ -51,7 +51,7 @@ mod legacy {
             return Some("admin");
         }
         // The dashboard reads across repositories as the current user.
-        if path == "/users/me/work" {
+        if matches!(path, "/users/me/work" | "/users/me/milestones") {
             return Some(if is_read { "repo:read" } else { "repo:write" });
         }
         if path.starts_with("/users")

@@ -2,14 +2,19 @@
 
 use std::collections::HashMap;
 
-use axum::{extract::State, http::HeaderMap, Json};
+use axum::{
+    extract::{Query as QueryParams, State},
+    http::HeaderMap,
+    Json,
+};
 use rg_db::entities::{
     issue, issue_assignee, pipeline, pr_review, pr_reviewer_request, pull_request,
 };
 use sea_orm::sea_query::{Expr, Query};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::{error::AppError, AppState};
 
 const ITEMS_PER_SECTION: usize = 8;
@@ -28,6 +33,100 @@ pub struct DashboardWork {
     assigned_issues: Vec<WorkItem>,
     requested_reviews: Vec<WorkItem>,
     failed_runs: Vec<WorkItem>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum WorkspaceMilestoneState {
+    #[default]
+    Open,
+    Closed,
+    All,
+}
+
+#[derive(Deserialize)]
+pub struct WorkspaceMilestonesQuery {
+    #[serde(default)]
+    state: WorkspaceMilestoneState,
+    q: Option<String>,
+    #[serde(flatten)]
+    pagination: PaginationParams,
+}
+
+#[derive(Serialize)]
+pub struct WorkspaceMilestone {
+    #[serde(flatten)]
+    entry: rg_db::ops::milestone_ops::WorkspaceMilestoneRow,
+    open_issues: i64,
+    closed_issues: i64,
+}
+
+#[utoipa::path(
+    get,
+    path = "/users/me/milestones",
+    tag = "Users",
+    params(
+        ("state" = Option<String>, Query, description = "open (default), closed or all"),
+        ("q" = Option<String>, Query, description = "Milestone title or repository search"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
+    ),
+    responses(
+        (status = 200, description = "Milestones from related and readable repositories", body = serde_json::Value),
+        (status = 401, description = "Authentication required"),
+    ),
+)]
+pub async fn my_milestones(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    QueryParams(query): QueryParams<WorkspaceMilestonesQuery>,
+) -> Result<Json<PaginatedResponse<WorkspaceMilestone>>, AppError> {
+    let actor = super::auth::extract_user_id(&headers, &state.jwt_secret)
+        .ok_or_else(|| AppError::unauthorized("authentication required"))?;
+    let search = query
+        .q
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    if search.is_some_and(|value| value.chars().count() > 200) {
+        return Err(AppError::bad_request(
+            "milestone search must be at most 200 characters",
+        ));
+    }
+    let state_filter = match query.state {
+        WorkspaceMilestoneState::Open => Some("open"),
+        WorkspaceMilestoneState::Closed => Some("closed"),
+        WorkspaceMilestoneState::All => None,
+    };
+    let pagination = query.pagination.clamp();
+    let limit = pagination.limit();
+    let offset = (pagination.page - 1).saturating_mul(limit);
+    let readers = rg_core::repo::service::private_repo_readers(&state.db, Some(actor)).await?;
+    let (entries, total) = rg_db::ops::milestone_ops::list_workspace_milestones(
+        &state.db,
+        actor,
+        &readers,
+        state_filter,
+        search,
+        offset,
+        limit,
+    )
+    .await?;
+    let ids: Vec<_> = entries.iter().map(|row| row.milestone.id).collect();
+    let counts = rg_db::ops::milestone_ops::counts_by_milestones(&state.db, &ids).await?;
+    let data = entries
+        .into_iter()
+        .map(|entry| {
+            let (open_issues, closed_issues) =
+                counts.get(&entry.milestone.id).copied().unwrap_or_default();
+            WorkspaceMilestone {
+                entry,
+                open_issues,
+                closed_issues,
+            }
+        })
+        .collect();
+    Ok(Json(PaginatedResponse::new(data, &pagination, total)))
 }
 
 #[utoipa::path(

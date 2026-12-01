@@ -1412,17 +1412,26 @@ pub async fn list_forks(
     offset: u64,
     limit: u64,
 ) -> CoreResult<(Vec<repo_ops::ForkListEntry>, u64)> {
+    let readers = private_repo_readers(db, reader_id).await?;
+    Ok(repo_ops::list_forks(db, origin_repo_id, &readers, offset, limit).await?)
+}
+
+/// Accounts that must each have a grant before a repository collection can
+/// show private rows. An empty list limits the collection to public rows.
+pub async fn private_repo_readers(
+    db: &DatabaseConnection,
+    reader_id: Option<i64>,
+) -> CoreResult<Vec<i64>> {
     use crate::agent::OwnerCap;
 
-    let readers = match reader_id {
+    Ok(match reader_id {
         Some(id) => match crate::agent::owner_cap(db, id).await? {
             OwnerCap::None => vec![id],
             OwnerCap::Owner(owner_id) => vec![id, owner_id],
             OwnerCap::Denied => Vec::new(),
         },
         None => Vec::new(),
-    };
-    Ok(repo_ops::list_forks(db, origin_repo_id, &readers, offset, limit).await?)
+    })
 }
 
 /// Transfer a repository to a new owner (see the authorization rules below:

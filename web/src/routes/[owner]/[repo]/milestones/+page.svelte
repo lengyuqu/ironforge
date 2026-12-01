@@ -8,6 +8,7 @@
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
+  import { buildMilestoneIssuesHref } from '$lib/utils/repoUrls';
   import { buildQueryHref, readEnumParam } from '$lib/utils/urlQuery';
 
   const t = createT();
@@ -45,9 +46,7 @@
   }
 
   function issueHref(id: number, state: typeof filter) {
-    const params = new URLSearchParams({ milestone: String(id) });
-    if (state !== 'open') params.set('state', state);
-    return `/${owner}/${repo}/issues?${params}`;
+    return buildMilestoneIssuesHref(owner, repo, id, state);
   }
 </script>
 
