@@ -318,6 +318,35 @@
     }
   },
   "notifications": {
+    "preferences": {
+      "title": "Notification preferences",
+      "repository": "Repository override",
+      "open_repository": "Open repository preferences",
+      "invalid_repository": "Enter an owner and repository, separated by a slash.",
+      "global": "Global preferences",
+      "event": "Event",
+      "on": "On",
+      "off": "Off",
+      "inherit_on": "Inherit (on)",
+      "inherit_off": "Inherit (off)",
+      "saved": "Notification preferences saved.",
+      "save_failed": "Could not save notification preferences.",
+      "channels": {
+        "in_app": "In-app",
+        "email": "Email"
+      },
+      "events": {
+        "push": "Pushes",
+        "pull_request": "Pull requests",
+        "milestone": "Milestones",
+        "issue_assigned": "Issue assignments",
+        "issue_reaction": "Issue reactions",
+        "comment_reaction": "Comment reactions",
+        "collab_question": "Collaboration questions",
+        "collab_task_blocked": "Blocked collaboration tasks",
+        "ci_triggered": "CI runs triggered"
+      }
+    },
     "title": "Notifications",
     "unread_only": "Unread only",
     "mark_all_read": "Mark all read",

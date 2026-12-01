@@ -92,8 +92,8 @@ export const repos = {
       `/repos/explore${qs({ page, per_page: perPage })}`,
       init,
     ),
-  get: (owner: string, name: string) =>
-    request<RepoInfo>(`/repos/${owner}/${name}`),
+  get: (owner: string, name: string, options?: RequestOptions) =>
+    request<RepoInfo>(`/repos/${owner}/${name}`, options),
   updateSettings: (owner: string, name: string, data: {
     expected_version: string;
     description?: string | null;

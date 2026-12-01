@@ -318,6 +318,35 @@
     }
   },
   "notifications": {
+    "preferences": {
+      "title": "通知偏好",
+      "repository": "仓库覆盖设置",
+      "open_repository": "打开仓库偏好",
+      "invalid_repository": "请输入所有者和仓库名，中间用斜杠分隔。",
+      "global": "全局偏好",
+      "event": "事件",
+      "on": "开启",
+      "off": "关闭",
+      "inherit_on": "继承（开）",
+      "inherit_off": "继承（关）",
+      "saved": "通知偏好已保存。",
+      "save_failed": "无法保存通知偏好。",
+      "channels": {
+        "in_app": "站内通知",
+        "email": "邮件"
+      },
+      "events": {
+        "push": "推送",
+        "pull_request": "拉取请求",
+        "milestone": "里程碑",
+        "issue_assigned": "议题指派",
+        "issue_reaction": "议题表态",
+        "comment_reaction": "评论表态",
+        "collab_question": "协作提问",
+        "collab_task_blocked": "协作任务阻塞",
+        "ci_triggered": "流水线触发"
+      }
+    },
     "title": "通知",
     "unread_only": "仅未读",
     "mark_all_read": "全部标为已读",

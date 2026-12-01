@@ -24,6 +24,7 @@
 
   const navItems: Array<{ path: string; label: string; icon: IconName }> = $derived([
     { path: '/settings/security', label: t('nav.security'), icon: 'shield' },
+    { path: '/settings/notifications', label: t('notifications.preferences.title'), icon: 'bell' },
     { path: '/settings/ssh-keys', label: t('nav.ssh_keys'), icon: 'key' },
     { path: '/settings/tokens', label: t('nav.access_tokens'), icon: 'lock' },
     { path: '/settings/credentials', label: t('nav.remote_credentials'), icon: 'globe' },

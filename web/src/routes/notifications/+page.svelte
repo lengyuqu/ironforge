@@ -134,6 +134,9 @@
   <div class="header">
     <h1>{t('notifications.title')} {unreadCount > 0 ? `(${unreadCount})` : ''}</h1>
     <div class="actions">
+      {#if isLoggedIn()}
+        <a class="btn-outline btn-sm" href="/settings/notifications">{t('notifications.preferences.title')}</a>
+      {/if}
       <span class="ws-status" class:connected={wsConnected}>
         {wsConnected ? `🟢 ${t('nav.live')}` : `🔴 ${t('nav.offline')}`}
       </span>
