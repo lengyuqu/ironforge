@@ -8,6 +8,8 @@
 
 use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr, FromQueryResult, Statement, Value};
 
+use super::like_pattern;
+
 /// Longest text a `LIKE` pattern is built from.
 pub const MAX_QUERY_CHARS: usize = 200;
 
@@ -15,23 +17,6 @@ pub const MAX_QUERY_CHARS: usize = 200;
 pub struct Candidate {
     pub package_id: i64,
     pub repo_id: i64,
-}
-
-/// Escape `text` for use inside a `LIKE` pattern with `ESCAPE '!'`.
-///
-/// `!` is the escape character because, unlike a backslash, it means the same
-/// in a string literal on SQLite, PostgreSQL and MySQL.
-fn like_pattern(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 2);
-    out.push('%');
-    for c in text.to_lowercase().chars() {
-        if matches!(c, '!' | '%' | '_') {
-            out.push('!');
-        }
-        out.push(c);
-    }
-    out.push('%');
-    out
 }
 
 /// Up to `limit` candidates with a package id greater than `after_id`, oldest

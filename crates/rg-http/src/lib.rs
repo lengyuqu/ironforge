@@ -1954,6 +1954,7 @@ fn build_routes(
             get(api::collab_retention::user_deletion_impact),
         )
         .route("/admin/orgs", get(api::admin::list_orgs))
+        .route("/admin/repos", get(api::admin::list_repositories))
         .route("/admin/orgs/{name}", get(api::admin::get_org))
         .route("/admin/orgs/{name}", delete(api::admin::delete_org))
         // Admin SSO

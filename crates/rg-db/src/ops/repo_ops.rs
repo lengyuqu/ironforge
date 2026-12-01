@@ -258,6 +258,93 @@ pub async fn list_public_paginated(
     Ok((repos, total))
 }
 
+#[derive(Debug, FromQueryResult, serde::Serialize)]
+pub struct RepositoryInventoryEntry {
+    pub id: i64,
+    pub name: String,
+    pub namespace: Option<String>,
+    pub owner_id: i64,
+    pub org_id: Option<i64>,
+    pub is_private: bool,
+    pub default_branch: String,
+    pub updated_at: chrono::DateTime<Utc>,
+}
+
+/// List live repositories for the site administrator's inventory.
+/// `namespace` comes from the organization for its repos, even when a different
+/// user created the repository. Unresolved owners still have an inventory row.
+pub async fn list_inventory(
+    db: &DatabaseConnection,
+    query: Option<&str>,
+    is_private: Option<bool>,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<RepositoryInventoryEntry>, u64)> {
+    use sea_orm::sea_query::{Expr, Func, LikeExpr, SimpleExpr};
+
+    use crate::entities::{organization, user};
+
+    fn contains(expr: SimpleExpr, query: &str) -> SimpleExpr {
+        Expr::expr(Func::lower(expr)).like(LikeExpr::new(super::like_pattern(query)).escape('!'))
+    }
+
+    let namespace: SimpleExpr = Expr::case(
+        repository::Column::OrgId.is_not_null(),
+        Expr::col((organization::Entity, organization::Column::Name)),
+    )
+    .finally(Expr::col((user::Entity, user::Column::Username)))
+    .into();
+    let mut base = RepoEntity::find()
+        .join(JoinType::LeftJoin, repository::Relation::Owner.def())
+        .join(JoinType::LeftJoin, repository::Relation::Organization.def())
+        .filter(repository::Column::DeletedAt.is_null());
+    if let Some(is_private) = is_private {
+        base = base.filter(repository::Column::IsPrivate.eq(is_private));
+    }
+    if let Some(query) = query {
+        let name = Expr::col((RepoEntity, repository::Column::Name)).into();
+        let matches = match query.split_once('/') {
+            Some((owner, repo)) => Condition::all()
+                .add(contains(namespace.clone(), owner.trim()))
+                .add(contains(name, repo.trim())),
+            None => Condition::any()
+                .add(contains(namespace.clone(), query))
+                .add(contains(name, query)),
+        };
+        base = base.filter(matches);
+    }
+
+    let total = base
+        .clone()
+        .count(db)
+        .await
+        .context("db: count repository inventory")?;
+    if offset >= total {
+        return Ok((Vec::new(), total));
+    }
+    let rows = base
+        .select_only()
+        .columns([
+            repository::Column::Id,
+            repository::Column::Name,
+            repository::Column::OwnerId,
+            repository::Column::OrgId,
+            repository::Column::IsPrivate,
+            repository::Column::DefaultBranch,
+            repository::Column::UpdatedAt,
+        ])
+        .column_as(namespace, "namespace")
+        .order_by_desc(repository::Column::UpdatedAt)
+        .order_by_desc(repository::Column::Id)
+        .offset(offset)
+        .limit(limit)
+        .into_model::<RepositoryInventoryEntry>()
+        .all(db)
+        .await
+        .context("db: list repository inventory")?;
+    Ok((rows, total))
+}
+
 /// Paginated list of public, non-deleted repos owned by a specific user.
 pub async fn list_public_by_owner_paginated(
     db: &DatabaseConnection,

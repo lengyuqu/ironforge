@@ -1,4 +1,4 @@
-import { request, qs, type PaginatedResponse } from './_base.svelte';
+import { request, qs, type PaginatedResponse, type RequestOptions } from './_base.svelte';
 
 export interface AdminUser {
   id: number;
@@ -25,6 +25,24 @@ export interface AdminOrg {
   visibility: string;
   created_at: string;
   updated_at: string;
+}
+
+export interface AdminRepository {
+  id: number;
+  name: string;
+  namespace: string | null;
+  owner_id: number;
+  org_id: number | null;
+  is_private: boolean;
+  default_branch: string;
+  updated_at: string;
+}
+
+interface AdminRepositoryQuery {
+  q?: string;
+  visibility?: 'public' | 'private';
+  page?: number;
+  per_page?: number;
 }
 
 export interface UpdateUserData {
@@ -178,6 +196,8 @@ export const admin = {
     request<AdminOrg>(`/admin/orgs/${name}`),
   deleteOrg: (name: string) =>
     request<{ deleted: boolean }>(`/admin/orgs/${name}`, { method: 'DELETE' }),
+  listRepositories: (query: AdminRepositoryQuery, options?: RequestOptions) =>
+    request<PaginatedResponse<AdminRepository>>(`/admin/repos${qs({ ...query })}`, options),
   listAuditLogs: (query?: AuditLogQuery) =>
     request<AuditLogResponse>(`/admin/audit/logs${qs({
       page: query?.page,

@@ -1509,6 +1509,22 @@
     "gpg_title": "GPG:{status}"
   },
   "admin": {
+    "repositories": {
+      "title": "全站仓库",
+      "desc": "查找此实例中的仓库",
+      "search": "仓库名或所有者/仓库名",
+      "visibility": "可见性",
+      "public": "公开",
+      "private": "私有",
+      "total": "找到 {count} 个仓库",
+      "empty": "没有符合筛选条件的仓库。",
+      "repository": "仓库",
+      "default_branch": "默认分支",
+      "updated": "最近更新",
+      "unknown_namespace": "未知命名空间 #{id}",
+      "personal": "个人",
+      "organization": "组织"
+    },
     "title": "管理面板",
     "overview": "概览",
     "nav_label": "管理后台导航",

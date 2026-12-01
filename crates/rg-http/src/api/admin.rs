@@ -10,6 +10,7 @@
 //! GET    /api/v1/admin/orgs           -- list all organizations
 //! GET    /api/v1/admin/orgs/:name     -- get an organization
 //! DELETE /api/v1/admin/orgs/:name     -- delete an organization
+//! GET    /api/v1/admin/repos          -- list live repositories across the instance
 
 use axum::{
     extract::{Path, Query, State},
@@ -77,6 +78,21 @@ pub struct UpdateUserRequest {
     pub bio: Option<String>,
     pub is_admin: Option<bool>,
     pub is_active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RepositoryVisibility {
+    Public,
+    Private,
+}
+
+#[derive(Deserialize)]
+pub struct ListRepositoriesQuery {
+    q: Option<String>,
+    visibility: Option<RepositoryVisibility>,
+    #[serde(flatten)]
+    pagination: PaginationParams,
 }
 
 // ── Admin middleware: require is_admin ────────────────────────────────
@@ -408,6 +424,56 @@ pub async fn list_orgs(
             (StatusCode::OK, Json(page)).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+/// GET /api/v1/admin/repos
+#[utoipa::path(
+    get,
+    path = "/admin/repos",
+    tag = "Admin",
+    params(
+        ("q" = Option<String>, Query, description = "Case-insensitive search by owner, repository name or owner/name"),
+        ("visibility" = Option<String>, Query, description = "public or private"),
+        ("page" = Option<u64>, Query, description = "Page number"),
+        ("per_page" = Option<u64>, Query, description = "Number of repositories per page"),
+    ),
+    responses(
+        (status = 200, description = "Paginated repository inventory", body = serde_json::Value),
+        (status = 403, description = "Admin required", body = serde_json::Value),
+    ),
+)]
+pub async fn list_repositories(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<ListRepositoriesQuery>,
+) -> impl IntoResponse {
+    if require_admin(&state, &headers).await.is_none() {
+        return AppError::forbidden("admin required").into_response();
+    }
+    let query = params.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    if query.is_some_and(|q| q.chars().count() > 200) {
+        return AppError::bad_request("repository search must be at most 200 characters")
+            .into_response();
+    }
+    let is_private = params
+        .visibility
+        .map(|visibility| matches!(visibility, RepositoryVisibility::Private));
+    let pagination = params.pagination.clamp();
+    let offset = (pagination.page - 1).saturating_mul(pagination.limit());
+    match rg_db::ops::repo_ops::list_inventory(
+        &state.db,
+        query,
+        is_private,
+        offset,
+        pagination.limit(),
+    )
+    .await
+    {
+        Ok((repos, total)) => {
+            Json(PaginatedResponse::new(repos, &pagination, total)).into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
     }
 }
 

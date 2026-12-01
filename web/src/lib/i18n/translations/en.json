@@ -1509,6 +1509,22 @@
     "gpg_title": "GPG: {status}"
   },
   "admin": {
+    "repositories": {
+      "title": "Repositories",
+      "desc": "Search repositories across this instance",
+      "search": "Repository name or owner/repository",
+      "visibility": "Visibility",
+      "public": "Public",
+      "private": "Private",
+      "total": "Found {count} repositories",
+      "empty": "No repositories match these filters.",
+      "repository": "Repository",
+      "default_branch": "Default branch",
+      "updated": "Last updated",
+      "unknown_namespace": "Unknown namespace #{id}",
+      "personal": "Personal",
+      "organization": "Organization"
+    },
     "title": "Admin Panel",
     "overview": "Overview",
     "nav_label": "Admin navigation",
