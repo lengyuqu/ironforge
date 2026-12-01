@@ -20,6 +20,21 @@ interface FileOperationResponse {
   commit_sha: string;
 }
 
+export type CommitOperation = 'cherry-pick' | 'revert';
+
+export interface CommitOperationInput {
+  branch: string;
+  expected_sha: string;
+  mainline?: number;
+  message?: string;
+}
+
+export interface CommitOperationResult {
+  dry_run: false;
+  branch: string;
+  commit_sha: string;
+}
+
 type BranchRefResponse = string | { name: string; is_default?: boolean };
 type TagRefResponse = string | { name: string };
 
@@ -174,11 +189,17 @@ export const repos = {
       method: 'DELETE',
     }),
   log: (owner: string, repo: string, ref?: string, path?: string,
-    { limit, offset, signal }: { limit?: number; offset?: number; signal?: AbortSignal } = {}) => {
+    { limit, offset, signal, cache }: { limit?: number; offset?: number; signal?: AbortSignal; cache?: RequestCache } = {}) => {
     return request<{ commits: RepoCommitEntry[]; commit_sha?: string | null; has_more?: boolean }>(
-      `/repos/${owner}/${repo}/log${qs({ ref, path, limit, offset })}`, { signal },
+      `/repos/${owner}/${repo}/log${qs({ ref, path, limit, offset })}`, { signal, cache },
     );
   },
+  commitOperation: (owner: string, repo: string, sha: string, operation: CommitOperation,
+    data: CommitOperationInput & { dry_run: boolean }, options?: RequestOptions) =>
+    request<CommitOperationResult | { dry_run: true }>(
+      `/repos/${owner}/${repo}/commits/${encodeURIComponent(sha)}/${operation}`,
+      { ...options, method: 'POST', body: JSON.stringify(data) },
+    ),
   branches: (owner: string, repo: string, options?: RequestOptions) =>
     request<BranchRefResponse[]>(`/repos/${owner}/${repo}/branches`, options).then((branches) => branches.map(normalizeBranchRef)),
   tags: (owner: string, repo: string, options?: RequestOptions) =>

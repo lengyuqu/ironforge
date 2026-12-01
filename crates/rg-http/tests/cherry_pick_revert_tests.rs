@@ -391,6 +391,16 @@ async fn a_pick_needs_write_access_and_respects_require_pr() {
         PW,
     )
     .await;
+    for (token, expected) in [(None, false), (Some(&reader), false), (Some(&f.jwt), true)] {
+        let mut request = f.client.get(f.url(""));
+        if let Some(token) = token {
+            request = request.bearer_auth(token);
+        }
+        let response = request.send().await.unwrap().error_for_status().unwrap();
+        assert_eq!(response.headers()["cache-control"], "private, no-store");
+        let repo: Value = response.json().await.unwrap();
+        assert_eq!(repo["viewer_can_write"], expected);
+    }
     let before = f.tip("main");
     let body = json!({"branch": "main", "expected_sha": before});
 
@@ -546,6 +556,19 @@ async fn a_merge_commit_needs_a_mainline() {
         &f.repo_dir,
     );
     git(&["update-ref", "refs/heads/main", &merge], &f.repo_dir);
+    let log: Value = f
+        .client
+        .get(f.url("/log"))
+        .query(&[("ref", merge.as_str()), ("limit", "1")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(log["commits"][0]["parents"], json!([&plain, f.tip("side")]));
     let before = f.create_file("main", "z.txt", "z\n").await;
 
     for op in ["cherry-pick", "revert"] {

@@ -185,6 +185,7 @@ pub struct BlobContent {
 #[derive(Serialize)]
 pub struct CommitEntry {
     pub sha: String,
+    pub parents: Vec<String>,
     #[serde(rename = "author")]
     pub author_name: String,
     #[serde(skip_serializing)]
@@ -1129,6 +1130,10 @@ fn get_commit_log(
 
         log.commits.push(CommitEntry {
             sha: commit_id.to_string(),
+            parents: commit
+                .parent_ids()
+                .map(|parent| parent.detach().to_string())
+                .collect(),
             author_name,
             author_email,
             author_date,

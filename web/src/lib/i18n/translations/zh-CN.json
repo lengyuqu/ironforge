@@ -1614,7 +1614,26 @@
     "details": "详情",
     "checks_count": "{count} 项检查",
     "view_details": "查看详情",
-    "gpg_title": "GPG:{status}"
+    "gpg_title": "GPG:{status}",
+    "operation": {
+      "cherry_pick": "拣选提交",
+      "revert": "还原提交",
+      "target": "目标分支",
+      "choose_branch": "选择分支",
+      "mainline": "主线父提交",
+      "choose_parent": "选择用于比较的父提交",
+      "message": "提交说明（可选）",
+      "preview": "预检变更",
+      "create": "创建提交",
+      "ready": "分支 {branch} 已通过预检，基准提交为",
+      "completed": "已在 {branch} 上创建提交。",
+      "view_commit": "查看提交",
+      "no_branches": "请先创建分支，再应用此变更。",
+      "branch_missing": "目标分支不可用，请选择已有分支。",
+      "branch_moved": "目标分支已更新，请重新预检后再创建提交。",
+      "conflict": "变更与目标分支中的文件存在冲突。",
+      "failed": "无法应用此变更。"
+    }
   },
   "admin": {
     "repositories": {

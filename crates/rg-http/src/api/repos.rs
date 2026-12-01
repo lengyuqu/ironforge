@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
@@ -119,6 +119,9 @@ pub struct RepoResponse {
     pub updated_at: chrono::DateTime<chrono::Utc>,
     /// Opaque version of the editable settings, present on repository reads.
     pub settings_version: Option<String>,
+    /// The current viewer's repository write grant. Branch rules are evaluated on each write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewer_can_write: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -369,7 +372,22 @@ pub async fn get_repo(
     Path((owner, name)): Path<(String, String)>,
 ) -> impl IntoResponse {
     match require_read(&state, &headers, &owner, &name).await {
-        Ok(repo) => (StatusCode::OK, Json(repo_with_settings_version(&repo))).into_response(),
+        Ok(repo) => {
+            let actor = super::auth::extract_user_id(&headers, &state.jwt_secret);
+            let can_write = rg_core::repo::service::can_write_repo(&state.db, &repo, actor)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(repo_id = repo.id, %error, "failed to read repository write grant");
+                    false
+                });
+            let mut response = repo_with_settings_version(&repo);
+            response["viewer_can_write"] = serde_json::json!(can_write);
+            (
+                [(header::CACHE_CONTROL, "private, no-store")],
+                Json(response),
+            )
+                .into_response()
+        }
         Err(e) => e.into_response(),
     }
 }

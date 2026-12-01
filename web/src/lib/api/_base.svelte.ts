@@ -54,13 +54,16 @@ export class ApiError extends Error {
   readonly code?: string;
   /** Structured `error.details` from the envelope, when the server sent any. Treat as untrusted data. */
   readonly details?: unknown;
+  /** Stable cause within the broader error code, when present. */
+  readonly reason?: string;
 
-  constructor(message: string, status: number, code?: string, details?: unknown) {
+  constructor(message: string, status: number, code?: string, details?: unknown, reason?: string) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.reason = reason;
   }
 }
 
@@ -158,7 +161,8 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
       body?.error && typeof body.error === 'object' && body.error.details !== undefined
         ? body.error.details
         : undefined;
-    throw new ApiError(msg, res.status, code, details);
+    const reason = typeof body?.error?.reason === 'string' ? body.error.reason : undefined;
+    throw new ApiError(msg, res.status, code, details, reason);
   }
 
   if (res.status === 204) {

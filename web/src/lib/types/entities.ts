@@ -132,6 +132,7 @@ export interface RepoInfo {
   /** Optional in older responses; treat absence as false. */
   is_template?: boolean;
   settings_version?: string | null;
+  viewer_can_write?: boolean;
 }
 
 export interface RepoTreeEntry {
@@ -147,6 +148,7 @@ export interface RepoCommitEntry {
   message: string;
   author: string;
   date: string;
+  parents?: string[];
 }
 
 export interface BlameCommit {

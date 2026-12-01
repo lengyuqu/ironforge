@@ -1614,7 +1614,26 @@
     "details": "Details",
     "checks_count": "{count} checks",
     "view_details": "View Details",
-    "gpg_title": "GPG: {status}"
+    "gpg_title": "GPG: {status}",
+    "operation": {
+      "cherry_pick": "Cherry-pick",
+      "revert": "Revert",
+      "target": "Target branch",
+      "choose_branch": "Choose a branch",
+      "mainline": "Mainline parent",
+      "choose_parent": "Choose the parent to compare against",
+      "message": "Commit message (optional)",
+      "preview": "Preview changes",
+      "create": "Create commit",
+      "ready": "Preview passed for {branch} at",
+      "completed": "Created a commit on {branch}.",
+      "view_commit": "View commit",
+      "no_branches": "Create a branch to apply the change.",
+      "branch_missing": "The target branch is unavailable. Choose an existing branch.",
+      "branch_moved": "The target branch moved. Run the preview again before creating the commit.",
+      "conflict": "The change conflicts with files on the target branch.",
+      "failed": "Could not apply this change."
+    }
   },
   "admin": {
     "repositories": {
