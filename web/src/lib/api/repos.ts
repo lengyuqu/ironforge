@@ -144,11 +144,34 @@ function branchDeletionPath(owner: string, repo: string, branch: string): string
   return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${encodeRepoPath(branch)}`;
 }
 
+export interface ReferenceChange {
+  name: string;
+  sha: string;
+  dry_run: boolean;
+}
+
+function writeReference(owner: string, repo: string, route: string, data: object, signal?: AbortSignal) {
+  return request<ReferenceChange>(
+    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/refs/${route}`,
+    { method: 'POST', body: JSON.stringify(data), signal },
+  );
+}
+
 export const repos = {
   applyPatch: (owner: string, repo: string, input: ApplyPatchInput, dryRun: boolean, signal?: AbortSignal) =>
     request<PatchResult>(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/apply-patch`, {
       method: 'POST', body: JSON.stringify({ ...input, dry_run: dryRun }), signal,
     }),
+  createReference: (owner: string, repo: string, kind: 'branch' | 'tag', name: string, source: string) =>
+    writeReference(owner, repo, kind === 'branch' ? 'branches' : 'tags', { name, source }),
+  renameBranch: (owner: string, repo: string, name: string, newName: string, expectedSha?: string) =>
+    writeReference(owner, repo, 'branches/rename', {
+      name, new_name: newName, expected_sha: expectedSha, dry_run: expectedSha === undefined,
+    }),
+  previewTagDeletion: (owner: string, repo: string, name: string, signal?: AbortSignal) =>
+    writeReference(owner, repo, 'tags/delete', { name, dry_run: true }, signal),
+  deleteTag: (owner: string, repo: string, name: string, expectedSha: string) =>
+    writeReference(owner, repo, 'tags/delete', { name, expected_sha: expectedSha }),
   previewBranchDeletion: (owner: string, repo: string, branch: string, signal?: AbortSignal) =>
     request<{ dry_run: true; would_delete: { branch: string; sha: string } }>(
       `${branchDeletionPath(owner, repo, branch)}${qs({ dry_run: true })}`, { method: 'DELETE', signal },

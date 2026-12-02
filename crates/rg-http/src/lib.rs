@@ -1489,6 +1489,22 @@ fn build_routes(
             "/repos/{owner}/{name}/tags",
             get(api::repo_content::list_tags),
         )
+        .route(
+            "/repos/{owner}/{name}/refs/branches",
+            post(api::repo_refs::create_branch),
+        )
+        .route(
+            "/repos/{owner}/{name}/refs/branches/rename",
+            post(api::repo_refs::rename_branch),
+        )
+        .route(
+            "/repos/{owner}/{name}/refs/tags",
+            post(api::repo_refs::create_tag),
+        )
+        .route(
+            "/repos/{owner}/{name}/refs/tags/delete",
+            post(api::repo_refs::delete_tag),
+        )
         // GPG Signatures
         .route(
             "/repos/{owner}/{name}/commits/{sha}/signature",
