@@ -2,6 +2,9 @@
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import { tick } from 'svelte';
   import { issues, milestones } from '$lib/api/client.svelte';
+  import { ApiError } from '$lib/api/_base.svelte';
+  import type { IssueForm, IssueFormAnswers } from '$lib/api/issues';
+  import IssueFormFields from './IssueFormFields.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { useUnsavedChangesGuard } from '$lib/utils/unsavedChanges.svelte';
   import { createT } from '$lib/i18n';
@@ -16,6 +19,7 @@
     initialBody = '',
     initialLabels = '',
     initialAssignees = '',
+    templateForm,
     onCreated,
     onCancel,
   }: {
@@ -25,6 +29,7 @@
     initialBody?: string;
     initialLabels?: string;
     initialAssignees?: string;
+    templateForm?: { file_name: string; form: IssueForm };
     onCreated: (number: number) => void | Promise<void>;
     onCancel: () => void;
   } = $props();
@@ -37,6 +42,16 @@
   let newBody = $derived(initialBody);
   let newLabels = $derived(initialLabels);
   let newAssignees = $derived(initialAssignees);
+  const initialAnswers = $derived<IssueFormAnswers>(Object.fromEntries(
+    (templateForm?.form.fields ?? []).filter((field) => field.show_on_form && field.type !== 'markdown')
+      .map((field) => [
+        field.id,
+        field.type === 'dropdown' ? (field.default === null ? [] : [field.default])
+          : field.type === 'checkboxes' ? [] : field.value,
+      ]),
+  ));
+  let answers = $derived(initialAnswers);
+  let fieldError = $state<{ field: string; message: string } | null>(null);
   let openMilestones = $state<Milestone[]>([]);
   let selectedMilestone = $state<number | ''>('');
   let submitting = $state(false);
@@ -46,7 +61,8 @@
       newTitle !== initialTitle ||
       newBody !== initialBody ||
       newLabels !== initialLabels ||
-      newAssignees !== initialAssignees,
+      newAssignees !== initialAssignees ||
+      JSON.stringify(answers) !== JSON.stringify(initialAnswers),
   );
   const guard = useUnsavedChangesGuard(() => dirty);
 
@@ -101,30 +117,82 @@
       formEl?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
       return;
     }
+    fieldError = null;
+    formError = '';
+    if (templateForm) {
+      for (const field of templateForm.form.fields) {
+        if (!field.show_on_form || field.type === 'markdown') continue;
+        const answer = answers[field.id];
+        const empty = typeof answer === 'string' ? !answer.trim() : !answer?.length;
+        const missedOption = field.type === 'checkboxes' && field.options.some(
+          (option, index) => option.required && !(Array.isArray(answer) && answer.includes(index)),
+        );
+        if ((field.required && empty) || missedOption) {
+          fieldError = {
+            field: field.id,
+            message: t(missedOption ? 'issues.forms.required_checkboxes' : 'issues.forms.required'),
+          };
+          await focusFieldError();
+          return;
+        }
+      }
+    }
     try {
       submitting = true;
-      formError = '';
       const labels = newLabels ? newLabels.split(',').map((l) => l.trim()).filter(Boolean) : undefined;
       const assignees = newAssignees
         ? newAssignees.split(',').map((a) => a.trim()).filter(Boolean)
         : undefined;
       await guard.suspend(async () => {
-        const issue = await issues.create(
+        const milestone = selectedMilestone === '' ? undefined : selectedMilestone;
+        const issue = templateForm ? await issues.createFromForm(owner, repo, {
+          title: newTitle,
+          labels,
+          assignees,
+          milestone_id: milestone,
+          issue_form: {
+            file_name: templateForm.file_name,
+            version: templateForm.form.version,
+            answers,
+          },
+        }) : await issues.create(
           owner,
           repo,
           newTitle,
           newBody || undefined,
           labels,
           assignees,
-          selectedMilestone === '' ? undefined : selectedMilestone,
+          milestone,
         );
         await onCreated(issue.number);
       });
     } catch (err) {
-      formError = toErrorMessage(err, t('errors.create_failed', 'Create failed'));
+      if (err instanceof ApiError && err.reason === 'ISSUE_FORM_CHANGED') {
+        formError = t('issues.forms.changed');
+      } else if (err instanceof ApiError && err.code === 'INVALID_ISSUE_FORM' && isFieldError(err.details)) {
+        fieldError = { field: err.details.field, message: err.message };
+      } else {
+        formError = toErrorMessage(err, t('errors.create_failed', 'Create failed'));
+      }
     } finally {
       submitting = false;
+      if (fieldError) await focusFieldError();
     }
+  }
+
+  function isFieldError(details: unknown): details is { field: string } {
+    return typeof details === 'object' && details !== null && 'field' in details &&
+      typeof details.field === 'string' && Object.hasOwn(answers, details.field);
+  }
+
+  function updateAnswer(field: string, answer: string | number[]) {
+    answers = { ...answers, [field]: answer };
+    if (fieldError?.field === field) fieldError = null;
+  }
+
+  async function focusFieldError() {
+    await tick();
+    formEl?.querySelector<HTMLElement>('[data-issue-field] [aria-invalid="true"]')?.focus();
   }
 </script>
 
@@ -146,21 +214,26 @@
       />
       {#if showTitleError}<span class="field-error" id="issue-title-error" role="alert">{titleError}</span>{/if}
     </label>
-    <label>
-      {t('issues.create_form.body')}
-      <span class="optional">{t('issues.create_form.body_hint')}</span>
-      <textarea
-        bind:value={newBody}
-        rows="6"
-        maxlength={MAX_BODY_LEN}
-        placeholder={t('issues.create_form.body_placeholder')}
-        oninput={() => (touched.body = true)}
-        onblur={() => (touched.body = true)}
-        aria-invalid={showBodyError ? 'true' : undefined}
-        aria-describedby={showBodyError ? 'issue-body-error' : undefined}
-      ></textarea>
-      {#if showBodyError}<span class="field-error" id="issue-body-error" role="alert">{bodyError}</span>{/if}
-    </label>
+    {#if templateForm}
+      <IssueFormFields fields={templateForm.form.fields} {answers} invalid={fieldError}
+        disabled={submitting} onAnswer={updateAnswer} />
+    {:else}
+      <label>
+        {t('issues.create_form.body')}
+        <span class="optional">{t('issues.create_form.body_hint')}</span>
+        <textarea
+          bind:value={newBody}
+          rows="6"
+          maxlength={MAX_BODY_LEN}
+          placeholder={t('issues.create_form.body_placeholder')}
+          oninput={() => (touched.body = true)}
+          onblur={() => (touched.body = true)}
+          aria-invalid={showBodyError ? 'true' : undefined}
+          aria-describedby={showBodyError ? 'issue-body-error' : undefined}
+        ></textarea>
+        {#if showBodyError}<span class="field-error" id="issue-body-error" role="alert">{bodyError}</span>{/if}
+      </label>
+    {/if}
     <label>
       {t('issues.create_form.labels')}
       <span class="optional">{t('issues.create_form.labels_hint')}</span>

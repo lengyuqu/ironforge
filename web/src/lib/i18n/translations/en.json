@@ -820,7 +820,14 @@
       "open_blank": "Open blank issue",
       "open_link": "Open link",
       "invalid_config": "Issue template config is invalid:",
+      "empty": "This repository has no available issue templates.",
       "load_failed": "Failed to load issue templates."
+    },
+    "forms": {
+      "select_option": "Select an option",
+      "required": "This field is required.",
+      "required_checkboxes": "Select the required checkboxes.",
+      "changed": "This template changed. Go back to the template chooser and open the form again."
     },
     "create_form": {
       "title": "Title",

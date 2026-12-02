@@ -8,7 +8,7 @@ use rg_db::ops::issue_ops::IssueSort;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::api::auth::extract_claims;
 use crate::api::repo_access;
@@ -64,6 +64,15 @@ pub struct CreateIssueRequest {
     /// Usernames to assign (ISSUE-105). Requires write access.
     #[serde(default)]
     pub assignees: Option<Vec<String>>,
+    issue_form: Option<IssueFormSubmission>,
+}
+
+#[derive(Deserialize)]
+struct IssueFormSubmission {
+    file_name: String,
+    version: String,
+    #[serde(default)]
+    answers: BTreeMap<String, rg_core::issue_template::FormAnswer>,
 }
 
 #[derive(Deserialize)]
@@ -142,7 +151,7 @@ pub struct SetAssigneesRequest {
     pub assignees: Vec<String>,
 }
 
-/// List valid Markdown issue templates from the repository default branch.
+/// List valid Markdown and YAML issue templates from the repository default branch.
 #[utoipa::path(
     get,
     path = "/repos/{owner}/{name}/issue_templates",
@@ -507,8 +516,33 @@ pub async fn create_issue(
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };
+    let body = if let Some(form) = req.issue_form {
+        if req.body.is_some() {
+            return AppError::bad_request("submit either an issue body or issue form answers")
+                .into_response();
+        }
+        let storage_owner =
+            match super::ci::resolve_repo_storage_owner(&state, &repo_model, &owner).await {
+                Ok(storage_owner) => storage_owner,
+                Err(error) => return error.into_response(),
+            };
+        if let Err(error) =
+            super::repo_content::validate_owner_repo(&storage_owner, &repo_model.name)
+        {
+            return error.into_response();
+        }
+        let path = state
+            .repo_root
+            .join(format!("{storage_owner}/{}.git", repo_model.name));
+        match render_issue_form(path, repo_model.default_branch, form).await {
+            Ok(body) => Some(body),
+            Err(error) => return error.into_response(),
+        }
+    } else {
+        req.body
+    };
     if let Err(e) = super::validation::validate_optional_text(
-        &req.body,
+        &body,
         super::validation::MAX_BODY_LEN,
         "issue body",
     ) {
@@ -520,7 +554,7 @@ pub async fn create_issue(
         repo_model.id,
         user_id,
         title,
-        req.body,
+        body,
         req.labels,
         req.milestone_id,
     )
@@ -549,6 +583,42 @@ pub async fn create_issue(
             (StatusCode::CREATED, Json(issue)).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+async fn render_issue_form(
+    repository: std::path::PathBuf,
+    default_branch: String,
+    submission: IssueFormSubmission,
+) -> Result<String, AppError> {
+    let IssueFormSubmission {
+        file_name,
+        version,
+        answers,
+    } = submission;
+    let result = super::repo_content::run_blocking(move || {
+        let current =
+            rg_core::issue_template::read_issue_form(&repository, &default_branch, &file_name)?;
+        Ok(current
+            .filter(|form| form.version == version)
+            .map(|form| form.render(answers)))
+    })
+    .await?;
+    match result {
+        Some(Ok(body)) => Ok(body),
+        Some(Err(error)) => {
+            Err(
+                AppError::coded(StatusCode::BAD_REQUEST, "INVALID_ISSUE_FORM", &error)
+                    .with_details(serde_json::json!({ "field": error.field })),
+            )
+        }
+        None => Err(AppError::conflict_because(
+            "ISSUE_FORM_CHANGED",
+            true,
+            "the issue form changed since it was opened",
+            serde_json::json!({}),
+            "go back to the template chooser and open the form again",
+        )),
     }
 }
 

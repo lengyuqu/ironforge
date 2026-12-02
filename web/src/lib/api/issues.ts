@@ -44,7 +44,52 @@ export type IssueTemplate = {
   ref: string;
   content: string;
   file_name: string;
+  form?: IssueForm;
 };
+
+export type IssueForm = {
+  version: string;
+  fields: IssueFormField[];
+};
+
+export type IssueFormField = {
+  id: string;
+  type: 'markdown' | 'input' | 'textarea' | 'dropdown' | 'checkboxes';
+  label: string;
+  description: string;
+  placeholder: string;
+  value: string;
+  required: boolean;
+  is_number: boolean;
+  render: string;
+  hide_label: boolean;
+  show_on_form: boolean;
+  multiple: boolean;
+  options: { label: string; required: boolean; show_on_form: boolean }[];
+  default: number | null;
+};
+
+export type IssueFormAnswers = Record<string, string | number[]>;
+
+type IssueDraftMetadata = {
+  title: string;
+  labels?: string[];
+  assignees?: string[];
+  milestone_id?: number;
+};
+
+type IssueFormSubmission = { file_name: string; version: string; answers: IssueFormAnswers };
+type IssueDraft = IssueDraftMetadata & (
+  { body?: string } |
+  { issue_form: IssueFormSubmission }
+);
+
+function createIssue(owner: string, repo: string, draft: IssueDraft): Promise<Issue> {
+  return request<IssueResponse>(`/repos/${owner}/${repo}/issues`, {
+    method: 'POST',
+    body: JSON.stringify(draft),
+  }).then(normalizeIssue);
+}
 
 export type IssueConfig = {
   blank_issues_enabled: boolean;
@@ -54,12 +99,12 @@ export type IssueConfig = {
 export type IssueSort = 'newest' | 'oldest' | 'recently_updated' | 'least_recently_updated';
 
 export const issues = {
-  templates: (owner: string, repo: string) =>
-    request<IssueTemplate[]>(`/repos/${owner}/${repo}/issue_templates`),
-  templateConfig: (owner: string, repo: string) =>
-    request<IssueConfig>(`/repos/${owner}/${repo}/issue_config`),
-  validateTemplateConfig: (owner: string, repo: string) =>
-    request<{ valid: boolean; message: string }>(`/repos/${owner}/${repo}/issue_config/validate`),
+  templates: (owner: string, repo: string, signal?: AbortSignal) =>
+    request<IssueTemplate[]>(`/repos/${owner}/${repo}/issue_templates`, { signal }),
+  templateConfig: (owner: string, repo: string, signal?: AbortSignal) =>
+    request<IssueConfig>(`/repos/${owner}/${repo}/issue_config`, { signal }),
+  validateTemplateConfig: (owner: string, repo: string, signal?: AbortSignal) =>
+    request<{ valid: boolean; message: string }>(`/repos/${owner}/${repo}/issue_config/validate`, { signal }),
   list: (owner: string, repo: string, state?: string, page?: number, perPage?: number, labels?: string,
     assignee?: string, milestone?: string, labelId?: string, { q, sort, signal }: { q?: string; sort?: IssueSort; signal?: AbortSignal } = {}) => {
     const query = qs({ state, page, per_page: perPage, labels, assignee, milestone, label_id: labelId, q, sort });
@@ -72,10 +117,10 @@ export const issues = {
   get: (owner: string, repo: string, number: number): Promise<Issue> =>
     request<IssueResponse>(`/repos/${owner}/${repo}/issues/${number}`).then(normalizeIssue),
   create: (owner: string, repo: string, title: string, body?: string, labels?: string[], assignees?: string[], milestoneId?: number): Promise<Issue> =>
-    request<IssueResponse>(`/repos/${owner}/${repo}/issues`, {
-      method: 'POST',
-      body: JSON.stringify({ title, body, labels, assignees, milestone_id: milestoneId }),
-    }).then(normalizeIssue),
+    createIssue(owner, repo, { title, body, labels, assignees, milestone_id: milestoneId }),
+  createFromForm: (owner: string, repo: string, draft: IssueDraftMetadata & {
+    issue_form: IssueFormSubmission;
+  }) => createIssue(owner, repo, draft),
   update: (owner: string, repo: string, number: number, data: Record<string, unknown>): Promise<Issue> =>
     request<IssueResponse>(`/repos/${owner}/${repo}/issues/${number}`, {
       method: 'PATCH',

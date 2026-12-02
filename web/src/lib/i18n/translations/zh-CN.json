@@ -820,7 +820,14 @@
       "open_blank": "打开空白问题",
       "open_link": "打开链接",
       "invalid_config": "Issue 模板配置无效：",
+      "empty": "此仓库暂时没有可用的问题模板。",
       "load_failed": "加载 Issue 模板失败。"
+    },
+    "forms": {
+      "select_option": "请选择选项",
+      "required": "此项为必填项。",
+      "required_checkboxes": "请勾选所有必选项。",
+      "changed": "此模板已更新，请返回模板选择器并重新打开表单。"
     },
     "create_form": {
       "title": "标题",

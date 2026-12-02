@@ -37,6 +37,7 @@ tar = { workspace = true }
 zip = { workspace = true }
 toml = { workspace = true }
 serde-saphyr = { workspace = true }
+regex = "1"
 
 # Structured code outline (issue #39 step 1)
 tree-sitter = { workspace = true }

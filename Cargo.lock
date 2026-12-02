@@ -4789,6 +4789,7 @@ dependencies = [
  "qrcode",
  "rand 0.8.8",
  "rand_core 0.6.4",
+ "regex",
  "reqwest",
  "rg-db",
  "rg-git",

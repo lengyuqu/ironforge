@@ -33,11 +33,14 @@
 
   {#if warning}
     <div class="config-warning">
-      {t('issues.templates.invalid_config', 'Issue template config is invalid:')} {warning}
+      {warning}
     </div>
   {/if}
 
   <div class="template-list">
+    {#if !hasTemplates && !config.blank_issues_enabled}
+      <p>{t('issues.templates.empty')}</p>
+    {/if}
     {#each templates as template (template.file_name)}
       <div class="template-option">
         <div>

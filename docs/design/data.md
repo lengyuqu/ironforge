@@ -46,18 +46,19 @@
 - Issue 使用 Gitea 兼容的 `/repos/{owner}/{repo}/issues/{number}/assets` 与 `/issues/comments/{comment_id}/assets`；PR/Review Comment 使用 `/pulls/{number}/assets` 与 `/pulls/comments/{comment_id}/assets`。
 - 上传先原子发布 Blob 再写 DB；删除时先临时备份 Blob，Blob 删成功再删 DB，DB 失败则恢复 Blob。
 
-## 4. Markdown 模板
+## 4. 议题与 PR 模板
 
 只从**默认分支**读取，不执行工作区文件、不跟随符号链接。
 
-- Issue 模板目录顺序：`ISSUE_TEMPLATE` → `.gitea/ISSUE_TEMPLATE` → `.github/ISSUE_TEMPLATE` → `.gitlab/ISSUE_TEMPLATE`（大小写变体都认），只读目录直属 `*.md`。
+- Issue 模板目录顺序：`ISSUE_TEMPLATE` → `.gitea/ISSUE_TEMPLATE` → `.github/ISSUE_TEMPLATE` → `.gitlab/ISSUE_TEMPLATE`（也支持 `issue_template`），读取目录直属 `*.md`、`*.yaml` 和 `*.yml`。仓库根目录、`.gitea` 和 `.github` 下也支持独立的 `ISSUE_TEMPLATE.yaml` / `ISSUE_TEMPLATE.yml` 及小写文件名。
 - chooser 配置：`.gitea` 或 `.github` 模板目录下的 `config.yaml` / `config.yml`。
 - PR 模板：根目录 → `.gitea` → `.github` 的 `PULL_REQUEST_TEMPLATE.md` / `pull_request_template.md`，取第一个匹配。
 - 单文件 ≤1 MiB，必须 UTF-8；无效文件不进列表并记录日志。
 - 支持 YAML front matter：`name`、`about`（兼容 `description`）、`title`、`labels`、`assignees`、`ref`；解析失败按普通 Markdown 处理。
+- YAML Issue 表单支持 Markdown 说明、单行和多行输入、下拉选择和复选框。提交时由服务端验证答案并生成 Markdown 正文。客户端提交模板文件名和 Git blob ID，文件变动后需重新打开表单。
 - 接口：`/issue_templates`、`/issue_config`、`/issue_config/validate`、`/pull_request_template`（不存在返回 204）。
 
-YAML Issue Form、模板继承、实例级默认模板、非默认分支模板都**未实现**。
+模板继承、实例级默认模板、非默认分支模板都**未实现**。
 
 ## 5. 备份边界
 
