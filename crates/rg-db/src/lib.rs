@@ -943,7 +943,8 @@ mod soft_delete_tests {
         let db = connect(&url).await.expect("connect");
 
         // Bring the database to the state just before the rebuild migration.
-        let before = migrations::Migrator::migrations()
+        let migrations = migrations::Migrator::migrations();
+        let before = migrations
             .iter()
             .position(|m| m.name() == "m20261015_000001_rename_mirror_plural")
             .expect("anchor migration")
@@ -1040,12 +1041,9 @@ mod soft_delete_tests {
         // `down` path rebuilds the table too) and restore the full unique
         // constraint; re-applying must then succeed again.
         //
-        // The count covers the `m20261015_000002` partial-unique-index anchor
-        // itself plus every migration after it (38 today: this test starts at
-        // 74, the upgrade above applies all 112, the rollback must land back on
-        // 74); add 1 whenever one is appended, or this assertion silently stops
-        // testing that window. Do not "fix" the `before` index above instead.
-        migrations::Migrator::down(&db, Some(38))
+        // Return to the same pre-rebuild schema even as migrations are appended.
+        let rollback_steps = migrations.len() - before;
+        migrations::Migrator::down(&db, Some(rollback_steps as u32))
             .await
             .expect("downgrade");
         assert_eq!(scalar(&db, "SELECT COUNT(*) FROM repo_stars").await, 1);
