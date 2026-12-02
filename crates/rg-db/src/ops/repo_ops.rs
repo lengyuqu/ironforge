@@ -411,25 +411,9 @@ pub async fn list_public_by_org_paginated(
 
 /// Create a new repo.
 pub async fn create(db: &DatabaseConnection, model: RepoActiveModel) -> Result<Repo> {
-    let sqlite = db.get_database_backend() == DbBackend::Sqlite;
-    let mut attempts = 0;
-    let (tx, repo) = loop {
-        let tx = db.begin().await.context("db: begin repository creation")?;
-        match model.clone().insert(&tx).await {
-            Ok(repo) => break (tx, repo),
-            // SQLite can report BUSY immediately for a deferred transaction.
-            // The insert failed and no defaults have been copied, so it is
-            // safe to start over once this transaction has released its locks.
-            Err(error) if sqlite && attempts < 50 && crate::is_sqlite_busy(&error) => {
-                tx.rollback()
-                    .await
-                    .context("db: roll back busy repository creation")?;
-                attempts += 1;
-                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-            }
-            Err(error) => return Err(error).context("db: create repo"),
-        }
-    };
+    let (tx, repo) = crate::insert_in_transaction(db, model)
+        .await
+        .context("db: create repo")?;
     super::scoped_webhook_ops::copy_defaults(&tx, repo.id).await?;
     tx.commit()
         .await

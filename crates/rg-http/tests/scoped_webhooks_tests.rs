@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex};
 async fn checked(request: RequestBuilder, expected: StatusCode) -> Value {
     let response = request.send().await.unwrap();
     let status = response.status();
+    let path = response.url().path().to_owned();
     let body = response.json::<Value>().await.unwrap_or(Value::Null);
-    assert_eq!(status, expected, "{body}");
+    assert_eq!(status, expected, "{path}: {body}");
     body
 }
 

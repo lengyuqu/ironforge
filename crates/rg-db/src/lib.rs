@@ -1276,6 +1276,41 @@ mod runner_token_migration_tests {
     }
 }
 
+/// Insert the first row of a write transaction and leave it open so the caller
+/// can add related writes before committing. A busy SQLite insert rolls back
+/// and retries on a fresh transaction before any related writes begin.
+pub async fn insert_in_transaction<A>(
+    db: &DatabaseConnection,
+    model: A,
+) -> std::result::Result<
+    (
+        sea_orm::DatabaseTransaction,
+        <A::Entity as sea_orm::EntityTrait>::Model,
+    ),
+    sea_orm::DbErr,
+>
+where
+    A: sea_orm::ActiveModelTrait + sea_orm::ActiveModelBehavior + Send,
+    <A::Entity as sea_orm::EntityTrait>::Model: sea_orm::IntoActiveModel<A>,
+{
+    use sea_orm::{ConnectionTrait, TransactionTrait};
+
+    let sqlite = db.get_database_backend() == sea_orm::DatabaseBackend::Sqlite;
+    let mut attempts = 0;
+    loop {
+        let tx = db.begin().await?;
+        match model.clone().insert(&tx).await {
+            Ok(row) => return Ok((tx, row)),
+            Err(error) if sqlite && attempts < 50 && is_sqlite_busy(&error) => {
+                tx.rollback().await?;
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 /// SQLite may return BUSY immediately for a deferred write transaction even
 /// with a busy timeout. Only retry before any application mutation has run.
 pub fn is_sqlite_busy(error: &sea_orm::DbErr) -> bool {
