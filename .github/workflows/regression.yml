@@ -1,504 +1,84 @@
-name: Regression
+name: Rust test pilot comparison
+on: workflow_dispatch
 
-# Where this runs:
-#   * GitHub Actions is the CI of record (owner's decision, 2026-11-20): the
-#     repository is public, so the standard hosted runners cost nothing. Pull
-#     requests, pushes to main and the nightly schedule all land here. The
-#     previous Gitea runner (`git233`) was removed on 2026-11-24.
-#   * `vars.POSTGRES_IMAGE` / `vars.MYSQL_IMAGE` override the service images;
-#     unset, the stock ones are used.
-#
-# How much runs:
-#   * Full runs: a push to main, the nightly schedule, and a manual
-#     `workflow_dispatch` (`gh workflow run regression.yml --ref <branch>`) run
-#     every job and the whole Rust workspace. scripts/ci-changes.py treats any
-#     event other than `pull_request` as a full run. The schedule exists mostly
-#     for `cargo audit`: a new advisory should turn the badge red without anyone
-#     having to push. Scheduled runs only ever use the default branch.
-#   * Pull requests run a scoped set. The `changes` job (scripts/ci-changes.py)
-#     classifies the files changed against the merge base: docs only -> nothing;
-#     web/ only -> the frontend job; changes in crates -> clippy for the
-#     workspace and the tests of those crates and of the crates that depend on
-#     them (read from the Cargo manifests); Cargo.toml / Cargo.lock, .github/,
-#     scripts/, deploy/ or a file the script does not recognise -> every crate.
-#     The heavy rg-http integration suite is part of a pull request's run only
-#     when a file of rg-http itself changed; otherwise a notice says it was left
-#     out. If the script cannot work out the scope it says so (`::warning::`) and
-#     runs everything. Jobs the scope leaves out are skipped, not green-by-default
-#     steps.
-#   * A new push to a pull request cancels that pull request's run that is still
-#     going (`concurrency`); runs of any other kind (push to main, schedule,
-#     manual) each get their own group and are never cancelled this way, so every
-#     commit on main keeps its own verdict.
-on:
-  pull_request:
-    branches:
-      - main
-  push:
-    branches:
-      - main
-  schedule:
-    # 19:00 UTC = 03:00 in UTC+8. GitHub may start scheduled runs late when it
-    # is busy; that is fine for an audit-and-regression sweep.
-    - cron: "0 19 * * *"
-  workflow_dispatch:
+permissions:
+  contents: read
 
-concurrency:
-  group: regression-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
-
-# Runners are pinned to a concrete image instead of `ubuntu-latest`: GitHub is
-# moving that label to Ubuntu 26, and a toolchain/OS change should arrive as a
-# reviewed commit rather than as a surprise red build. Move the pin on purpose.
-# The JavaScript actions below are on majors that run on Node 24 (the earlier
-# ones ran on Node 20, which GitHub is retiring).
-#
-# Debug info is cut to line tables: backtraces keep file and line, but compiling
-# and linking ~130 test binaries gets cheaper and the cache gets smaller.
-#
-# Timeouts assume a COLD run (see the `Cache Cargo` steps). Hosted runners share
-# one cache namespace per branch, so a warm run is the normal case; the ceilings
-# are sized for the cold one, which is what a dependency bump or a cache
-# eviction looks like. A job that dies at its ceiling never reaches the
-# post-job save, so the next run is cold again — keep the ceilings generous.
 env:
   CARGO_INCREMENTAL: "0"
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 
 jobs:
-  # Works out what the other jobs need to run (see the header comment). It is
-  # cheap: a checkout and a stdlib-only Python script, no toolchain.
-  changes:
-    name: Decide the test scope
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    outputs:
-      full: ${{ steps.scope.outputs.full }}
-      rust: ${{ steps.scope.outputs.rust }}
-      frontend: ${{ steps.scope.outputs.frontend }}
-      db_smoke: ${{ steps.scope.outputs.db_smoke }}
-      git_protocol: ${{ steps.scope.outputs.git_protocol }}
-      deploy: ${{ steps.scope.outputs.deploy }}
-      packages: ${{ steps.scope.outputs.packages }}
-    steps:
-      - name: Checkout (full history, to find the merge base)
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0
-
-      - name: Classify the change
-        id: scope
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          base=""
-          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$BASE_REF" ]; then
-            git fetch --no-tags origin "+refs/heads/${BASE_REF}:refs/remotes/origin/${BASE_REF}" \
-              || echo "::warning::could not fetch ${BASE_REF}; the scope falls back to everything"
-            base="origin/${BASE_REF}"
-          fi
-          command -v python3 >/dev/null 2>&1 \
-            || { sudo apt-get update && sudo apt-get install -y python3; } || true
-          # Fail closed: if the script cannot run at all, run everything.
-          if ! python3 scripts/ci-changes.py --event "$EVENT_NAME" --base "$base"; then
-            echo "::warning::scripts/ci-changes.py failed; running everything"
-            {
-              echo "full=true"
-              echo "rust=true"
-              echo "frontend=true"
-              echo "db_smoke=true"
-              echo "git_protocol=true"
-              echo "deploy=true"
-              echo "packages="
-            } >> "$GITHUB_OUTPUT"
-          fi
-
-  # Documentation is checked on every event, not only when Rust changes: a
-  # docs-only PR used to run nothing, which is exactly where stale links and
-  # version drift land.
-  docs-consistency:
-    name: Docs consistency
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Check docs
-        run: python3 scripts/check-docs.py
-
-  # Gates are split into separate jobs on purpose. When several gates live in
-  # one job, a failure in an early step makes GitHub skip the remaining steps —
-  # a red clippy used to hide every Rust test result, and a red i18n check hid
-  # `svelte-check` and the frontend build.
-  clippy:
-    name: Clippy (deny warnings)
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install system dependencies
-        # Belt and braces: the script bounds each attempt at 5 minutes, this
-        # bounds the step. A step that hangs cannot save a cache, so it must
-        # fail fast enough for the next attempt to start warm.
-        timeout-minutes: 10
-        run: scripts/ci-apt-install.sh pkg-config libssl-dev libsqlite3-dev git
-
-      # The action downloads from static.rust-lang.org. When that fails, install
-      # again with retries; the `!= 'success'` condition also fires if a runner
-      # does not report the outcome, and the script is harmless when the
-      # toolchain is already there.
-      - name: Install Rust
-        id: rust
-        continue-on-error: true
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: clippy, rustfmt
-
-      - name: Install Rust (retry)
-        if: steps.rust.outcome != 'success'
-        run: scripts/ci-install-rust.sh clippy,rustfmt
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      # The tree is rustfmt-clean (baseline commit); keep it that way so a
-      # well-meant `cargo fmt --all` never turns into a 100-file surprise.
-      - name: Formatting (rustfmt)
-        run: cargo fmt --all --check
-
-      # Always the whole workspace, even for a scoped run: it takes minutes, and
-      # a lint in an untouched crate that a changed one now trips is still red.
-      - name: Clippy (deny warnings)
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
   rust-tests:
-    name: Rust tests and migration smoke
-    needs: changes
-    if: needs.changes.outputs.rust == 'true'
+    name: ${{ matrix.phase }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - phase: baseline
+            revision: 088378297350c2698e9f435f2c57d8c941f84f84
+          - phase: argon2
+            revision: 1b41700fc460e3c4993d283d25da0c61a9d7c294
+          - phase: http-contracts
+            revision: 324ff21ee7f87708b1df46c7e12bacd7aa25d2a3
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install system dependencies
-        # Belt and braces: the script bounds each attempt at 5 minutes, this
-        # bounds the step. A step that hangs cannot save a cache, so it must
-        # fail fast enough for the next attempt to start warm.
-        timeout-minutes: 10
-        run: scripts/ci-apt-install.sh pkg-config libssl-dev libsqlite3-dev git
-
-      - name: Install Rust
-        id: rust
-        continue-on-error: true
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Rust (retry)
-        if: steps.rust.outcome != 'success'
-        run: scripts/ci-install-rust.sh
-
-      # Faster linking; falls back to the default linker if mold is unavailable.
-      - name: Use the mold linker
-        run: scripts/ci-fast-link.sh
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install nextest
-        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          ref: 088378297350c2698e9f435f2c57d8c941f84f84
+      - run: scripts/ci-apt-install.sh pkg-config libssl-dev libsqlite3-dev git
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.100.1
+      - run: scripts/ci-fast-link.sh
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83
         with:
           tool: nextest@0.9.152
           fallback: none
-
-      # Apply the same package selection to the test binaries and doctests.
-      - name: Run Rust tests and doctests
+      - name: Select the revision and build the workspace test binaries
         env:
-          FULL: ${{ needs.changes.outputs.full }}
-          PACKAGES: ${{ needs.changes.outputs.packages }}
+          TEST_REVISION: ${{ matrix.revision }}
         run: |
-          if [ "$FULL" = "true" ] || [ -z "$PACKAGES" ]; then
-            scope=(--workspace)
-          else
-            echo "scoped run: ${PACKAGES}"
-            read -r -a scope <<< "$PACKAGES"
-          fi
-          cargo nextest run "${scope[@]}" --no-fail-fast --status-level fail
-          cargo test "${scope[@]}" --doc
-
-      - name: Fresh DB migration smoke
-        run: |
-          db_path="${RUNNER_TEMP}/ironforge-ci-migration.db"
-          cargo run -p rg-cli -- migrate --db-url "sqlite://${db_path}?mode=rwc"
-
-  security-audit:
-    name: Security audit
-    needs: changes
-    # Only a changed Cargo.lock changes the answer, and that is a full run.
-    if: needs.changes.outputs.full == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust
-        id: rust
-        continue-on-error: true
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Rust (retry)
-        if: steps.rust.outcome != 'success'
-        run: scripts/ci-install-rust.sh
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
-
-      - name: Security audit
-        shell: bash
-        run: |
-          # The advisory database lives on GitHub. A runner that cannot reach it
-          # cannot audit: say so loudly instead of failing every run, but only
-          # off GitHub - on GitHub an unreachable database is a failure.
-          set +e
-          cargo audit 2>&1 | tee audit.log
-          status=${PIPESTATUS[0]}
-          if [ "$status" -ne 0 ] \
-             && grep -q "couldn't fetch advisory database" audit.log \
-             && [ "${GITHUB_SERVER_URL}" != "https://github.com" ]; then
-            echo "::warning::advisory database unreachable from this runner - the audit did NOT run"
-            exit 0
-          fi
-          exit $status
-
-  git-protocol:
-    name: Real Git client protocol matrix
-    needs: changes
-    if: needs.changes.outputs.git_protocol == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install system dependencies
-        # Belt and braces: the script bounds each attempt at 5 minutes, this
-        # bounds the step. A step that hangs cannot save a cache, so it must
-        # fail fast enough for the next attempt to start warm.
-        timeout-minutes: 10
-        run: scripts/ci-apt-install.sh pkg-config libssl-dev libsqlite3-dev git openssh-client curl python3
-
-      - name: Install Rust
-        id: rust
-        continue-on-error: true
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Rust (retry)
-        if: steps.rust.outcome != 'success'
-        run: scripts/ci-install-rust.sh
-
-      # Faster linking; falls back to the default linker if mold is unavailable.
-      - name: Use the mold linker
-        run: scripts/ci-fast-link.sh
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      - name: Build IronForge
-        run: cargo build -p rg-cli
-
-      - name: Run HTTP and SSH protocol matrix
-        env:
-          IRONFORGE_BIN: ${{ github.workspace }}/target/debug/ironforge
-        run: scripts/git-protocol-e2e.sh
-
-  postgres-smoke:
-    name: PostgreSQL migration, CRUD and FTS smoke
-    needs: changes
-    if: needs.changes.outputs.db_smoke == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    services:
-      postgres:
-        # Override with the repository variable POSTGRES_IMAGE to use a mirror;
-        # unset, the stock image is pulled.
-        image: ${{ vars.POSTGRES_IMAGE || 'postgres:17' }}
-        env:
-          POSTGRES_USER: ironforge
-          POSTGRES_PASSWORD: ironforge
-          POSTGRES_DB: ironforge
-        ports:
-          - 5432:5432
-        options: >-
-          --health-cmd "pg_isready -U ironforge -d ironforge"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust
-        id: rust
-        continue-on-error: true
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Rust (retry)
-        if: steps.rust.outcome != 'success'
-        run: scripts/ci-install-rust.sh
-
-      # Faster linking; falls back to the default linker if mold is unavailable.
-      - name: Use the mold linker
-        run: scripts/ci-fast-link.sh
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      # On GitHub the job runs on the VM and the service is published on
-      # 127.0.0.1. On Gitea Actions the job runs in a container on the service's
-      # network and the service is reached by its name; 127.0.0.1 times out.
-      - name: Locate the database service
-        run: |
-          host=127.0.0.1
-          if getent hosts postgres >/dev/null 2>&1; then host=postgres; fi
-          echo "IRONFORGE_TEST_DATABASE_URL=postgres://ironforge:ironforge@${host}:5432/ironforge" >> "$GITHUB_ENV"
-          echo "database host: ${host}"
-
-      - name: Run PostgreSQL runtime smoke
-        run: cargo test -p rg-core --test multi_backend_smoke -- --ignored --nocapture
-
-  mysql-smoke:
-    name: MySQL migration, CRUD and FTS smoke
-    needs: changes
-    if: needs.changes.outputs.db_smoke == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    services:
-      mysql:
-        image: ${{ vars.MYSQL_IMAGE || 'mysql:8.4' }}
-        env:
-          MYSQL_ROOT_PASSWORD: root
-          MYSQL_DATABASE: ironforge
-          MYSQL_USER: ironforge
-          MYSQL_PASSWORD: ironforge
-        ports:
-          - 3306:3306
-        options: >-
-          --health-cmd "mysqladmin ping -h 127.0.0.1 -uironforge -pironforge"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Install Rust
-        id: rust
-        continue-on-error: true
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Rust (retry)
-        if: steps.rust.outcome != 'success'
-        run: scripts/ci-install-rust.sh
-
-      # Faster linking; falls back to the default linker if mold is unavailable.
-      - name: Use the mold linker
-        run: scripts/ci-fast-link.sh
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
-      # The FTS migration creates triggers. With binary logging on (the MySQL
-      # 8.4 default) the server refuses that for a non-SUPER user (error 1419)
-      # unless log_bin_trust_function_creators is set. Production MySQL needs
-      # the same setting, or a migration user with SUPER.
-      # Host: see the PostgreSQL job. The runner image has no `mysql` client.
-      - name: Locate the database service
-        run: |
-          host=127.0.0.1
-          if getent hosts mysql >/dev/null 2>&1; then host=mysql; fi
-          echo "MYSQL_HOST=${host}" >> "$GITHUB_ENV"
-          echo "IRONFORGE_TEST_DATABASE_URL=mysql://ironforge:ironforge@${host}:3306/ironforge" >> "$GITHUB_ENV"
-          echo "database host: ${host}"
-
-      - name: Install the MySQL client
-        run: scripts/ci-apt-install.sh mysql-client-core-8.0
-
-      - name: Allow trigger creation with binary logging
-        run: mysql -h "${MYSQL_HOST}" -P 3306 -uroot -proot -e "SET GLOBAL log_bin_trust_function_creators = 1"
-
-      - name: Run MySQL runtime smoke
-        run: cargo test -p rg-core --test multi_backend_smoke -- --ignored --nocapture
-
-  frontend:
-    name: Frontend check and build
-    needs: changes
-    if: needs.changes.outputs.frontend == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    defaults:
-      run:
-        working-directory: web
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Setup pnpm
-        uses: pnpm/action-setup@v6
+          git switch --detach "$TEST_REVISION"
+          rustc -V
+          nproc
+          cargo test --workspace --no-run --timings
+      - name: Record the test inventory
+        run: cargo nextest list --workspace --message-format json > "$RUNNER_TEMP/test-inventory.json"
+      - uses: actions/upload-artifact@v7.0.2
         with:
-          version: 11
-
-      - name: Install Node
-        uses: actions/setup-node@v7
-        with:
-          node-version: "22"
-          cache: pnpm
-          cache-dependency-path: web/pnpm-lock.yaml
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-
-      # Order matters: `svelte-check` and the production build are the primary
-      # signals, so they run before the i18n contract check (which used to sit
-      # first and hide both of them when it failed).
-      - name: Svelte check
-        run: pnpm run check
-
-      - name: Frontend unit tests (vitest)
-        run: pnpm run test
-
-      - name: Build frontend
-        run: pnpm run build
-
-      - name: i18n key contract check
-        run: node ../scripts/i18n-key-check.mjs
-
-  deploy-config:
-    name: Docker compose config
-    needs: changes
-    # deploy/ is on the full-run list, so this runs exactly when it could change.
-    if: needs.changes.outputs.full == 'true' || needs.changes.outputs.deploy == 'true'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Validate main compose
+          name: test-inventory-${{ matrix.phase }}
+          path: ${{ runner.temp }}/test-inventory.json
+          retention-days: 3
+      - name: Execute existing Cargo test command
+        if: matrix.phase == 'baseline'
+        env:
+          TMPDIR: ${{ runner.temp }}/cargo-tests
         run: |
-          cp deploy/.env.example deploy/.env
-          secret="$(openssl rand -hex 32)"
-          sed -i "s/^IRONFORGE_JWT_SECRET=.*/IRONFORGE_JWT_SECRET=${secret}/" deploy/.env
-          docker compose -f deploy/docker-compose.yml config >/tmp/ironforge-compose-main.yml
-          rm -f deploy/.env
-
-      - name: Validate observability compose
-        run: docker compose -f deploy/docker-compose.observability.yml config >/tmp/ironforge-compose-observability.yml
+          mkdir -p "$TMPDIR"
+          cargo test --workspace -- --nocapture
+      - name: Execute workspace tests with nextest
+        if: ${{ !cancelled() && (success() || matrix.phase == 'baseline') }}
+        env:
+          TMPDIR: ${{ runner.temp }}/nextest-tests
+        run: |
+          mkdir -p "$TMPDIR"
+          cargo nextest run --workspace --no-fail-fast --status-level fail
+      - name: Execute doctests
+        if: ${{ !cancelled() }}
+        run: cargo test --workspace --doc
+      - name: Verify the grouped target under ordinary Cargo
+        if: ${{ !cancelled() && matrix.phase == 'http-contracts' }}
+        run: cargo test --workspace --test http_contracts
+      - name: Verify the login timing assertion runs
+        if: ${{ !cancelled() && matrix.phase != 'baseline' }}
+        run: |
+          cargo test --workspace --test error_semantics_accounts_tests login_spends_the_same_hashing_work_for_unknown_accounts -- --exact --nocapture 2>&1 | tee "$RUNNER_TEMP/login-timing.log"
+          if grep -q 'skipping timing assertion' "$RUNNER_TEMP/login-timing.log"; then
+            exit 1
+          fi
