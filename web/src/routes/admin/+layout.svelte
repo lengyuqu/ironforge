@@ -32,6 +32,7 @@
     { path: '/admin/orgs', label: t('admin.orgs.title'), icon: 'building' },
     { path: '/admin/repos', label: t('admin.repositories.title'), icon: 'folder' },
     { path: '/admin/packages', label: t('admin.packages.title'), icon: 'package' },
+    { path: '/admin/webhooks', label: t('settings.webhooks.title'), icon: 'bell' },
     { path: '/admin/audit', label: t('admin.audit.title'), icon: 'clipboard' },
     { path: '/admin/login-attempts', label: t('admin.login_attempts.title'), icon: 'clock' },
     { path: '/admin/runners', label: t('admin.runners.title'), icon: 'cpu' },
@@ -48,7 +49,7 @@
           <a
             href={item.path}
             class="nav-item"
-            class:active={currentPath === item.path}
+            class:active={currentPath === item.path || (item.path === '/admin/webhooks' && currentPath.startsWith('/admin/webhooks/'))}
             aria-current={currentPath === item.path ? 'page' : undefined}
           >
             <span class="nav-icon"><Icon name={item.icon} size={16} /></span>

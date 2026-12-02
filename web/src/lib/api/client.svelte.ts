@@ -31,7 +31,6 @@ export { notifications, type NotificationItem } from './notifications';
 export { orgs } from './orgs';
 export { branchProtections, type BranchProtectionPayload, type BranchProtectionRule } from './branchProtections';
 export { mirrors, type MirrorPayload, type RepositoryMirror } from './mirrors';
-export { webhooks, type RepositoryWebhook, type WebhookDelivery, type WebhookPayload } from './webhooks';
 export { imports, type ImportTask, type StartImportPayload } from './imports';
 export { milestones, type CreateMilestoneInput, type Milestone, type UpdateMilestoneInput } from './milestones';
 export { tokens, type AccessToken, type CreatedToken } from './tokens';

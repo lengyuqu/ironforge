@@ -411,7 +411,13 @@ pub async fn list_public_by_org_paginated(
 
 /// Create a new repo.
 pub async fn create(db: &DatabaseConnection, model: RepoActiveModel) -> Result<Repo> {
-    model.insert(db).await.context("db: create repo")
+    let tx = db.begin().await.context("db: begin repository creation")?;
+    let repo = model.insert(&tx).await.context("db: create repo")?;
+    super::scoped_webhook_ops::copy_defaults(&tx, repo.id).await?;
+    tx.commit()
+        .await
+        .context("db: commit repository creation")?;
+    Ok(repo)
 }
 
 /// Delete a repo by id.

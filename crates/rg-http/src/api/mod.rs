@@ -77,6 +77,7 @@ pub mod repo_pick;
 pub mod repos;
 pub mod reviews;
 pub mod runners;
+pub mod scoped_webhooks;
 pub mod search;
 pub mod skills;
 pub mod ssh_keys;

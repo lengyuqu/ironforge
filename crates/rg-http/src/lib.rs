@@ -1639,6 +1639,26 @@ fn build_routes(
             delete(api::orgs::remove_org_member),
         )
         .route(
+            "/orgs/{org}/hooks",
+            get(api::scoped_webhooks::list).post(api::scoped_webhooks::create),
+        )
+        .route(
+            "/orgs/{org}/hooks/{id}",
+            get(api::scoped_webhooks::get).patch(api::scoped_webhooks::update).delete(api::scoped_webhooks::remove),
+        )
+        .route(
+            "/orgs/{org}/hooks/{id}/test",
+            post(api::scoped_webhooks::test_delivery),
+        )
+        .route(
+            "/orgs/{org}/hooks/{id}/deliveries",
+            get(api::scoped_webhooks::deliveries),
+        )
+        .route(
+            "/orgs/{org}/hooks/{id}/deliveries/{delivery_id}/redeliver",
+            post(api::scoped_webhooks::redeliver),
+        )
+        .route(
             "/orgs/{name}/teams",
             get(api::orgs::list_org_teams).post(api::orgs::create_team),
         )
@@ -1999,6 +2019,26 @@ fn build_routes(
             get(api::audit::list_login_attempts),
         )
         // Admin instance settings
+        .route(
+            "/admin/hooks/{kind}",
+            get(api::scoped_webhooks::list).post(api::scoped_webhooks::create),
+        )
+        .route(
+            "/admin/hooks/{kind}/{id}",
+            get(api::scoped_webhooks::get).patch(api::scoped_webhooks::update).delete(api::scoped_webhooks::remove),
+        )
+        .route(
+            "/admin/hooks/{kind}/{id}/test",
+            post(api::scoped_webhooks::test_delivery),
+        )
+        .route(
+            "/admin/hooks/{kind}/{id}/deliveries",
+            get(api::scoped_webhooks::deliveries),
+        )
+        .route(
+            "/admin/hooks/{kind}/{id}/deliveries/{delivery_id}/redeliver",
+            post(api::scoped_webhooks::redeliver),
+        )
         .route(
             "/admin/settings",
             get(api::admin::get_settings).patch(api::admin::update_settings),

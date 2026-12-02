@@ -5,3 +5,5 @@
 pub mod channel;
 pub mod outbox;
 pub mod service;
+
+pub mod scopes;
