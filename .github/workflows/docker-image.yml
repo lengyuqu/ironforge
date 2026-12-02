@@ -1,149 +1,114 @@
-name: Docker Image
+name: Docker release cache validation
+on: workflow_dispatch
 
-# Builds the runtime image from the root Dockerfile and publishes it to GHCR.
-# Not part of the regression gates: a full release build is slow, so it runs on
-# demand (Actions tab -> "Docker Image" -> Run workflow) and for `v*` tags.
-on:
-  workflow_dispatch:
-  push:
-    tags:
-      - "v*"
+permissions:
+  contents: read
 
-env:
-  IMAGE: ghcr.io/${{ github.repository }}
+defaults:
+  run:
+    shell: bash
 
 jobs:
-  # One native runner per architecture. Emulating arm64 under QEMU would turn
-  # the Rust release build from minutes into hours.
-  build:
-    name: Build ${{ matrix.platform }}
+  validate:
+    name: Validate ${{ matrix.arch }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: linux/amd64
-            arch: amd64
+          - arch: amd64
             runner: ubuntu-24.04
-          - platform: linux/arm64
-            arch: arm64
+          - arch: arm64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
-    permissions:
-      contents: read
-      packages: write
+    timeout-minutes: 75
+    services:
+      registry:
+        image: registry:3
+        ports:
+          - 5000:5000
+    env:
+      PLATFORM: linux/${{ matrix.arch }}
+      CACHE_REF: 127.0.0.1:5000/ironforge:buildcache-${{ matrix.arch }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7
-
-      - name: Set up Buildx
+      - uses: actions/checkout@v7
+        with:
+          ref: e6632c7440cbbfb5dd761da4ae70c50acf2c0d7a
+      - name: Start the first builder
+        id: buildx
         uses: docker/setup-buildx-action@v4.4.1
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4.7.0
         with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push by digest
-        id: build
-        uses: docker/build-push-action@v7.4.0
-        with:
-          context: .
-          platforms: ${{ matrix.platform }}
-          build-args: |
-            IRONFORGE_BUILD_COMMIT=${{ github.sha }}
-            IRONFORGE_BUILD_DIRTY=false
-          labels: |
-            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
-            org.opencontainers.image.revision=${{ github.sha }}
-          outputs: type=image,name=${{ env.IMAGE }},push-by-digest=true,name-canonical=true,push=true
-          # The registry references are shared across release tags.
-          cache-from: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }}
-          cache-to: type=registry,ref=${{ env.IMAGE }}:buildcache-${{ matrix.arch }},mode=max,ignore-error=true
-
-      - name: Verify image build metadata
+          driver-opts: network=host
+          buildkitd-config-inline: |
+            [registry."127.0.0.1:5000"]
+              http = true
+      - name: Build release dependencies and export to the loopback registry
         env:
-          IMAGE_DIGEST: ${{ steps.build.outputs.digest }}
+          BUILDER: ${{ steps.buildx.outputs.name }}
         run: |
-          set -euo pipefail
-          IRONFORGE_JWT_SECRET=$(openssl rand -hex 32)
-          export IRONFORGE_JWT_SECRET
-          container=$(docker run --detach --rm --publish 127.0.0.1::8080 \
-            --tmpfs /data:rw,exec,mode=1777 --env IRONFORGE_JWT_SECRET "${IMAGE}@${IMAGE_DIGEST}")
-          trap 'docker stop --time 2 "$container" >/dev/null 2>&1 || true' EXIT
-          base_url="http://$(docker port "$container" 8080/tcp)"
-          curl --fail --silent --show-error --retry 20 --retry-all-errors --retry-delay 1 \
-            --retry-max-time 25 --max-time 3 "$base_url/health" >/dev/null
+          curl --fail --silent --show-error --retry 12 --retry-all-errors http://127.0.0.1:5000/v2/
+          docker buildx build --builder "$BUILDER" --platform "$PLATFORM" \
+            --target rust-deps --output type=cacheonly --progress plain \
+            --cache-to "type=registry,ref=$CACHE_REF,mode=max" .
+      - name: Verify a new builder reuses the cache after a release-only version bump
+        run: |
+          cat > "$RUNNER_TEMP/cache-test-buildkit.toml" <<'EOF'
+          [registry."127.0.0.1:5000"]
+            http = true
+          EOF
+          docker buildx create --name cache-importer --driver docker-container \
+            --driver-opt network=host --buildkitd-config "$RUNNER_TEMP/cache-test-buildkit.toml" --bootstrap
+          trap 'docker buildx rm cache-importer' EXIT
+          bump="$RUNNER_TEMP/version-bump"
+          mkdir -p "$bump"
+          git archive HEAD | tar xf - -C "$bump"
+          python3 - "$bump" <<'PY'
+          import re
+          import sys
+          import tomllib
+          from pathlib import Path
 
+          root = Path(sys.argv[1])
+          lockfile = root / "Cargo.lock"
+          lock = lockfile.read_text()
+          for manifest in sorted(root.glob("crates/*/Cargo.toml")):
+              original = manifest.read_text()
+              package = tomllib.loads(original)["package"]
+              old = package["version"]
+              new = "0.5.4"
+              assert old != new
+              updated, count = re.subn(rf'^version = "{re.escape(old)}"$', f'version = "{new}"',
+                                       original, count=1, flags=re.MULTILINE)
+              assert count == 1, manifest
+              manifest.write_text(updated)
+              lock, count = re.subn(rf'^name = "{re.escape(package["name"])}"\nversion = "{re.escape(old)}"$',
+                                    f'name = "{package["name"]}"\nversion = "{new}"',
+                                    lock, flags=re.MULTILINE)
+              assert count == 1, manifest
+          lockfile.write_text(lock)
+          PY
+          docker buildx build --builder cache-importer --platform "$PLATFORM" \
+            --target rust-deps --output type=cacheonly --progress plain \
+            --cache-from "type=registry,ref=$CACHE_REF" "$bump" 2>&1 | tee "$RUNNER_TEMP/cache-import.log"
+          awk '/\[rust-deps [^]]+\] RUN cargo chef cook/ {step=$1} $1==step && $2=="CACHED" {hit=1} END {exit !hit}' \
+            "$RUNNER_TEMP/cache-import.log"
+      - name: Build and verify the native runtime image
+        env:
+          BUILDER: ${{ steps.buildx.outputs.name }}
+        run: |
+          revision=$(git rev-parse HEAD)
+          docker buildx build --builder "$BUILDER" --platform "$PLATFORM" --load \
+            --progress plain --tag ironforge:cache-validation \
+            --build-arg "IRONFORGE_BUILD_COMMIT=$revision" --build-arg IRONFORGE_BUILD_DIRTY=false .
+          key=$(openssl rand -hex 32)
+          container=$(docker run --detach --rm --publish 127.0.0.1::8080 \
+            --env "IRONFORGE_JWT_SECRET=$key" --tmpfs /data:rw,exec,mode=1777 ironforge:cache-validation)
+          trap 'docker stop --time 2 "$container" >/dev/null 2>&1 || true' EXIT
+          url="http://$(docker port "$container" 8080/tcp)"
+          curl --fail --silent --show-error --retry 20 --retry-all-errors --max-time 3 "$url/health" >/dev/null
           registration=$(jq -nc --arg password "Verify-7!$(openssl rand -hex 24)" \
             '{username:"imagecheck",email:"imagecheck@example.invalid",password:$password}')
           token=$(curl --fail --silent --show-error --max-time 10 --json @- \
-            "$base_url/api/v1/users/register" <<< "$registration" | jq -er '.token')
+            "$url/api/v1/users/register" <<< "$registration" | jq -er '.token')
           curl --fail --silent --show-error --max-time 10 --header @- \
-            "$base_url/api/v1/collaboration/capabilities" <<< "Authorization: Bearer $token" |
-            jq -e --arg commit "$GITHUB_SHA" '{build_commit, build_dirty} |
-              if . == {build_commit: $commit, build_dirty: false} then .
-              else error("unexpected build metadata: \(.)") end'
-
-      - name: Export digest
-        run: |
-          mkdir -p "${RUNNER_TEMP}/digests"
-          digest="${{ steps.build.outputs.digest }}"
-          touch "${RUNNER_TEMP}/digests/${digest#sha256:}"
-
-      - name: Upload digest
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: digests-${{ matrix.runner }}
-          path: ${{ runner.temp }}/digests/*
-          if-no-files-found: error
-          retention-days: 1
-
-  # Stitch the per-architecture images into one multi-arch tag.
-  merge:
-    name: Publish manifest
-    needs: build
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Download digests
-        uses: actions/download-artifact@v8.0.2
-        with:
-          path: ${{ runner.temp }}/digests
-          pattern: digests-*
-          merge-multiple: true
-
-      - name: Set up Buildx
-        uses: docker/setup-buildx-action@v4.4.1
-
-      - name: Image tags
-        id: meta
-        uses: docker/metadata-action@v6.2.0
-        with:
-          images: ${{ env.IMAGE }}
-          tags: |
-            type=raw,value=latest
-            type=sha
-            type=ref,event=tag
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v4.7.0
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Create manifest list
-        working-directory: ${{ runner.temp }}/digests
-        run: |
-          docker buildx imagetools create \
-            $(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON") \
-            $(printf "${IMAGE}@sha256:%s " *)
-
-      - name: Inspect
-        run: docker buildx imagetools inspect "${IMAGE}:latest"
+            "$url/api/v1/collaboration/capabilities" <<< "Authorization: Bearer $token" |
+            jq -e --arg commit "$revision" '.build_commit == $commit and .build_dirty == false'
