@@ -205,7 +205,7 @@ jobs:
 
       # Faster linking; falls back to the default linker if mold is unavailable.
       - name: Use the mold linker
-        run: scripts/ci-fast-link.sh
+        run: scripts/ci-fast-link.sh --reuse-index
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -239,7 +239,7 @@ jobs:
   security-audit:
     name: Security audit
     needs: changes
-    # Only a changed Cargo.lock changes the answer, and that is a full run.
+    # Audit the lockfile on full runs, including the scheduled advisory sweep.
     if: needs.changes.outputs.full == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
@@ -247,20 +247,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - name: Install Rust
-        id: rust
-        continue-on-error: true
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Install Rust (retry)
-        if: steps.rust.outcome != 'success'
-        run: scripts/ci-install-rust.sh
-
-      - name: Cache Cargo
-        uses: Swatinem/rust-cache@v2
-
       - name: Install cargo-audit
-        run: cargo install cargo-audit --locked
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: cargo-audit@0.22.2
+          fallback: none
 
       - name: Security audit
         shell: bash
@@ -307,7 +298,7 @@ jobs:
 
       # Faster linking; falls back to the default linker if mold is unavailable.
       - name: Use the mold linker
-        run: scripts/ci-fast-link.sh
+        run: scripts/ci-fast-link.sh --reuse-index
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
@@ -361,6 +352,9 @@ jobs:
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          # Both backends compile the same test target and use separate databases.
+          shared-key: db-smoke
 
       # On GitHub the job runs on the VM and the service is published on
       # 127.0.0.1. On Gitea Actions the job runs in a container on the service's
@@ -415,6 +409,9 @@ jobs:
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
+        with:
+          # Both backends compile the same test target and use separate databases.
+          shared-key: db-smoke
 
       # The FTS migration creates triggers. With binary logging on (the MySQL
       # 8.4 default) the server refuses that for a non-SUPER user (error 1419)

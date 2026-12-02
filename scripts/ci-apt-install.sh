@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # apt-get update + install with retries, for CI runners with flaky mirrors.
 #
-#   scripts/ci-apt-install.sh package...
+#   scripts/ci-apt-install.sh [--reuse-index] package...
 #
 # `Acquire::Retries` retries single downloads; the outer retry covers a mirror
 # that is unreachable for longer than that.
@@ -12,7 +12,12 @@
 # same symptom when an IPv6 route exists but goes nowhere.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
-[ "$#" -gt 0 ] || { echo "usage: $0 package..." >&2; exit 2; }
+refresh_index=true
+if [ "${1:-}" = "--reuse-index" ]; then
+  refresh_index=false
+  shift
+fi
+[ "$#" -gt 0 ] || { echo "usage: $0 [--reuse-index] package..." >&2; exit 2; }
 export DEBIAN_FRONTEND=noninteractive
 apt_opts=(
   -o Acquire::Retries=5
@@ -21,5 +26,7 @@ apt_opts=(
   -o Acquire::ForceIPv4=true
 )
 # One attempt gets 5 minutes; four attempts plus backoff stays under 25.
-"$here/ci-retry.sh" -t 300 -- sudo apt-get "${apt_opts[@]}" update
+if [ "$refresh_index" = true ]; then
+  "$here/ci-retry.sh" -t 300 -- sudo apt-get "${apt_opts[@]}" update
+fi
 "$here/ci-retry.sh" -t 300 -- sudo apt-get "${apt_opts[@]}" install -y "$@"

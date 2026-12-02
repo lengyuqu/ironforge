@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Use the mold linker for the rest of the job when it can be installed and works.
 #
-#   scripts/ci-fast-link.sh
+#   scripts/ci-fast-link.sh [--reuse-index]
 #
 # A workspace with ~130 integration-test binaries links a lot, and the default
 # GNU ld is slow at it. This is an optimisation, never a requirement: if mold
@@ -11,7 +11,7 @@ set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 
 if ! command -v mold >/dev/null 2>&1; then
-  "$here/ci-apt-install.sh" mold || { echo "::warning::mold could not be installed; using the default linker"; exit 0; }
+  "$here/ci-apt-install.sh" "$@" mold || { echo "::warning::mold could not be installed; using the default linker"; exit 0; }
 fi
 
 tmp="$(mktemp -d)"
