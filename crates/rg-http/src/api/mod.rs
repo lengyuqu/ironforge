@@ -74,6 +74,7 @@ pub mod repo_content;
 pub mod repo_events;
 pub mod repo_patch;
 pub mod repo_pick;
+pub mod repo_refs;
 pub mod repos;
 pub mod reviews;
 pub mod runners;

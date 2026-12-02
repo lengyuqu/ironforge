@@ -378,6 +378,10 @@ pub struct PaginatedRepoResponse {
         crate::api::repo_content::list_branches,
         crate::api::repo_content::delete_branch,
         crate::api::repo_content::list_tags,
+        crate::api::repo_refs::create_branch,
+        crate::api::repo_refs::rename_branch,
+        crate::api::repo_refs::create_tag,
+        crate::api::repo_refs::delete_tag,
         crate::api::repo_content::get_commit_signature,
         crate::api::repo_content::get_commit_diff,
         crate::api::repo_content::create_or_update_file,
@@ -517,6 +521,10 @@ pub struct PaginatedRepoResponse {
     components(
         schemas(
             crate::api::repos::UpdateRepoSettingsRequest,
+            crate::api::repo_refs::CreateReferenceRequest,
+            crate::api::repo_refs::RenameBranchRequest,
+            crate::api::repo_refs::DeleteTagRequest,
+            crate::api::repo_refs::ReferenceChange,
             crate::error::ErrorResponse,
             crate::error::ErrorBody,
             crate::api::ci::TriggerPipelineResponse,

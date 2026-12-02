@@ -628,6 +628,7 @@ async fn update_repo_settings_inner(
     rg_core::platform::validate_repo_path(name)
         .map_err(|e| AppError::bad_request(e.to_string()))?;
     let path = state.repo_root.join(format!("{storage_owner}/{name}.git"));
+    let _ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&path).await;
     // A retry is safe here: the lock statement has not changed a value or
     // performed any external action, and a failed transaction is rolled back.
     let txn = {

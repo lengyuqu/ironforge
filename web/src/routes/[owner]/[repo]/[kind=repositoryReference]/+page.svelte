@@ -7,6 +7,7 @@
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
+  import ReferenceForm from '$lib/components/repo/ReferenceForm.svelte';
   import { createT } from '$lib/i18n';
   import { getRepoContext } from '$lib/stores/repoContext.svelte';
   import { isLoggedIn } from '$lib/stores/auth.svelte';
@@ -32,8 +33,10 @@
   let error = $state('');
   let actionError = $state('');
   let deleting = $state<string | null>(null);
+  let manager = $state<{ previous?: string } | null>(null);
   const defaultBranch = $derived(repoContext?.repoInfo?.default_branch || refs.find((ref) => ref.is_default)?.name);
-  const canDelete = $derived(!showTags && isLoggedIn() && repoContext?.repoInfo?.viewer_can_write && Boolean(defaultBranch));
+  const canWrite = $derived(isLoggedIn() && Boolean(repoContext?.repoInfo?.viewer_can_write));
+  const canDeleteBranch = $derived(!showTags && canWrite && Boolean(defaultBranch));
 
   function isDefault(ref: Branch): boolean {
     return !showTags && (defaultBranch ? ref.name === defaultBranch : Boolean(ref.is_default));
@@ -50,6 +53,7 @@
     search = '';
     actionError = '';
     deleting = null;
+    manager = null;
     void loadRefs();
     return () => {
       latest.invalidate();
@@ -72,30 +76,37 @@
     }
   }
 
-  async function removeBranch(branch: string) {
-    if (!canDelete || deleting || branch === defaultBranch || !hasBranchDeletionRoute(branch)) return;
-    const scope = { owner, repo };
+  async function removeReference(name: string) {
+    if (!canWrite || deleting) return;
+    if (!showTags && (!canDeleteBranch || name === defaultBranch || !hasBranchDeletionRoute(name))) return;
+    const scope = { owner, repo, tag: showTags };
     const active = deletion.begin();
-    deleting = branch;
+    deleting = name;
     actionError = '';
     try {
-      const preview = await repos.previewBranchDeletion(scope.owner, scope.repo, branch, active.signal);
+      const preview = scope.tag
+        ? await repos.previewTagDeletion(scope.owner, scope.repo, name, active.signal)
+        : await repos.previewBranchDeletion(scope.owner, scope.repo, name, active.signal)
+          .then((result) => ({ dry_run: result.dry_run, name: result.would_delete?.branch, sha: result.would_delete?.sha }));
       if (!active()) return;
-      const sha = preview.would_delete?.sha;
-      if (preview.dry_run !== true || preview.would_delete?.branch !== branch || !sha || !isCommitRef(sha)) {
-        throw new Error(t('repo.refs.invalid_delete_preview'));
+      const sha = preview.sha;
+      if (preview.dry_run !== true || preview.name !== name || !sha || !isCommitRef(sha)) {
+        throw new Error(t(scope.tag ? 'repo.refs.invalid_change_preview' : 'repo.refs.invalid_delete_preview'));
       }
       const confirmed = await confirmDialog({
-        title: t('repo.refs.delete_branch'),
-        message: t('repo.refs.delete_branch_confirm', { branch, sha: sha.slice(0, 12) }),
+        title: t(scope.tag ? 'repo.refs.delete_tag' : 'repo.refs.delete_branch'),
+        message: scope.tag
+          ? t('repo.refs.delete_tag_confirm', { tag: name, sha: sha.slice(0, 12) })
+          : t('repo.refs.delete_branch_confirm', { branch: name, sha: sha.slice(0, 12) }),
         variant: 'danger',
       });
-      if (!confirmed || !active() || !canDelete || branch === defaultBranch) return;
-      await repos.deleteBranch(scope.owner, scope.repo, branch, sha);
+      if (!confirmed || !active() || !canWrite || (!scope.tag && name === defaultBranch)) return;
+      if (scope.tag) await repos.deleteTag(scope.owner, scope.repo, name, sha);
+      else await repos.deleteBranch(scope.owner, scope.repo, name, sha);
       if (active()) await loadRefs();
     } catch (e) {
       if (active()) actionError = e instanceof ApiError && e.reason === 'REF_ADVANCED'
-        ? t('repo.refs.branch_moved') : toErrorMessage(e);
+        ? t(scope.tag ? 'repo.refs.reference_moved' : 'repo.refs.branch_moved') : toErrorMessage(e);
     } finally {
       if (active()) deleting = null;
     }
@@ -109,8 +120,15 @@
 <section aria-labelledby="ref-title">
   <div class="ref-header">
     <h1 id="ref-title">{title}</h1>
-    <input type="search" bind:value={search} placeholder={t('repo.browser.search_refs')}
-      aria-label={t('repo.browser.search_refs')} />
+    <div class="ref-actions">
+      <input type="search" bind:value={search} placeholder={t('repo.browser.search_refs')}
+        aria-label={t('repo.browser.search_refs')} />
+      {#if canWrite}
+        <button type="button" class="btn-primary" disabled={deleting !== null} onclick={() => { manager = {}; }}>
+          {t(showTags ? 'repo.refs.create_tag' : 'repo.refs.create_branch')}
+        </button>
+      {/if}
+    </div>
   </div>
 
   <nav class="ref-tabs" aria-label={t('repo.refs.navigation')}>
@@ -153,14 +171,26 @@
                   {label}
                 </a>
               {/each}
+              {#if canWrite}
+                <button class="btn-outline btn-sm" type="button" disabled={deleting !== null}
+                  aria-label={t('repo.refs.delete_tag_named', { tag: ref.name })} onclick={() => removeReference(ref.name)}>
+                  {deleting === ref.name ? t('common.loading') : t('common.delete')}
+                </button>
+              {/if}
             {:else if !isDefault(ref)}
               <a href={buildBranchComparisonHref(owner, repo, defaultBranch, ref.name)}
                 class="btn-outline btn-sm" aria-label={t('pulls.compare.compare_named', { branch: ref.name })}>
                 {t('pulls.compare.short_action')}
               </a>
-              {#if canDelete && hasBranchDeletionRoute(ref.name)}
+              {#if canWrite}
                 <button class="btn-outline btn-sm" type="button" disabled={deleting !== null}
-                  aria-label={t('repo.refs.delete_branch_named', { branch: ref.name })} onclick={() => removeBranch(ref.name)}>
+                  aria-label={t('repo.refs.rename_branch_named', { branch: ref.name })} onclick={() => { manager = { previous: ref.name }; }}>
+                  {t('repo.refs.rename')}
+                </button>
+              {/if}
+              {#if canDeleteBranch && hasBranchDeletionRoute(ref.name)}
+                <button class="btn-outline btn-sm" type="button" disabled={deleting !== null}
+                  aria-label={t('repo.refs.delete_branch_named', { branch: ref.name })} onclick={() => removeReference(ref.name)}>
                   {deleting === ref.name ? t('common.loading') : t('common.delete')}
                 </button>
               {/if}
@@ -171,6 +201,15 @@
     </ul>
   {/if}
 </section>
+
+{#if manager && canWrite}
+  <ReferenceForm {owner} {repo} kind={showTags ? 'tag' : 'branch'} previous={manager.previous} {defaultBranch}
+    onClose={() => { manager = null; }} onSaved={() => {
+      manager = null;
+      search = '';
+      void loadRefs();
+    }} />
+{/if}
 
 <style>
   .ref-header, .ref-tabs, .ref-name, .ref-actions, li {
