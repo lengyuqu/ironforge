@@ -10,13 +10,18 @@
   let {
     log,
     onClose,
+    onFilterAccount,
   }: {
     log: AuditLogEntry;
     onClose: () => void;
+    onFilterAccount?: (field: 'user_id' | 'on_behalf_of_user_id', id: number) => void;
   } = $props();
 
   let fetchedDetail = $state<AuditLogEntry | null>(null);
   let detail = $derived(fetchedDetail ?? log);
+  const subjectName = $derived(
+    detail.user_ref?.owner_id === detail.on_behalf_of_user_id ? detail.user_ref?.owner_username : null,
+  );
   let detailLoading = $state(true);
   let detailError = $state('');
 
@@ -73,8 +78,31 @@
         {:else}
           {detail.user_id ? `#${detail.user_id}` : '—'}
         {/if}
+        {#if detail.user_ref?.kind === 'agent'}
+          <small class="actor-kind">{t('admin.audit.agent')}</small>
+        {/if}
+        {#if detail.user_id && onFilterAccount}
+          {@const actorId = detail.user_id}
+          <button type="button" class="btn-outline btn-sm" onclick={() => onFilterAccount?.('user_id', actorId)}>
+            {t('admin.audit.filter_actor')}
+          </button>
+        {/if}
       </span>
     </div>
+    {#if detail.on_behalf_of_user_id}
+      {@const id = detail.on_behalf_of_user_id}
+      <div class="detail-row">
+        <span class="detail-label">{t('admin.audit.subject')}</span>
+        <span class="detail-value">
+          {subjectName ? `${subjectName} (#${id})` : `#${id}`}
+          {#if onFilterAccount}
+            <button type="button" class="btn-outline btn-sm" onclick={() => onFilterAccount?.('on_behalf_of_user_id', id)}>
+              {t('admin.audit.filter_subject')}
+            </button>
+          {/if}
+        </span>
+      </div>
+    {/if}
     <div class="detail-row">
       <span class="detail-label">{t('admin.audit.fields.action')}</span>
       <span class="detail-value"><span class="action-badge surface" data-action={detail.action}>{detail.action}</span></span>
@@ -128,6 +156,8 @@
     flex-direction: column;
     gap: 0.25rem;
   }
+  .actor-kind, .detail-value button { margin-inline-start: 6px; }
+  .actor-kind { color: var(--text-secondary); }
 
   .action-badge {
     display: inline-block;

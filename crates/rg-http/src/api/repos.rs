@@ -4,9 +4,11 @@
 //! GET  /api/v1/repos/:owner       — list repos by owner (user or org)
 //! GET  /api/v1/repos/:owner/:name — get single repo
 
+use std::collections::HashMap;
+
 use axum::{
     extract::{Path, Query, State},
-    http::{HeaderMap, StatusCode},
+    http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
@@ -117,6 +119,9 @@ pub struct RepoResponse {
     pub updated_at: chrono::DateTime<chrono::Utc>,
     /// Opaque version of the editable settings, present on repository reads.
     pub settings_version: Option<String>,
+    /// The current viewer's repository write grant. Branch rules are evaluated on each write.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub viewer_can_write: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -367,7 +372,22 @@ pub async fn get_repo(
     Path((owner, name)): Path<(String, String)>,
 ) -> impl IntoResponse {
     match require_read(&state, &headers, &owner, &name).await {
-        Ok(repo) => (StatusCode::OK, Json(repo_with_settings_version(&repo))).into_response(),
+        Ok(repo) => {
+            let actor = super::auth::extract_user_id(&headers, &state.jwt_secret);
+            let can_write = rg_core::repo::service::can_write_repo(&state.db, &repo, actor)
+                .await
+                .unwrap_or_else(|error| {
+                    tracing::warn!(repo_id = repo.id, %error, "failed to read repository write grant");
+                    false
+                });
+            let mut response = repo_with_settings_version(&repo);
+            response["viewer_can_write"] = serde_json::json!(can_write);
+            (
+                [(header::CACHE_CONTROL, "private, no-store")],
+                Json(response),
+            )
+                .into_response()
+        }
         Err(e) => e.into_response(),
     }
 }
@@ -776,6 +796,27 @@ pub async fn get_starred_status(
     }
 }
 
+#[derive(serde::Serialize, ToSchema)]
+pub struct StargazerResponse {
+    id: i64,
+    user_id: i64,
+    repo_id: i64,
+    created_at: chrono::DateTime<chrono::Utc>,
+    username: Option<String>,
+}
+
+async fn participant_usernames(
+    db: &sea_orm::DatabaseConnection,
+    user_ids: impl Iterator<Item = i64>,
+) -> Result<HashMap<i64, String>, AppError> {
+    let ids: Vec<_> = user_ids.collect();
+    Ok(rg_db::ops::user_ops::find_by_ids(db, &ids)
+        .await?
+        .into_iter()
+        .map(|user| (user.id, user.username))
+        .collect())
+}
+
 /// GET /api/v1/repos/:owner/:name/stargazers
 #[utoipa::path(
     get,
@@ -784,10 +825,13 @@ pub async fn get_starred_status(
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
     ),
     responses(
-        (status = 200, description = "Success", body = serde_json::Value),
-        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 200, description = "Stargazers of a readable repository", body = PaginatedResponse<StargazerResponse>),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Repository is not readable by the viewer"),
     ),
 )]
 pub async fn get_stargazers(
@@ -805,18 +849,86 @@ pub async fn get_stargazers(
         Err(e) => return e.into_response(),
     };
 
-    match rg_core::repo::service::list_stargazers(&state.db, repo.id, offset, limit).await {
-        Ok((stargazers, total)) => (
-            StatusCode::OK,
-            Json(PaginatedResponse::new(
-                stargazers,
-                &pagination,
-                total as u64,
-            )),
-        )
-            .into_response(),
-        Err(e) => AppError::internal(e.to_string()).into_response(),
-    }
+    let (stargazers, total) =
+        match rg_core::repo::service::list_stargazers(&state.db, repo.id, offset, limit).await {
+            Ok(result) => result,
+            Err(error) => return AppError::from(error).into_response(),
+        };
+    let mut usernames =
+        match participant_usernames(&state.db, stargazers.iter().map(|star| star.user_id)).await {
+            Ok(usernames) => usernames,
+            Err(error) => return error.into_response(),
+        };
+    let rows = stargazers
+        .into_iter()
+        .map(|star| StargazerResponse {
+            id: star.id,
+            user_id: star.user_id,
+            repo_id: star.repo_id,
+            created_at: star.created_at,
+            username: usernames.remove(&star.user_id),
+        })
+        .collect();
+    Json(PaginatedResponse::new(rows, &pagination, total as u64)).into_response()
+}
+
+#[derive(serde::Serialize, ToSchema)]
+pub struct WatcherResponse {
+    id: i64,
+    user_id: i64,
+    repo_id: i64,
+    created_at: chrono::DateTime<chrono::Utc>,
+    updated_at: chrono::DateTime<chrono::Utc>,
+    username: Option<String>,
+}
+
+/// List the active watchers of a readable repository.
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/watchers",
+    tag = "Repositories",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
+    ),
+    responses(
+        (status = 200, description = "Active watchers of a readable repository", body = PaginatedResponse<WatcherResponse>),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Repository is not readable by the viewer"),
+    ),
+)]
+pub async fn list_watchers(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Query(params): Query<PaginationParams>,
+) -> Result<Json<PaginatedResponse<WatcherResponse>>, AppError> {
+    let repo = require_read(&state, &headers, &owner, &name).await?;
+    let pagination = params.clamp();
+    let limit = pagination.limit();
+    let offset = (pagination.page - 1).saturating_mul(limit);
+    let (watchers, total) =
+        rg_db::ops::repo_watch_ops::list_watchers(&state.db, repo.id, offset, limit).await?;
+    let mut usernames =
+        participant_usernames(&state.db, watchers.iter().map(|watcher| watcher.user_id)).await?;
+    let rows = watchers
+        .into_iter()
+        .map(|watcher| WatcherResponse {
+            id: watcher.id,
+            user_id: watcher.user_id,
+            repo_id: watcher.repo_id,
+            created_at: watcher.created_at,
+            updated_at: watcher.updated_at,
+            username: usernames.remove(&watcher.user_id),
+        })
+        .collect();
+    Ok(Json(PaginatedResponse::new(
+        rows,
+        &pagination,
+        total as u64,
+    )))
 }
 
 /// GET /api/v1/repos/:owner/:name/watch
@@ -1060,10 +1172,13 @@ pub async fn fork_repo_handler(
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
     ),
     responses(
-        (status = 200, description = "Success", body = serde_json::Value),
-        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 200, description = "Readable forks, including their owner namespaces", body = serde_json::Value),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Repository access or token scope denied"),
     ),
 )]
 pub async fn list_forks_handler(
@@ -1071,23 +1186,15 @@ pub async fn list_forks_handler(
     headers: HeaderMap,
     Path((owner, name)): Path<(String, String)>,
     Query(params): Query<PaginationParams>,
-) -> impl IntoResponse {
-    if let Err(e) = require_read(&state, &headers, &owner, &name).await {
-        return e.into_response();
-    }
-
+) -> Result<Json<PaginatedResponse<rg_db::ops::repo_ops::ForkListEntry>>, AppError> {
+    let repo = require_read(&state, &headers, &owner, &name).await?;
     let pagination = params.clamp();
-    let offset = pagination.offset();
     let limit = pagination.limit();
-
-    match rg_core::repo::service::list_forks(&state.db, &owner, &name, offset, limit).await {
-        Ok((forks, total)) => (
-            StatusCode::OK,
-            Json(PaginatedResponse::new(forks, &pagination, total as u64)),
-        )
-            .into_response(),
-        Err(e) => AppError::internal(e.to_string()).into_response(),
-    }
+    let offset = (pagination.page - 1).saturating_mul(limit);
+    let reader_id = super::auth::extract_user_id(&headers, &state.jwt_secret);
+    let (forks, total) =
+        rg_core::repo::service::list_forks(&state.db, repo.id, reader_id, offset, limit).await?;
+    Ok(Json(PaginatedResponse::new(forks, &pagination, total)))
 }
 
 // ── Transfer handler ──────────────────────────────────────────────────

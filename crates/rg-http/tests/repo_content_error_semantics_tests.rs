@@ -25,6 +25,139 @@ struct App {
 }
 
 #[tokio::test]
+async fn commit_diff_respects_parent_number_repository_access_and_display_limits() {
+    let app = spawn().await;
+    let owner = app.user("changeowner").await;
+    let reader = app.user("changereader").await;
+    let repo_url = "/repos/changeowner/changes";
+    let (status, _) = app
+        .post(
+            "/repos",
+            &owner,
+            json!({"name":"changes", "is_private":true, "auto_init":true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let repo_dir = app.repo_root.join("changeowner/changes.git");
+    let git = |args: &[&str]| {
+        let output = rg_git::cli_gateway::global_gateway()
+            .as_ref()
+            .unwrap()
+            .run(args, Some(&repo_dir))
+            .unwrap();
+        output.ensure_success().unwrap();
+        output.stdout_str().trim().to_owned()
+    };
+    let root = git(&["rev-parse", "refs/heads/main"]);
+    git(&["branch", "side", &root]);
+    let get_diff = |sha: &str, query: &str| format!("{repo_url}/commits/{sha}/diff{query}");
+    let root_diff_url = get_diff(&root[..8], "");
+    assert_eq!(
+        app.get(&root_diff_url, None).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        app.get(&root_diff_url, Some(&reader)).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (status, body) = app.get(&root_diff_url, Some(&owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let initial: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(initial["commit_sha"], root);
+    assert!(initial["parent_sha"].is_null());
+    assert_eq!(initial["files_changed"][0]["status"], "added");
+
+    let (status, body) = app.post(&format!("{repo_url}/commits"), &owner, json!({
+        "branch":"main", "expected_sha":root, "message":"Change the main branch",
+        "files":[
+            {"operation":"create", "path":"with space.txt", "content":"++ a line beginning with plus signs\n"},
+            {"operation":"create", "path":"oversized.txt", "content":"x".repeat(256 * 1024 + 1)}
+        ]
+    })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = app
+        .post(
+            &format!("{repo_url}/contents/side.txt"),
+            &owner,
+            json!({
+                "branch":"side", "message":"Change the side branch", "content":"Side-only line\n"
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let main = git(&["rev-parse", "refs/heads/main"]);
+    let side = git(&["rev-parse", "refs/heads/side"]);
+    let tree = git(&["merge-tree", "--write-tree", &main, &side]);
+    let merge = git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.test",
+        "commit-tree",
+        &tree,
+        "-p",
+        &main,
+        "-p",
+        &side,
+        "-m",
+        "Merge branch side",
+    ]);
+
+    let (status, body) = app.get(&get_diff(&merge, ""), Some(&owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let first: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(first["parent_sha"], main);
+    assert_eq!(first["files_changed"][0]["path"], "side.txt");
+    assert_eq!(first["stats"]["total_additions"], 1);
+
+    let (status, body) = app.get(&get_diff(&merge, "?parent=2"), Some(&owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let second: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(second["parent_sha"], side);
+    let files = second["files_changed"].as_array().unwrap();
+    assert_eq!(files[0]["path"], "oversized.txt");
+    assert_eq!(files[0]["patch_omitted"], true);
+    assert_eq!(files[0]["lines"], json!([]));
+    assert_eq!(files[1]["path"], "with space.txt");
+    assert!(files[1]["lines"].as_array().unwrap().contains(&json!({
+        "kind":"addition", "content":"++ a line beginning with plus signs", "old_line":null, "new_line":1,
+    })));
+    assert_eq!(
+        app.get(&get_diff(&merge, "?parent=3"), Some(&owner))
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        app.get(&get_diff(&"f".repeat(40), ""), Some(&owner))
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+
+    git(&["branch", "bulk", &main]);
+    let files: Vec<_> = (0..101)
+        .map(|index| json!({"operation":"create", "path":format!("bulk/{index:03}.txt"), "content":"line\n"}))
+        .collect();
+    let (status, body) = app
+        .post(
+            &format!("{repo_url}/commits"),
+            &owner,
+            json!({
+                "branch":"bulk", "expected_sha":main, "message":"Add many files", "files":files
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let bulk = git(&["rev-parse", "refs/heads/bulk"]);
+    let (status, body) = app.get(&get_diff(&bulk, ""), Some(&owner)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let limited: Value = serde_json::from_str(&body).unwrap();
+    assert_eq!(limited["files_truncated"], true);
+    assert_eq!(limited["files_changed"].as_array().unwrap().len(), 100);
+}
+
+#[tokio::test]
 async fn configured_default_branch_is_browsable_with_an_unborn_legacy_head() {
     let app = spawn().await;
     let owner = app.user("branchowner").await;

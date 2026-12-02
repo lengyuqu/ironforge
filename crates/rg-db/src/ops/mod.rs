@@ -48,6 +48,7 @@ pub mod oauth_account_ops;
 pub mod oci_ops;
 pub mod org_ops;
 pub mod package_file_ops;
+pub mod package_inventory_ops;
 pub mod package_ops;
 pub mod package_registry_ops;
 pub mod package_version_ops;
@@ -89,6 +90,20 @@ pub mod wiki_revision_ops;
 /// back through the API rather than trusting its own stats.
 pub(crate) fn state_means_every_state(state: &str) -> bool {
     state.eq_ignore_ascii_case("all")
+}
+
+/// Match a literal, case-folded substring with `LIKE ... ESCAPE '!'`.
+fn like_pattern(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 2);
+    out.push('%');
+    for c in text.to_lowercase().chars() {
+        if matches!(c, '!' | '%' | '_') {
+            out.push('!');
+        }
+        out.push(c);
+    }
+    out.push('%');
+    out
 }
 
 #[cfg(test)]

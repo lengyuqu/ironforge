@@ -16,6 +16,8 @@
   let repo = $derived(page.params.repo!);
 
   let repoInfo = $state<RepoInfo | null>(null);
+  let stargazersVersion = $state(0);
+  let watchersVersion = $state(0);
   let loadedScope = '';
   let loadVersion = 0;
 
@@ -31,7 +33,7 @@
     if (subpath === 'boards' || subpath === 'issues/board' || subpath.startsWith('issues/board/')) {
       return 'board';
     }
-    if (subpath === 'issues' || subpath.startsWith('issues/')) return 'issues';
+    if (subpath === 'issues' || subpath === 'milestones' || subpath === 'labels' || subpath.startsWith('issues/')) return 'issues';
     if (subpath === 'pulls' || subpath.startsWith('pulls/')) return 'pulls';
     if (subpath === 'wiki' || subpath.startsWith('wiki/')) return 'wiki';
     if (subpath === 'pipelines' || subpath.startsWith('pipelines/')) return 'pipelines';
@@ -40,6 +42,7 @@
     if (subpath === 'time_tracking' || subpath.startsWith('time_tracking/')) return 'time_tracking';
     if (subpath === 'collaboration' || subpath.startsWith('collaboration/')) return 'collaboration';
     if (subpath === 'commits' || subpath.startsWith('commits/')) return 'commits';
+    if (subpath === 'activity') return 'activity';
     if (subpath === 'settings' || subpath.startsWith('settings/')) return 'settings';
     return 'code';
   });
@@ -61,9 +64,22 @@
     get repoInfo() {
       return repoInfo;
     },
+    get stargazersVersion() {
+      return stargazersVersion;
+    },
+    get watchersVersion() {
+      return watchersVersion;
+    },
     refresh,
     setRepoInfo(info) {
       repoInfo = info;
+    },
+    onStarChange() {
+      stargazersVersion += 1;
+      void refresh();
+    },
+    onWatchChange() {
+      watchersVersion += 1;
     },
   });
 

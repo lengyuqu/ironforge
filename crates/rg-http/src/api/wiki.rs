@@ -1,6 +1,6 @@
 //! Wiki REST API endpoints.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::api::repo_access::{require_read, require_write};
 use crate::error::AppError;
+use crate::pagination::{PaginatedResponse, PaginationParams};
 use crate::AppState;
 
 // ── Request / Response types ──────────────────────────────────────────────
@@ -45,6 +46,14 @@ pub struct WikiPageSummary {
     pub id: i64,
     pub title: String,
     pub updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct WikiHistoryQuery {
+    #[serde(default)]
+    summary: bool,
+    #[serde(flatten)]
+    pagination: PaginationParams,
 }
 
 fn page_to_response(p: &rg_db::entities::wiki_page::Model, version: String) -> WikiPageResponse {
@@ -331,6 +340,9 @@ pub async fn delete_page(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
         ("title" = String, Path, description = "title"),
+        ("summary" = Option<bool>, Query, description = "Return paginated revision metadata"),
+        ("page" = Option<u64>, Query, description = "Summary page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per summary page (1-100)"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
@@ -342,11 +354,28 @@ pub async fn list_revisions(
     State(state): State<AppState>,
     Path((owner, repo, title)): Path<(String, String, String)>,
     headers: HeaderMap,
+    Query(query): Query<WikiHistoryQuery>,
 ) -> impl IntoResponse {
     let repo = match require_read(&state, &headers, &owner, &repo).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
+
+    if query.summary {
+        let pagination = query.pagination.clamp();
+        let limit = pagination.limit();
+        let offset = (pagination.page - 1).saturating_mul(limit);
+        return match rg_core::wiki::service::list_revision_summaries(
+            &state.db, repo.id, &title, offset, limit,
+        )
+        .await
+        {
+            Ok((entries, total)) => {
+                Json(PaginatedResponse::new(entries, &pagination, total)).into_response()
+            }
+            Err(e) => AppError::from(e).into_response(),
+        };
+    }
 
     match rg_core::wiki::service::list_revisions(&state.db, repo.id, &title).await {
         Ok(revisions) => (StatusCode::OK, Json(serde_json::json!(revisions))).into_response(),

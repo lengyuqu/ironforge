@@ -83,8 +83,10 @@ describe('/admin/audit/+page.svelte', () => {
     expect(listAuditLogsMock).not.toHaveBeenCalled();
   });
 
-  it('loads audit logs from URL filters/page and syncs filter/clear/pagination via goto', async () => {
-    currentUrl = new URL('http://localhost/admin/audit?action=user.login&resource_type=user&page=2');
+  it('loads exact account and time filters, and keeps them through pagination', async () => {
+    const startTime = '2026-11-27T00:00:30Z';
+    currentUrl = new URL('http://localhost/admin/audit?action=user.login&resource_type=user&user_id=7&on_behalf_of_user_id=4&page=2');
+    currentUrl.searchParams.set('start_time', startTime);
     listAuditLogsMock.mockResolvedValue({
       logs: [makeLog(11)],
       total: 45,
@@ -99,44 +101,49 @@ describe('/admin/audit/+page.svelte', () => {
         per_page: 20,
         action: 'user.login',
         resource_type: 'user',
-      }),
+        user_id: '7',
+        on_behalf_of_user_id: '4',
+        start_time: startTime,
+        end_time: undefined,
+      }, expect.objectContaining({ signal: expect.any(AbortSignal) })),
     );
     expect(await screen.findByText('User: alice')).toBeInTheDocument();
 
     // Pagination next / prev preserves filters while updating ?page=
     await fireEvent.click(screen.getByRole('button', { name: /common\.next/ }));
-    expect(gotoMock).toHaveBeenCalledWith(
-      '/admin/audit?action=user.login&resource_type=user&page=3',
-      { keepFocus: true },
-    );
+    const next = new URL(gotoMock.mock.lastCall![0], currentUrl);
+    expect(next.searchParams.get('page')).toBe('3');
+    expect(next.searchParams.get('user_id')).toBe('7');
+    expect(next.searchParams.get('on_behalf_of_user_id')).toBe('4');
+    expect(next.searchParams.get('start_time')).toBe(startTime);
 
     await fireEvent.click(screen.getByRole('button', { name: /common\.previous/ }));
-    expect(gotoMock).toHaveBeenCalledWith(
-      '/admin/audit?action=user.login&resource_type=user',
-      { keepFocus: true },
-    );
+    expect(new URL(gotoMock.mock.lastCall![0], currentUrl).searchParams.has('page')).toBe(false);
 
-    // Filter change resets page to 1 (omits ?page=)
-    const selects = document.querySelectorAll('select');
-    const actionSelect = selects[0] as HTMLSelectElement;
-    const orig = HTMLSelectElement.prototype.querySelector;
-    const spy = vi
-      .spyOn(HTMLSelectElement.prototype, 'querySelector')
-      .mockImplementation(function (this: HTMLSelectElement, selector: string) {
-        return selector === ':checked' ? (this.options[this.selectedIndex] ?? null) : orig.call(this, selector);
-      });
-    try {
-      await fireEvent.change(actionSelect, { target: { value: 'repo.create' } });
-    } finally {
-      spy.mockRestore();
-    }
-    expect(gotoMock).toHaveBeenCalledWith(
-      '/admin/audit?action=repo.create&resource_type=user',
-      { keepFocus: true },
-    );
+    await fireEvent.input(screen.getByLabelText('admin.audit.fields.action'), { target: { value: 'repo.create' } });
+    await fireEvent.click(screen.getByRole('button', { name: 'admin.login_attempts.apply' }));
+    const applied = new URL(gotoMock.mock.lastCall![0], currentUrl);
+    expect(applied.searchParams.get('action')).toBe('repo.create');
+    expect(applied.searchParams.get('start_time')).toBe(startTime);
+    expect(applied.searchParams.has('page')).toBe(false);
 
-    // Clear filters removes action, resource_type, and page
     await fireEvent.click(screen.getByRole('button', { name: 'admin.audit.clear_filters' }));
     expect(gotoMock).toHaveBeenCalledWith('/admin/audit', { keepFocus: true });
+  });
+
+  it('can filter directly by the represented user in the audit record', async () => {
+    currentUrl = new URL('http://localhost/admin/audit?action=user.login');
+    const log: AuditLogEntry = {
+      ...makeLog(11), on_behalf_of_user_id: 9,
+      user_ref: { kind: 'agent', owner_id: 9, owner_username: 'operator' },
+    };
+    listAuditLogsMock.mockResolvedValue({ logs: [log], total: 1, per_page: 20 });
+    getAuditLogMock.mockResolvedValue(log);
+    render(Page);
+
+    await fireEvent.click(await screen.findByRole('button', { name: 'admin.audit.fields.details' }));
+    expect(await screen.findByText('operator (#9)')).toBeInTheDocument();
+    await fireEvent.click(screen.getByRole('button', { name: 'admin.audit.filter_subject' }));
+    expect(gotoMock).toHaveBeenCalledWith('/admin/audit?action=user.login&on_behalf_of_user_id=9', { keepFocus: true });
   });
 });

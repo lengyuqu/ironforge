@@ -5,15 +5,22 @@
   import LoadingState from '$lib/components/LoadingState.svelte';
   import { page } from '$app/state';
   import { repos } from '$lib/api/client.svelte';
+  import type { CommitOperation, CommitOperationResult } from '$lib/api/repos';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { toErrorMessage } from '$lib/utils/error';
+  import { buildCommitHref, isCommitRef } from '$lib/utils/repoUrls';
+  import { isLoggedIn } from '$lib/stores/auth.svelte';
+  import { getRepoContext } from '$lib/stores/repoContext.svelte';
   import type { CombinedCommitStatus, CommitStatus, RepoCommitEntry } from '$lib/types/entities';
   import CommitInfoCard from '$lib/components/repo/CommitInfoCard.svelte';
+  import CommitChanges from '$lib/components/repo/CommitChanges.svelte';
+  import CommitOperationDialog from '$lib/components/repo/CommitOperationDialog.svelte';
   import StatusChecksPanel from '$lib/components/repo/StatusChecksPanel.svelte';
 
   const t = createT();
   const latest = createLatest();
+  const repoContext = getRepoContext();
 
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
@@ -25,13 +32,15 @@
   let combinedStatus = $state<CombinedCommitStatus | null>(null);
   let statuses = $state<CommitStatus[]>([]);
   let gpgSignature = $state<Awaited<ReturnType<typeof repos.commitSignature>> | null>(null);
+  let operation = $state<CommitOperation | null>(null);
+  let operationResult = $state<CommitOperationResult | null>(null);
+  const canOperate = $derived(isLoggedIn() && repoContext?.repoInfo?.viewer_can_write
+    && commitInfo?.parents !== undefined && isCommitRef(commitInfo.sha)
+    && commitInfo.sha.startsWith(sha.toLowerCase()));
 
   $effect(() => {
-    if (owner && repo && sha) {
-      void loadData();
-    } else {
-      latest.invalidate();
-    }
+    if (owner && repo && sha) void loadData();
+    return latest.invalidate;
   });
 
   async function loadData() {
@@ -45,6 +54,8 @@
     combinedStatus = null;
     statuses = [];
     gpgSignature = null;
+    operation = null;
+    operationResult = null;
 
     try {
       const [combinedResult, statusesResult] = await Promise.all([
@@ -58,7 +69,7 @@
 
       // Try to get commit info from log
       try {
-        const logResult = await repos.log(reqOwner, reqRepo, reqSha);
+        const logResult = await repos.log(reqOwner, reqRepo, reqSha, undefined, { limit: 1, signal: isCurrent.signal });
         if (!isCurrent()) return;
         if (logResult.commits && logResult.commits.length > 0) {
           const commit = logResult.commits.find(
@@ -106,6 +117,11 @@
       }
     }
   }
+
+  function onCommitCreated(result: CommitOperationResult) {
+    operation = null;
+    operationResult = result;
+  }
 </script>
 
 <svelte:head>
@@ -121,7 +137,26 @@
     </ErrorBanner>
   {:else if commitInfo}
     <CommitInfoCard commit={commitInfo} gpgSignature={gpgSignature} />
+    {#if canOperate}
+      <div class="commit-actions">
+        <button class="btn-outline" type="button" onclick={() => (operation = 'cherry-pick')}>{t('commit.operation.cherry_pick')}</button>
+        <button class="btn-outline" type="button" onclick={() => (operation = 'revert')}>{t('commit.operation.revert')}</button>
+      </div>
+      {#if operation && commitInfo.parents}
+        <CommitOperationDialog {owner} {repo} sha={commitInfo.sha} parents={commitInfo.parents} {operation}
+          onClose={() => (operation = null)} onComplete={onCommitCreated} />
+      {/if}
+    {/if}
+    {#if operationResult}
+      <p class="commit-operation-result surface" role="status">
+        {t('commit.operation.completed', { branch: operationResult.branch })}
+        <a href={buildCommitHref(owner, repo, '', operationResult.commit_sha)}>{t('commit.operation.view_commit')}</a>
+      </p>
+    {/if}
     <StatusChecksPanel combined={combinedStatus} {statuses} />
+    {#if commitInfo.parents}
+      <CommitChanges {owner} {repo} sha={commitInfo.sha} parents={commitInfo.parents} />
+    {/if}
   {/if}
 </div>
 
@@ -129,5 +164,6 @@
   .commit-status-page {
     color: var(--text-primary);
   }
-
+  .commit-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 16px; }
+  .commit-operation-result { padding: 12px; margin-bottom: 16px; overflow-wrap: anywhere; }
 </style>

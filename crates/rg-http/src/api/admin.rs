@@ -10,6 +10,7 @@
 //! GET    /api/v1/admin/orgs           -- list all organizations
 //! GET    /api/v1/admin/orgs/:name     -- get an organization
 //! DELETE /api/v1/admin/orgs/:name     -- delete an organization
+//! GET    /api/v1/admin/repos          -- list live repositories across the instance
 
 use axum::{
     extract::{Path, Query, State},
@@ -77,6 +78,21 @@ pub struct UpdateUserRequest {
     pub bio: Option<String>,
     pub is_admin: Option<bool>,
     pub is_active: Option<bool>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RepositoryVisibility {
+    Public,
+    Private,
+}
+
+#[derive(Deserialize)]
+pub struct ListRepositoriesQuery {
+    q: Option<String>,
+    visibility: Option<RepositoryVisibility>,
+    #[serde(flatten)]
+    pagination: PaginationParams,
 }
 
 // ── Admin middleware: require is_admin ────────────────────────────────
@@ -409,6 +425,122 @@ pub async fn list_orgs(
         }
         Err(e) => AppError::from(e).into_response(),
     }
+}
+
+/// GET /api/v1/admin/repos
+#[utoipa::path(
+    get,
+    path = "/admin/repos",
+    tag = "Admin",
+    params(
+        ("q" = Option<String>, Query, description = "Case-insensitive search by owner, repository name or owner/name"),
+        ("visibility" = Option<String>, Query, description = "public or private"),
+        ("page" = Option<u64>, Query, description = "Page number"),
+        ("per_page" = Option<u64>, Query, description = "Number of repositories per page"),
+    ),
+    responses(
+        (status = 200, description = "Paginated repository inventory", body = serde_json::Value),
+        (status = 403, description = "Admin required", body = serde_json::Value),
+    ),
+)]
+pub async fn list_repositories(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<ListRepositoriesQuery>,
+) -> impl IntoResponse {
+    if require_admin(&state, &headers).await.is_none() {
+        return AppError::forbidden("admin required").into_response();
+    }
+    let query = params.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    if query.is_some_and(|q| q.chars().count() > 200) {
+        return AppError::bad_request("repository search must be at most 200 characters")
+            .into_response();
+    }
+    let is_private = params
+        .visibility
+        .map(|visibility| matches!(visibility, RepositoryVisibility::Private));
+    let pagination = params.pagination.clamp();
+    let offset = (pagination.page - 1).saturating_mul(pagination.limit());
+    match rg_db::ops::repo_ops::list_inventory(
+        &state.db,
+        query,
+        is_private,
+        offset,
+        pagination.limit(),
+    )
+    .await
+    {
+        Ok((repos, total)) => {
+            Json(PaginatedResponse::new(repos, &pagination, total)).into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+#[derive(Deserialize)]
+pub struct ListPackageInventoryQuery {
+    q: Option<String>,
+    format: Option<String>,
+    #[serde(flatten)]
+    pagination: PaginationParams,
+}
+
+/// Search published package versions and OCI tags across all repositories.
+#[utoipa::path(
+    get,
+    path = "/admin/packages",
+    tag = "Admin",
+    params(
+        ("q" = Option<String>, Query, description = "Case-insensitive package or repository search"),
+        ("format" = Option<String>, Query, description = "Registry format, including docker"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
+    ),
+    responses(
+        (status = 200, description = "Paginated package version and container tag inventory", body = serde_json::Value),
+        (status = 403, description = "Admin required"),
+    ),
+)]
+pub async fn list_package_inventory(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(params): Query<ListPackageInventoryQuery>,
+) -> Result<
+    Json<PaginatedResponse<rg_db::ops::package_inventory_ops::PackageInventoryEntry>>,
+    AppError,
+> {
+    if require_admin(&state, &headers).await.is_none() {
+        return Err(AppError::forbidden("admin required"));
+    }
+    let query = params.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    if query.is_some_and(|q| q.chars().count() > 200) {
+        return Err(AppError::bad_request(
+            "package search must be at most 200 characters",
+        ));
+    }
+    let format = params
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_ascii_lowercase);
+    if format.as_ref().is_some_and(|format| format.len() > 64) {
+        return Err(AppError::bad_request(
+            "package format must be at most 64 bytes",
+        ));
+    }
+    let pagination = params.pagination.clamp();
+    let limit = pagination.limit();
+    let offset = (pagination.page - 1).saturating_mul(limit);
+    let (rows, total) = rg_db::ops::package_inventory_ops::list_inventory(
+        &state.db,
+        query,
+        format.as_deref(),
+        offset,
+        limit,
+    )
+    .await?;
+    Ok(Json(PaginatedResponse::new(rows, &pagination, total)))
 }
 
 /// GET /api/v1/admin/orgs/:name

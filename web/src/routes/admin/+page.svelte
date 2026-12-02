@@ -1,5 +1,6 @@
 <script lang="ts">
   import { createT } from '$lib/i18n';
+  import InstanceHealthPanel from '$lib/components/admin/InstanceHealthPanel.svelte';
   import Icon, { type IconName } from '$lib/components/Icon.svelte';
 
   const t = createT();
@@ -7,6 +8,7 @@
   const cards: Array<{ href: string; icon: IconName; titleKey: string; descKey: string }> = [
     { href: '/admin/users', icon: 'users', titleKey: 'admin.users.title', descKey: 'admin.users.desc' },
     { href: '/admin/orgs', icon: 'building', titleKey: 'admin.orgs.title', descKey: 'admin.orgs.desc' },
+    { href: '/admin/repos', icon: 'folder', titleKey: 'admin.repositories.title', descKey: 'admin.repositories.desc' },
     { href: '/admin/audit', icon: 'clipboard', titleKey: 'admin.audit.title', descKey: 'admin.audit.desc' },
     { href: '/admin/runners', icon: 'cpu', titleKey: 'admin.runners.title', descKey: 'admin.runners.desc' },
     { href: '/admin/settings', icon: 'settings', titleKey: 'admin.settings.title', descKey: 'admin.settings.desc' },
@@ -21,6 +23,8 @@
   <h1>{t('admin.title')}</h1>
   <p class="subtitle">{t('admin.subtitle')}</p>
 </div>
+
+<InstanceHealthPanel />
 
 <div class="cards">
   {#each cards as card (card.href)}

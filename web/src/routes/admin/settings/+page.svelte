@@ -1,18 +1,12 @@
 <script lang="ts">
-  // Admin instance settings page — orchestration layer: auth guard + initial
-  // data load (settings / SSO providers / first login-attempts page); the
-  // three sections manage their own state and API calls.
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
-  import { goto } from '$app/navigation';
   import { setBanner, clearBanner } from '$lib/stores/instance.svelte';
-  import { isAuthReady, isLoggedIn, isAdmin } from '$lib/stores/auth.svelte';
-  import { admin, type AdminSsoProvider, type LoginAttemptEntry } from '$lib/api/client.svelte';
+  import { isAuthReady, isAdmin } from '$lib/stores/auth.svelte';
+  import { admin } from '$lib/api/client.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
   import InstanceSettingsSection from '$lib/components/admin/InstanceSettingsSection.svelte';
-  import SsoProviderSection from '$lib/components/admin/SsoProviderSection.svelte';
-  import LoginAttemptsSection from '$lib/components/admin/LoginAttemptsSection.svelte';
   import { createT } from '$lib/i18n';
 
   const t = createT();
@@ -21,22 +15,10 @@
   let loading = $state(true);
   let error = $state('');
   let settings = $state<Awaited<ReturnType<typeof admin.getSettings>> | null>(null);
-  let ssoProviders = $state<AdminSsoProvider[]>([]);
-  let loginAttempts = $state<LoginAttemptEntry[]>([]);
-  let loginAttemptsTotal = $state(0);
-  let loginAttemptsPage = $state(1);
-
   $effect(() => {
-    if (!isAuthReady()) return;
-    if (!isLoggedIn()) {
-      goto('/login');
-      return;
-    }
-    if (!isAdmin()) {
-      goto('/dashboard');
-      return;
-    }
+    if (!isAuthReady() || !isAdmin()) return;
     void loadSettings();
+    return () => latest.invalidate();
   });
 
   async function loadSettings() {
@@ -44,17 +26,9 @@
     try {
       loading = true;
       error = '';
-      const [data, providers, loginAttemptResult] = await Promise.all([
-        admin.getSettings(),
-        admin.listSsoProviders(),
-        admin.listLoginAttempts({ page: 1, per_page: 20 }),
-      ]);
+      const data = await admin.getSettings({ signal: isCurrent.signal });
       if (!isCurrent()) return;
       settings = data;
-      ssoProviders = providers;
-      loginAttempts = loginAttemptResult.attempts;
-      loginAttemptsTotal = loginAttemptResult.total;
-      loginAttemptsPage = loginAttemptResult.page;
 
       if (data.banner_message) {
         setBanner(data.banner_message, data.banner_type);
@@ -79,11 +53,16 @@
 <div class="settings-page">
   <h1>{t('admin.instance.title')}</h1>
 
-  {#if error}
-    <ErrorBanner message={error} />
-  {/if}
+  <div class="security-links">
+    <a href="/admin/auth">{t('admin.sso.title')}</a>
+    <a href="/admin/login-attempts">{t('admin.login_attempts.title')}</a>
+  </div>
 
-  {#if loading}
+  {#if error}
+    <ErrorBanner message={error}>
+      <button class="btn-outline btn-sm" type="button" onclick={loadSettings}>{t('common.retry')}</button>
+    </ErrorBanner>
+  {:else if loading}
     <LoadingState />
   {:else if settings}
     <InstanceSettingsSection
@@ -91,20 +70,11 @@
       initialBannerMessage={settings.banner_message || ''}
       initialBannerType={settings.banner_type || 'info'}
     />
-
-    <SsoProviderSection initialProviders={ssoProviders} />
-
-    <LoginAttemptsSection
-      initialAttempts={loginAttempts}
-      initialTotal={loginAttemptsTotal}
-      initialPage={loginAttemptsPage}
-    />
   {/if}
 </div>
 
 <style>
   .settings-page { max-width: 780px; }
-  h1 {
-    margin-bottom: 24px;
-  }
+  h1 { margin-bottom: 12px; }
+  .security-links { display: flex; flex-wrap: wrap; gap: 8px 16px; margin-bottom: 24px; }
 </style>

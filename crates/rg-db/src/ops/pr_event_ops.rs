@@ -42,3 +42,17 @@ pub async fn list_by_pr<C: ConnectionTrait>(db: &C, pr_id: i64) -> Result<Vec<Pr
         .await
         .context("db: list pull-request events")
 }
+
+/// Read the target branch tip recorded when the pull request was opened.
+pub async fn opening_base_sha<C: ConnectionTrait>(db: &C, pr_id: i64) -> Result<Option<String>> {
+    let opened = PrEventEntity::find()
+        .filter(pr_event::Column::PrId.eq(pr_id))
+        .filter(pr_event::Column::EventType.eq("pull_request_opened"))
+        .order_by_asc(pr_event::Column::Id)
+        .one(db)
+        .await
+        .context("db: read pull-request opening event")?;
+    Ok(opened
+        .and_then(|event| serde_json::from_str::<serde_json::Value>(&event.metadata).ok())
+        .and_then(|metadata| metadata["base_sha"].as_str().map(str::to_owned)))
+}

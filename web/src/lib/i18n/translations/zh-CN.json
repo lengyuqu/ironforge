@@ -271,6 +271,23 @@
     "back_to_login": "返回登录"
   },
   "dashboard": {
+    "saved": {
+      "title": "收藏与关注",
+      "starred": "已收藏",
+      "watching": "关注中",
+      "search": "仓库名或所有者/仓库名",
+      "clear": "清空搜索",
+      "no_results": "没有符合搜索条件的仓库。",
+      "empty_starred": "你还没有收藏任何仓库。",
+      "empty_watching": "你还没有关注任何仓库。"
+    },
+    "milestones": {
+      "title": "工作台里程碑",
+      "search": "里程碑标题或所有者/仓库名",
+      "clear_search": "清空搜索",
+      "total": "找到 {count} 个里程碑",
+      "empty": "没有符合筛选条件的里程碑。"
+    },
     "work": {
       "title": "我的工作",
       "assigned_issues": "分配给我的议题",
@@ -318,6 +335,35 @@
     }
   },
   "notifications": {
+    "preferences": {
+      "title": "通知偏好",
+      "repository": "仓库覆盖设置",
+      "open_repository": "打开仓库偏好",
+      "invalid_repository": "请输入所有者和仓库名，中间用斜杠分隔。",
+      "global": "全局偏好",
+      "event": "事件",
+      "on": "开启",
+      "off": "关闭",
+      "inherit_on": "继承（开）",
+      "inherit_off": "继承（关）",
+      "saved": "通知偏好已保存。",
+      "save_failed": "无法保存通知偏好。",
+      "channels": {
+        "in_app": "站内通知",
+        "email": "邮件"
+      },
+      "events": {
+        "push": "推送",
+        "pull_request": "拉取请求",
+        "milestone": "里程碑",
+        "issue_assigned": "议题指派",
+        "issue_reaction": "议题表态",
+        "comment_reaction": "评论表态",
+        "collab_question": "协作提问",
+        "collab_task_blocked": "协作任务阻塞",
+        "ci_triggered": "流水线触发"
+      }
+    },
     "title": "通知",
     "unread_only": "仅未读",
     "mark_all_read": "全部标为已读",
@@ -417,6 +463,12 @@
     "star": "收藏",
     "unstar": "取消收藏",
     "stargazers": "收藏者",
+    "stargazers_count": "收藏者（{count}）",
+    "stargazers_empty": "暂时没有人收藏此仓库。",
+    "account_unavailable": "账号不可用",
+    "watchers": "关注者",
+    "watchers_count": "关注者（{count}）",
+    "watchers_empty": "暂时没有人关注此仓库。",
     "watch": "关注",
     "watching": "已关注",
     "not_watching": "关注",
@@ -430,7 +482,9 @@
       "login_title": "登录后复刻"
     },
     "forking": "复刻中...",
-    "forks": "复刻",
+    "forks": "派生仓库",
+    "forks_count": "派生仓库（{count}）",
+    "forks_empty": "没有你可查看的派生仓库。",
     "clone": "克隆",
     "clone_title": "克隆",
     "clone_http": "HTTPS",
@@ -546,7 +600,49 @@
       "navigation": "仓库分支和标签",
       "no_branches": "暂无分支。",
       "no_tags": "暂无标签。",
-      "archive": "下载 {ref} 的 {format} 源码包"
+      "archive": "下载 {ref} 的 {format} 源码包",
+      "delete_branch": "删除分支",
+      "delete_branch_named": "删除分支 {branch}",
+      "delete_branch_confirm": "删除位于提交 {sha} 的分支 {branch}？",
+      "invalid_delete_preview": "分支预检结果不完整，请重试以查看当前提交。",
+      "branch_moved": "分支已更新。请再次选择删除，核对新的提交版本。"
+    },
+    "code_search": {
+      "title": "搜索代码",
+      "query": "搜索当前仓库的代码",
+      "branch": "搜索范围为默认分支（{branch}）",
+      "default_branch": "搜索范围为默认分支",
+      "empty": "没有匹配的代码。",
+      "pagination": "代码搜索结果分页"
+    },
+    "activity": {
+      "title": "动态",
+      "filter": "事件类型",
+      "retention": "事件保留 {days} 天。",
+      "empty": "近期没有符合筛选条件的事件。",
+      "more": "加载更多事件",
+      "filters": {
+        "all": "全部事件",
+        "push": "推送",
+        "issues": "议题",
+        "pulls": "拉取请求",
+        "releases": "发布"
+      },
+      "events": {
+        "push": "推送",
+        "issue_opened": "新建议题",
+        "issue_closed": "关闭议题",
+        "issue_comment": "议题评论",
+        "pull_request_opened": "新建拉取请求",
+        "pull_request_closed": "关闭拉取请求",
+        "pull_request_merged": "合并拉取请求",
+        "release_created": "创建发布",
+        "release_deleted": "删除发布",
+        "branch_created": "创建分支",
+        "branch_deleted": "删除分支",
+        "tag_created": "创建标签",
+        "tag_deleted": "删除标签"
+      }
     },
     "packages": {
       "title": "包",
@@ -634,9 +730,43 @@
     "clone_https_tab": "HTTPS 克隆",
     "clone_ssh_tab": "SSH 克隆"
   },
+  "labels": {
+    "directory": {
+      "title": "仓库标签",
+      "manage": "管理标签",
+      "search": "标签名称或描述",
+      "sort_by": "排序方式",
+      "sort_name": "名称",
+      "sort_most_open": "开放议题最多",
+      "clear": "清空搜索",
+      "no_results": "没有符合搜索条件的标签。",
+      "open_count": "开放（{count}）",
+      "closed_count": "已关闭（{count}）"
+    }
+  },
   "issues": {
+    "milestones": {
+      "back": "返回议题",
+      "filters": "里程碑状态",
+      "open": "进行中",
+      "closed": "已关闭",
+      "due": "截止日期 {date}",
+      "progress": "议题完成进度"
+    },
     "filter_label": "标签",
     "assigned_to_me": "指派给我",
+    "list_search": {
+      "keyword": "搜索议题标题和描述",
+      "sort_by": "排序方式",
+      "clear": "清空搜索",
+      "empty": "没有符合搜索条件的议题。",
+      "sort": {
+        "newest": "最近创建",
+        "oldest": "最早创建",
+        "recently_updated": "最近更新",
+        "least_recently_updated": "最早更新"
+      }
+    },
     "title": "问题",
     "tabs": {
       "open": "● 开放",
@@ -718,6 +848,10 @@
   "pulls": {
     "compare": {
       "action": "对比分支",
+      "short_action": "对比",
+      "compare_named": "对比分支 {branch}",
+      "sign_in_required": "登录后可对比分支。",
+      "pick_branches": "请选择两个不同的分支，以查看提交和文件变更。",
       "existing": "这两个分支已有打开的合并请求",
       "commits": "新增提交（{count}）",
       "truncated": "当前显示前 50 条提交。",
@@ -726,11 +860,18 @@
     "title": "拉取请求",
     "tabs": {
       "conversation": "对话",
+      "commits": "提交",
       "changes": "变更",
       "reviews": "审查",
+      "sections": "拉取请求导航",
       "open": "开放",
       "closed": "已关闭",
       "merged": "已合并"
+    },
+    "commit_list": {
+      "empty": "这个范围内没有提交。",
+      "changed": "拉取请求的版本已更新，请重新加载提交清单。",
+      "reload": "重新加载提交"
     },
     "new": "新建拉取请求",
     "create_form": {
@@ -849,7 +990,8 @@
       "expand_all": "全部展开",
       "collapse_all": "全部折叠",
       "toggle_file": "展开或折叠文件差异",
-      "jump_to_file": "跳转到变更文件"
+      "jump_to_file": "跳转到变更文件",
+      "inline_omitted": "此文件的行内差异已省略。"
     },
     "suggestion": {
       "propose": "将此评论作为代码建议",
@@ -896,10 +1038,44 @@
     "revision_history": "修订历史",
     "no_revisions_hint": "暂无修订。每次编辑都会保存一个修订。",
     "restore_version": "恢复此版本",
+    "restored": "已恢复修订 #{version}。",
     "last_edited": "最后编辑于 {date}",
-    "revision_title": "修订 #{id}"
+    "revision_title": "修订 #{id}",
+    "compare_revisions": "对比修订",
+    "open_revision": "打开修订",
+    "back_to_history": "返回修订历史",
+    "comparison_title": "修订 #{from} 到 #{to}",
+    "view_numbered_revision": "查看修订 #{version}",
+    "baseline_selected": "已将修订 #{version} 设为基准。请选择另一个修订。",
+    "set_baseline": "设为对比基准",
+    "set_numbered_baseline": "将修订 #{version} 设为对比基准",
+    "compare": "对比",
+    "compare_numbered_revision": "与修订 #{version} 对比",
+    "invalid_revision_selection": "请选择有效的修订进行查看，或选择不同的两个修订进行对比。"
   },
   "pipeline": {
+    "filters": {
+      "status": "状态",
+      "trigger": "触发方式",
+      "ref": "Git 引用",
+      "ref_placeholder": "main 或 refs/tags/v1.0",
+      "push": "推送",
+      "manual": "手动运行",
+      "webhook": "Webhook",
+      "schedule": "定时运行",
+      "apply": "应用筛选",
+      "clear": "清除筛选",
+      "empty": "没有符合筛选条件的流水线运行。"
+    },
+    "run": {
+      "title": "运行流水线",
+      "ref": "Git 引用",
+      "default_branch": "默认分支",
+      "default_named": "默认分支（{branch}）",
+      "custom": "提交 SHA 或其他引用",
+      "refs_failed": "部分 Git 引用加载失败，可以手动输入引用。",
+      "failed": "无法启动流水线。"
+    },
     "pull_checks": "此提交的检查",
     "refresh_runs": "刷新运行记录",
     "no_head_runs": "目标仓库暂无此提交的运行记录。",
@@ -1012,6 +1188,9 @@
     "source_targz": "源代码（TAR.GZ）",
     "title": "发布",
     "new": "新发布",
+    "back_to_releases": "返回发布列表",
+    "not_found": "找不到已发布的版本。",
+    "assets_failed": "无法加载发布附件。",
     "no_releases": "暂无发布。",
     "create_title": "创建新发布",
     "tag_name": "标签名称",
@@ -1199,6 +1378,63 @@
       "load_failed": "加载推送镜像失败"
     },
     "webhooks": {
+      "channel": "渠道",
+      "channels": {
+        "ironforge": "IronForge",
+        "gitea": "Gitea",
+        "gogs": "Gogs",
+        "slack": "Slack",
+        "discord": "Discord",
+        "dingtalk": "钉钉",
+        "telegram": "Telegram",
+        "msteams": "Microsoft Teams",
+        "feishu": "飞书",
+        "matrix": "Matrix",
+        "wechatwork": "企业微信",
+        "packagist": "Packagist"
+      },
+      "edit": "编辑 Webhook",
+      "keep_target": "目标字段留空时，保留已保存的 {host} 目标。",
+      "unknown_target": "未知目标",
+      "destination_required": "请填写此渠道所需的目标信息。",
+      "invalid_target": "请输入有效的目标地址。",
+      "bot_token": "机器人令牌",
+      "invalid_bot_token": "请输入有效的 Telegram 机器人令牌。",
+      "chat_id": "聊天 ID",
+      "topic_id": "话题 ID（可选）",
+      "homeserver": "主服务器地址",
+      "room_id": "房间 ID",
+      "access_token": "访问令牌",
+      "packagist_user": "Packagist 用户名",
+      "packagist_token": "Packagist API 令牌",
+      "repository_url": "仓库克隆地址",
+      "push_only": "Packagist 在推送时接收通知。",
+      "all_events": "所有事件",
+      "clear_secret": "移除已保存的密钥",
+      "source_event": "原始事件",
+      "receiver_rejected": "接收方拒绝了事件",
+      "delivery_history": "投递记录",
+      "back_to_hooks": "返回 Webhook 列表",
+      "refresh_deliveries": "刷新投递记录",
+      "no_deliveries": "暂无投递记录。",
+      "invalid_hook": "Webhook ID 无效。",
+      "delivery_details": "请求与响应",
+      "delivery_id": "投递 ID {id}",
+      "request_payload": "请求内容",
+      "response_body": "响应内容",
+      "no_body": "未记录内容。",
+      "no_response": "无 HTTP 响应",
+      "duration": "{duration} 毫秒",
+      "resend": "重发事件",
+      "resend_confirm": "使用此 Webhook 的当前配置，将 {event} 事件重发到 {target}？",
+      "resend_inactive": "启用此 Webhook 后可发送测试或重发投递。",
+      "send_test": "发送测试投递",
+      "test_delivery": "测试投递",
+      "test_confirm": "向 {target} 的这个 Webhook 发送一条示例推送事件？",
+      "test_recorded": "已记录测试投递。接收方响应见下方记录。",
+      "test_failed": "无法记录 Webhook 测试。",
+      "resend_failed": "无法重发事件。",
+      "resend_queued": "已请求向此 Webhook 重发。可刷新查看新投递的结果。",
       "title": "Webhooks",
       "desc": "通过 HTTP 将仓库事件发送到外部服务。",
       "create_title": "添加 Webhook",
@@ -1415,9 +1651,84 @@
     "details": "详情",
     "checks_count": "{count} 项检查",
     "view_details": "查看详情",
-    "gpg_title": "GPG:{status}"
+    "gpg_title": "GPG:{status}",
+    "diff": {
+      "title": "提交变更",
+      "browse": "浏览该提交的文件",
+      "compare_parent": "与父提交比较",
+      "open_parent": "父提交 {sha}",
+      "initial": "初始提交",
+      "files_truncated": "仅显示前 {count} 个变更文件。"
+    },
+    "operation": {
+      "cherry_pick": "拣选提交",
+      "revert": "还原提交",
+      "target": "目标分支",
+      "choose_branch": "选择分支",
+      "mainline": "主线父提交",
+      "choose_parent": "选择用于比较的父提交",
+      "message": "提交说明（可选）",
+      "preview": "预检变更",
+      "create": "创建提交",
+      "ready": "分支 {branch} 已通过预检，基准提交为",
+      "completed": "已在 {branch} 上创建提交。",
+      "view_commit": "查看提交",
+      "no_branches": "请先创建分支，再应用此变更。",
+      "branch_missing": "目标分支不可用，请选择已有分支。",
+      "branch_moved": "目标分支已更新，请重新预检后再创建提交。",
+      "conflict": "变更与目标分支中的文件存在冲突。",
+      "failed": "无法应用此变更。"
+    }
   },
   "admin": {
+    "repositories": {
+      "title": "全站仓库",
+      "desc": "查找此实例中的仓库",
+      "search": "仓库名或所有者/仓库名",
+      "visibility": "可见性",
+      "public": "公开",
+      "private": "私有",
+      "total": "找到 {count} 个仓库",
+      "empty": "没有符合筛选条件的仓库。",
+      "repository": "仓库",
+      "default_branch": "默认分支",
+      "updated": "最近更新",
+      "unknown_namespace": "未知命名空间 #{id}",
+      "personal": "个人",
+      "organization": "组织"
+    },
+    "packages": {
+      "title": "全站包清单",
+      "search": "包名或所有者/仓库名",
+      "total": "找到 {count} 个包版本和镜像标签",
+      "empty": "没有符合筛选条件的包版本或镜像标签。",
+      "package": "包或镜像",
+      "published": "发布时间",
+      "yanked": "已撤回",
+      "registry_disabled": "注册表已停用"
+    },
+    "health": {
+      "title": "实例健康状态",
+      "refresh": "刷新健康检查",
+      "load_failed": "无法读取实例健康状态。",
+      "version": "版本 {version}",
+      "checked": "最近检查于 {time}",
+      "checks": {
+        "database": "数据库",
+        "filesystem": "仓库存储",
+        "git": "Git",
+        "metrics": "监控指标",
+        "smtp": "SMTP（配置后检查）"
+      },
+      "status": {
+        "ok": "正常",
+        "degraded": "部分异常",
+        "unhealthy": "不健康",
+        "error": "检查失败",
+        "builtin": "内置",
+        "not_initialized": "尚未初始化"
+      }
+    },
     "title": "管理面板",
     "overview": "概览",
     "nav_label": "管理后台导航",
@@ -1467,6 +1778,13 @@
       "desc": "查看安全事件和操作历史",
       "total": "记录总数",
       "detail_title": "审计日志 #{id}",
+      "actor_id": "执行者 ID",
+      "subject_id": "被代理用户 ID",
+      "subject": "被代理用户",
+      "agent": "Agent",
+      "filter_actor": "按执行者筛选",
+      "filter_subject": "按被代理用户筛选",
+      "invalid_account": "请输入正整数账号 ID。",
       "filter_all": "所有操作",
       "no_details": "无额外详情",
       "fields": {
@@ -1526,17 +1844,19 @@
       "title": "登录尝试",
       "matching": "共 {total} 条匹配记录",
       "refresh": "刷新",
-      "filter_username": "按用户名筛选登录尝试",
       "username": "用户名",
-      "filter_provider": "按认证方式筛选登录尝试",
+      "provider": "认证方式",
       "provider_placeholder": "认证方式(password、ldap…)",
-      "filter_status": "按结果筛选登录尝试",
+      "result": "结果",
       "status_all": "全部结果",
       "status_failure": "仅失败",
       "status_success": "仅成功",
-      "start_time": "登录尝试开始时间",
-      "end_time": "登录尝试结束时间",
+      "start_time": "开始时间",
+      "end_time": "结束时间",
       "apply": "应用",
+      "clear": "清除筛选",
+      "invalid_time": "请输入有效的开始或结束时间。",
+      "invalid_range": "开始时间必须早于或等于结束时间。",
       "empty": "没有匹配的登录尝试。",
       "success": "成功",
       "failed": "失败",
@@ -1559,7 +1879,7 @@
         "ldap_base_dn": "LDAP Base DN",
         "ldap_user_filter": "LDAP 用户过滤器"
       },
-      "title": "SSO 提供方",
+      "title": "认证源",
       "empty": "尚未配置 SSO 提供方。",
       "testing": "测试中...",
       "test_connection": "测试连接",
@@ -1674,6 +1994,9 @@
   },
   "time_tracking": {
     "title": "时间跟踪",
+    "tracked_time": "议题工时",
+    "issue_number": "议题编号",
+    "open_issue": "打开议题",
     "add_failed": "添加工时记录失败",
     "duration_hours": "时长(小时)",
     "note": "备注",

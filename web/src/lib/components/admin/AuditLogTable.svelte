@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { createT, formatDate, formatDateTime } from '$lib/i18n';
+  import { createT, formatDateTime } from '$lib/i18n';
   import type { AuditLogEntry } from '$lib/api/client.svelte';
 
   const t = createT();
@@ -44,10 +44,10 @@
       </tr>
     </thead>
     <tbody>
-      {#each logs as log}
+      {#each logs as log (log.id)}
         <tr>
-          <td class="time-cell" title={formatDateTime(log.created_at)}>
-            {formatDate(log.created_at)}
+          <td class="time-cell">
+            <time datetime={log.created_at}>{formatDateTime(log.created_at)}</time>
           </td>
           <td class="user-cell">
             {#if log.username}
@@ -57,6 +57,7 @@
             {:else}
               <span class="anonymous">—</span>
             {/if}
+            {#if log.user_ref?.kind === 'agent'}<small class="actor-kind">{t('admin.audit.agent')}</small>{/if}
           </td>
           <td>
             <span class="action-badge surface" data-action={log.action}>
@@ -119,6 +120,7 @@
   .user-cell .username-text { font-weight: 500; }
   .user-cell .user-id { color: var(--text-secondary); }
   .user-cell .anonymous { color: var(--text-secondary); }
+  .user-cell .actor-kind { color: var(--text-secondary); margin-inline-start: 6px; }
   .resource-cell { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .resource-link { color: var(--accent); }
   .text-muted { color: var(--text-secondary); }

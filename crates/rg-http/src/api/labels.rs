@@ -7,12 +7,12 @@
 //! DELETE /api/v1/repos/:owner/:name/labels/:id  — delete label
 
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
 use crate::api::repo_access::{require_read, require_write};
@@ -39,6 +39,22 @@ pub struct UpdateLabelRequest {
     pub description: Option<String>,
 }
 
+#[derive(Deserialize)]
+pub struct ListLabelsQuery {
+    #[serde(default)]
+    include_counts: bool,
+}
+
+#[derive(Serialize)]
+pub struct ListedLabel {
+    #[serde(flatten)]
+    label: rg_db::entities::label::Model,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    open_issues: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    closed_issues: Option<i64>,
+}
+
 /// GET /api/v1/repos/:owner/:name/labels
 #[utoipa::path(
     get,
@@ -47,6 +63,7 @@ pub struct UpdateLabelRequest {
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("include_counts" = Option<bool>, Query, description = "Include open and closed issue counts"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
@@ -57,15 +74,30 @@ pub async fn list_labels(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((owner, name)): Path<(String, String)>,
-) -> impl IntoResponse {
-    let _repo = match require_read(&state, &headers, &owner, &name).await {
-        Ok(r) => r,
-        Err(e) => return e.into_response(),
+    Query(query): Query<ListLabelsQuery>,
+) -> Result<Json<Vec<ListedLabel>>, AppError> {
+    use rg_db::ops::label_ops;
+
+    let repo = require_read(&state, &headers, &owner, &name).await?;
+    let labels = label_ops::list_by_repo(&state.db, repo.id).await?;
+    let counts = if query.include_counts && !labels.is_empty() {
+        label_ops::issue_counts_by_label(&state.db, repo.id).await?
+    } else {
+        Default::default()
     };
-    match rg_core::label::service::list_labels(&state.db, &owner, &name).await {
-        Ok(labels) => (StatusCode::OK, Json(serde_json::json!(labels))).into_response(),
-        Err(e) => AppError::from(e).into_response(),
-    }
+    Ok(Json(
+        labels
+            .into_iter()
+            .map(|label| {
+                let (open, closed) = counts.get(&label.id).copied().unwrap_or_default();
+                ListedLabel {
+                    label,
+                    open_issues: query.include_counts.then_some(open),
+                    closed_issues: query.include_counts.then_some(closed),
+                }
+            })
+            .collect(),
+    ))
 }
 
 /// GET /api/v1/repos/:owner/:name/labels/:id

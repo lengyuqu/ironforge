@@ -34,6 +34,103 @@ pub async fn list_by_repo(
         .context("db: list milestones by repo")
 }
 
+#[derive(Debug, FromQueryResult, serde::Serialize)]
+pub struct WorkspaceMilestoneRow {
+    #[sea_orm(nested)]
+    #[serde(flatten)]
+    pub milestone: Milestone,
+    pub namespace: Option<String>,
+    pub repository: String,
+}
+
+/// Page milestones in related, readable repositories before resolving counts.
+pub async fn list_workspace_milestones(
+    db: &DatabaseConnection,
+    actor: i64,
+    readers: &[i64],
+    state: Option<&str>,
+    search: Option<&str>,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<WorkspaceMilestoneRow>, u64)> {
+    use crate::entities::{repo_watch, repository};
+    use sea_orm::sea_query::{Expr, Func, LikeExpr, Query, SimpleExpr};
+
+    use milestone::Column as MilestoneColumn;
+    use repository::Column as RepoColumn;
+
+    let watched = Query::select()
+        .column(repo_watch::Column::RepoId)
+        .from(repo_watch::Entity)
+        .and_where(repo_watch::Column::UserId.eq(actor))
+        .and_where(repo_watch::Column::WatchState.eq("watching"))
+        .to_owned();
+    let namespace = super::repo_ops::repository_namespace();
+    let mut query = MilestoneEntity::find()
+        .join(JoinType::InnerJoin, milestone::Relation::Repository.def())
+        .join(JoinType::LeftJoin, repository::Relation::Owner.def())
+        .join(JoinType::LeftJoin, repository::Relation::Organization.def())
+        .filter(RepoColumn::DeletedAt.is_null())
+        .filter(super::repo_ops::repository_read_visibility(readers))
+        .filter(
+            Condition::any()
+                .add(super::repo_ops::private_repo_read_grant(actor))
+                .add(RepoColumn::Id.in_subquery(watched)),
+        );
+    if let Some(state) = state {
+        query = query.filter(MilestoneColumn::State.eq(state));
+    }
+    if let Some(search) = search {
+        let contains = |value: SimpleExpr, term: &str| {
+            Expr::expr(Func::lower(value))
+                .like(LikeExpr::new(super::like_pattern(term)).escape('!'))
+        };
+        let repository_name: SimpleExpr = Expr::col((repository::Entity, RepoColumn::Name)).into();
+        let mut matching = Condition::any()
+            .add(contains(
+                Expr::col((MilestoneEntity, MilestoneColumn::Title)).into(),
+                search,
+            ))
+            .add(contains(repository_name.clone(), search))
+            .add(contains(namespace.clone(), search));
+        if let Some((owner, repo)) = search.split_once('/') {
+            let (owner, repo) = (owner.trim(), repo.trim());
+            if !owner.is_empty() && !repo.is_empty() {
+                matching = matching.add(
+                    Condition::all()
+                        .add(contains(namespace.clone(), owner))
+                        .add(contains(repository_name, repo)),
+                );
+            }
+        }
+        query = query.filter(matching);
+    }
+    let total = query
+        .clone()
+        .count(db)
+        .await
+        .context("db: count workspace milestones")?;
+    if offset >= total {
+        return Ok((Vec::new(), total));
+    }
+    let no_deadline: SimpleExpr = Expr::case(MilestoneColumn::DueDate.is_null(), 1)
+        .finally(0)
+        .into();
+    let entries = query
+        .column_as(namespace, "namespace")
+        .column_as(RepoColumn::Name, "repository")
+        .order_by_asc(no_deadline)
+        .order_by_asc(MilestoneColumn::DueDate)
+        .order_by_desc(MilestoneColumn::Id)
+        .offset(offset)
+        .limit(limit)
+        .into_model::<WorkspaceMilestoneRow>()
+        .all(db)
+        .await
+        .context("db: list workspace milestones")?;
+    Ok((entries, total))
+}
+
 /// Create a new milestone.
 pub async fn create(db: &DatabaseConnection, model: ActiveModel) -> Result<Milestone> {
     model.insert(db).await.context("db: create milestone")
@@ -92,6 +189,7 @@ pub async fn counts_by_milestones(
         .column(issue::Column::MilestoneId)
         .column_as(issue::Column::Id.count(), "cnt")
         .filter(issue::Column::MilestoneId.is_in(ids.clone()))
+        .filter(issue::Column::DeletedAt.is_null())
         .filter(issue::Column::State.ne("closed"))
         .group_by(issue::Column::MilestoneId)
         .into_tuple()
@@ -110,6 +208,7 @@ pub async fn counts_by_milestones(
         .column(issue::Column::MilestoneId)
         .column_as(issue::Column::Id.count(), "cnt")
         .filter(issue::Column::MilestoneId.is_in(ids))
+        .filter(issue::Column::DeletedAt.is_null())
         .filter(issue::Column::State.eq("closed"))
         .group_by(issue::Column::MilestoneId)
         .into_tuple()

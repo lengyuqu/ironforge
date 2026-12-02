@@ -12,6 +12,7 @@
   import PullCreateForm from '$lib/components/pulls/PullCreateForm.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
+  import { buildBranchComparisonHref } from '$lib/utils/repoUrls';
   import { buildQueryHref, readEnumParam, readPageParam } from '$lib/utils/urlQuery';
 
   const t = createT();
@@ -28,7 +29,10 @@
   let filterState = $derived(readEnumParam(page.url, 'state', 'open', PULL_STATES));
   let currentPage = $derived(readPageParam(page.url));
   let total = $state(0);
-  let showCreate = $state(false);
+  const fromComparison = $derived(page.url.searchParams.get('new') === '1');
+  let showCreate = $derived(fromComparison);
+  const initialBase = $derived(fromComparison ? page.url.searchParams.get('base') ?? undefined : undefined);
+  const initialHead = $derived(fromComparison ? page.url.searchParams.get('head') ?? undefined : undefined);
 
   const latest = createLatest();
 
@@ -83,6 +87,13 @@
     showCreate = false;
     await goto(`/${owner}/${repo}/pulls/${number}`);
   }
+
+  function closeCreate() {
+    showCreate = false;
+    if (fromComparison) {
+      void goto(buildQueryHref(page.url, { new: null, base: null, head: null }), { keepFocus: true });
+    }
+  }
 </script>
 
 <svelte:head>
@@ -94,14 +105,17 @@
     filter={filterState}
     onFilterChange={changeFilter}
   />
-  <button class="btn-primary" onclick={() => (showCreate = !showCreate)}>
-    {t('pulls.new')}
-  </button>
+  <div class="toolbar-actions">
+    <a href={buildBranchComparisonHref(owner, repo)} class="btn-secondary">{t('pulls.compare.action')}</a>
+    <button class="btn-primary" onclick={() => showCreate ? closeCreate() : (showCreate = true)}>
+      {t('pulls.new')}
+    </button>
+  </div>
 </div>
 
 {#if showCreate}
   <PullCreateForm {owner} {repo} defaultBranch={repoContext?.repoInfo?.default_branch}
-    onCreated={handleCreated} onCancel={() => (showCreate = false)} />
+    {initialBase} {initialHead} onCreated={handleCreated} onCancel={closeCreate} />
 {/if}
 
 {#if error}
@@ -117,7 +131,10 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
     margin-bottom: 16px;
   }
+  .toolbar-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 </style>

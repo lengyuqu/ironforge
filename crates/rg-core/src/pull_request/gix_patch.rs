@@ -112,7 +112,7 @@ pub(super) fn is_tree_change(change: &Change) -> bool {
     }
 }
 
-fn render_change(
+pub(super) fn render_change(
     change: &Change,
     cache: &mut gix::diff::blob::Platform,
     out: &mut Vec<u8>,

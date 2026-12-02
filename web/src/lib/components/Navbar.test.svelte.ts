@@ -191,13 +191,13 @@ describe('Navbar.svelte', () => {
       expect(input).not.toMatch(/min-width:\s*180px/);
     });
 
-    it('keeps the desktop grid untouched', () => {
-      // The single-column layout only applies below 900px; the desktop rule
-      // still lays the three areas out side by side.
-      const inner = ruleFor('.navbar-inner');
-      expect(inner).toMatch(
-        /grid-template-columns:\s*minmax\(260px,\s*1\.2fr\)\s+minmax\(240px,\s*1fr\)\s+minmax\(320px,\s*1\.2fr\)/
+    it('uses the space between both nav groups for desktop search', () => {
+      expect(ruleFor('.navbar-inner')).toMatch(
+        /grid-template-columns:\s*max-content\s+minmax\(0,\s*1fr\)\s+max-content/
       );
+      const search = ruleFor('.navbar-search');
+      expect(search).toMatch(/^\s*width:\s*100%/m);
+      expect(search).toMatch(/min-width:\s*0/);
     });
   });
 });

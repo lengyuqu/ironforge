@@ -4,23 +4,24 @@
   const t = createT();
 
   let {
-    owner,
+    owner = '',
     repos,
   }: {
-    owner: string;
-    repos: { id: number; name: string; description: string | null; is_private: boolean; created_at: string }[];
+    owner?: string;
+    repos: { id: number; name: string; namespace?: string; description: string | null; is_private: boolean; created_at: string }[];
   } = $props();
 </script>
 
 <div class="repo-list">
   {#each repos as repo (repo.id)}
-    <a href={`/${owner}/${repo.name}`} class="repo-item">
+    {@const namespace = repo.namespace ?? owner}
+    <a href={`/${encodeURIComponent(namespace)}/${encodeURIComponent(repo.name)}`} class="repo-item">
       <div class="repo-icon">
         {repo.is_private ? '🔒' : '📂'}
       </div>
       <div class="repo-info">
         <div class="repo-name">
-          {owner}/{repo.name}
+          {namespace}/{repo.name}
           {#if repo.is_private}
             <span class="badge-private">{t('dashboard.repo.private')}</span>
           {/if}
@@ -53,7 +54,7 @@
 
   .repo-icon { font-size: 20px; margin-top: 2px; }
 
-  .repo-info { flex: 1; }
+  .repo-info { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
   .repo-name {
     font-weight: 600;

@@ -1,6 +1,25 @@
 // Shared repo URL builders — keep tree/blob/commit links consistent between
 // the repo overview page and its sub-components.
 
+export function buildMilestoneIssuesHref(owner: string, repo: string, id: number, state: 'open' | 'closed' | 'all'): string {
+  const params = new URLSearchParams({ milestone: String(id) });
+  if (state !== 'open') params.set('state', state);
+  return `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/issues?${params}`;
+}
+
+export function buildBranchComparisonHref(owner: string, repo: string, base = '', head = ''): string {
+  const params = new URLSearchParams();
+  if (base) params.set('base', base);
+  if (head) params.set('head', head);
+  const path = `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/compare`;
+  return params.size ? `${path}?${params}` : path;
+}
+
+export function buildWikiHistoryHref(owner: string, repo: string, title: string, revision?: number): string {
+  const path = `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/wiki/${encodeURIComponent(title)}/history`;
+  return revision === undefined ? path : `${path}?revision=${revision}`;
+}
+
 /** Serialize ref/path into a query string (with leading '?' when non-empty). */
 export function buildRepoQuery(ref: string, path: string): string {
   const params = new URLSearchParams();

@@ -12,6 +12,7 @@
   import PrTimeline from '$lib/components/pulls/PrTimeline.svelte';
   import PrThreads from '$lib/components/pulls/PrThreads.svelte';
   import PrDiffView from '$lib/components/pulls/PrDiffView.svelte';
+  import PrCommitList from '$lib/components/pulls/PrCommitList.svelte';
   import PrReviewForm from '$lib/components/pulls/PrReviewForm.svelte';
   import { pulls, reviews } from '$lib/api/client.svelte';
   import PrReviewList from '$lib/components/pulls/PrReviewList.svelte';
@@ -22,27 +23,40 @@
   import { createLatest } from '$lib/utils/latest';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
+  import { buildQueryHref, readEnumParam } from '$lib/utils/urlQuery';
   import type { PrTimelineEvent, PrReview, PullRequest, ReviewComment } from '$lib/types/entities';
 
   const t = createT();
   const latest = createLatest();
+  const diffLatest = createLatest();
+  const tabs = ['conversation', 'commits', 'changes', 'reviews'] as const;
 
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
   let number = $derived(parseInt(page.params.number!));
   let pr = $state<PullRequest | null>(null);
   let diffData = $state<PrDiff | null>(null);
+  let diffLoading = $state(true);
+  let diffError = $state('');
   let reviewList = $state<PrReview[]>([]);
   let reviewComments = $state<ReviewComment[]>([]);
   let timeline = $state<PrTimelineEvent[]>([]);
   let mergeQueue = $state<MergeQueueEntry[]>([]);
   let loading = $state(true);
   let error = $state('');
-  let activeTab = $state('conversation');
+  const activeTab = $derived(readEnumParam(page.url, 'tab', 'conversation', tabs));
   let updatingDraft = $state(false);
 
   $effect(() => {
     void loadPR();
+    return latest.invalidate;
+  });
+
+  $effect(() => {
+    if (activeTab === 'changes' && !loading && pr) {
+      void loadDiff(owner, repo, number);
+      return diffLatest.invalidate;
+    }
   });
 
   async function loadPR() {
@@ -53,9 +67,8 @@
     try {
       loading = true;
       error = '';
-      const [prData, diffResult, reviewResult, commentsResult, timelineResult, queueResult] = await Promise.all([
+      const [prData, reviewResult, commentsResult, timelineResult, queueResult] = await Promise.all([
         pulls.get(reqOwner, reqRepo, reqNumber),
-        pulls.diff(reqOwner, reqRepo, reqNumber).catch(() => null),
         reviews.list(reqOwner, reqRepo, reqNumber).catch(() => []),
         reviews.comments(reqOwner, reqRepo, reqNumber).catch(() => []),
         reviews.timeline(reqOwner, reqRepo, reqNumber).catch(() => []),
@@ -63,19 +76,37 @@
       ]);
       if (!isCurrent()) return;
       pr = prData;
-      diffData = diffResult;
       reviewList = reviewResult || [];
       reviewComments = commentsResult || [];
       timeline = timelineResult || [];
       mergeQueue = queueResult || [];
     } catch (e: unknown) {
       if (!isCurrent()) return;
+      pr = null;
       error = toErrorMessage(e);
     } finally {
       if (isCurrent()) {
         loading = false;
       }
     }
+  }
+
+  async function loadDiff(owner: string, repo: string, number: number) {
+    const current = diffLatest.begin();
+    diffLoading = true;
+    diffError = '';
+    try {
+      const result = await pulls.diff(owner, repo, number, current.signal);
+      if (current()) diffData = result;
+    } catch (e) {
+      if (current()) diffError = toErrorMessage(e, t('errors.load_failed'));
+    } finally {
+      if (current()) diffLoading = false;
+    }
+  }
+
+  function tabHref(tab: typeof tabs[number]) {
+    return buildQueryHref(page.url, { tab: tab === 'conversation' ? null : tab, commit_page: null, commit_snapshot: null });
   }
 
   async function toggleDraft() {
@@ -107,18 +138,13 @@
 
     <AttachmentPanel {owner} {repo} target="pulls" targetId={number} />
 
-    <!-- Tabs -->
-    <div class="pr-tabs">
-      <button class="tab" class:active={activeTab === 'conversation'} onclick={() => activeTab = 'conversation'}>
-        {t('pulls.tabs.conversation')}
-      </button>
-      <button class="tab" class:active={activeTab === 'diff'} onclick={() => activeTab = 'diff'}>
-        {t('pulls.tabs.changes')}
-      </button>
-      <button class="tab" class:active={activeTab === 'review'} onclick={() => activeTab = 'review'}>
-        {t('pulls.tabs.reviews')} ({reviewList.length})
-      </button>
-    </div>
+    <nav class="pr-tabs" aria-label={t('pulls.tabs.sections')}>
+      {#each tabs as tab (tab)}
+        <a class="tab" class:active={activeTab === tab} href={tabHref(tab)} aria-current={activeTab === tab ? 'page' : undefined}>
+          {t(`pulls.tabs.${tab}`)}{tab === 'reviews' ? ` (${reviewList.length})` : ''}
+        </a>
+      {/each}
+    </nav>
 
     <!-- Conversation tab -->
     {#if activeTab === 'conversation'}
@@ -143,13 +169,24 @@
       </div>
     {/if}
 
-    <!-- Diff tab -->
-    {#if activeTab === 'diff'}
-      <PrDiffView {owner} {repo} prNumber={number} {pr} {diffData} comments={reviewComments} onChanged={loadPR} />
+    {#if activeTab === 'commits'}
+      <PrCommitList {owner} {repo} {number} />
+    {/if}
+
+    {#if activeTab === 'changes'}
+      {#if diffLoading}
+        <LoadingState />
+      {:else if diffError}
+        <ErrorBanner message={diffError}>
+          <button class="btn-outline btn-sm" type="button" onclick={() => loadDiff(owner, repo, number)}>{t('common.retry')}</button>
+        </ErrorBanner>
+      {:else}
+        <PrDiffView {owner} {repo} prNumber={number} {pr} {diffData} comments={reviewComments} onChanged={loadPR} />
+      {/if}
     {/if}
 
     <!-- Review tab -->
-    {#if activeTab === 'review'}
+    {#if activeTab === 'reviews'}
       <PrReviewForm {owner} {repo} prNumber={number} onSubmitted={loadPR} />
       <PrReviewList {owner} {repo} prNumber={number} reviews={reviewList} onDismissed={loadPR} />
     {/if}
@@ -161,6 +198,7 @@
 
   .pr-tabs {
     display: flex;
+    flex-wrap: wrap;
     gap: 0;
     border-bottom: 1px solid var(--border);
     margin-bottom: 16px;
@@ -174,6 +212,7 @@
     color: var(--text-secondary);
     font-size: 14px;
     cursor: pointer;
+    text-decoration: none;
   }
   .tab.active {
     color: var(--text-primary);

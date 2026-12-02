@@ -1,6 +1,7 @@
 <script lang="ts">
   import { createT } from '$lib/i18n';
   import { getUser, isLoggedIn } from '$lib/stores/auth.svelte';
+  import { getRepoContext } from '$lib/stores/repoContext.svelte';
   import { repos } from '$lib/api/client.svelte';
   import { goto } from '$app/navigation';
   import CloneModal from '$lib/components/CloneModal.svelte';
@@ -8,6 +9,7 @@
   import { toast } from '$lib/components/toast.svelte';
 
   const t = createT();
+  const repoContext = getRepoContext();
 
   interface Props {
     owner: string;
@@ -23,7 +25,9 @@
 
   // Action button states
   let starred = $state(false);
+  let starring = $state(false);
   let watchState = $state<WatchState>('not_watching');
+  let changingWatch = $state(false);
   let forking = $state(false);
   let starsLocalCount = $state(0);
   let archiveRef = $state('main');
@@ -40,15 +44,24 @@
   let stateScope = '';
   let starVersion = 0;
   let watchVersion = 0;
+  let forkVersion = 0;
 
   let currentUsername = $derived(getUser()?.username || '');
   let isOwnRepo = $derived(Boolean(currentUsername) && currentUsername === owner);
+  let repoHref = $derived(`/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`);
 
   // Sync when prop changes
   $effect(() => {
     starsLocalCount = starsCount;
     if (!isLoggedIn()) {
       starred = false;
+      starring = false;
+      starVersion += 1;
+      watchState = 'not_watching';
+      changingWatch = false;
+      watchVersion += 1;
+      forking = false;
+      forkVersion += 1;
     }
   });
 
@@ -66,7 +79,11 @@
         starVersion += 1;
         watchVersion += 1;
         starred = false;
+        starring = false;
         watchState = 'not_watching';
+        changingWatch = false;
+        forking = false;
+        forkVersion += 1;
       }
       stateScope = scope;
     }
@@ -116,7 +133,11 @@
       repos
         .watchStatus(owner, repo)
         .then((res) => {
-          if (watchIsCurrent()) watchState = res.watch_state;
+          if (watchIsCurrent()) {
+            watchState = res.watch_state === 'watching' || res.watch_state === 'ignoring'
+              ? res.watch_state
+              : 'not_watching';
+          }
         })
         .catch(() => {
           if (watchIsCurrent()) watchState = 'not_watching';
@@ -125,28 +146,30 @@
   }
 
   async function toggleStar() {
-    if (!isLoggedIn()) return;
+    if (!isLoggedIn() || starring) return;
 
     // A load that started before this click must not write its stale answer.
-    starVersion += 1;
+    const version = ++starVersion;
 
     // The answer belongs to the repository that was on screen when it was asked
     // for; if the header moved on, drop it instead of writing it to the new one.
     const scope = `${owner}/${repo}`;
-    const isCurrent = () => scope === `${owner}/${repo}`;
+    const isCurrent = () => version === starVersion && scope === `${owner}/${repo}`;
 
     const prevStarred = starred;
     const prevCount = starsLocalCount;
 
     // Optimistic update
+    starring = true;
     starred = !starred;
-    starsLocalCount = starred ? starsLocalCount + 1 : starsLocalCount - 1;
+    starsLocalCount = Math.max(0, prevCount + (starred ? 1 : -1));
 
     try {
       const res = await repos.star(owner, repo);
       if (!isCurrent()) return;
       starred = res.starred;
-      starsLocalCount = starred ? prevCount + 1 : prevCount - 1;
+      starsLocalCount = Math.max(0, prevCount + (starred ? 1 : -1));
+      repoContext?.onStarChange();
     } catch (e: unknown) {
       if (!isCurrent()) return;
       // Revert on error and show feedback
@@ -154,17 +177,19 @@
       starsLocalCount = prevCount;
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(t('repo.star_failed', 'Failed to update star') + ': ' + msg);
+    } finally {
+      if (isCurrent()) starring = false;
     }
   }
 
   async function cycleWatch() {
-    if (!isLoggedIn()) return;
+    if (!isLoggedIn() || changingWatch) return;
 
     // Same guards as toggleStar, for the watch field only.
-    watchVersion += 1;
+    const version = ++watchVersion;
 
     const scope = `${owner}/${repo}`;
-    const isCurrent = () => scope === `${owner}/${repo}`;
+    const isCurrent = () => version === watchVersion && scope === `${owner}/${repo}`;
 
     const states: WatchState[] = ['not_watching', 'watching', 'ignoring'];
     const currentIndex = states.indexOf(watchState);
@@ -172,6 +197,7 @@
     const prevState = watchState;
 
     // Optimistic update
+    changingWatch = true;
     watchState = nextState;
 
     try {
@@ -180,16 +206,20 @@
       } else {
         await repos.watch(owner, repo, nextState);
       }
+      if (isCurrent()) repoContext?.onWatchChange();
     } catch (e: unknown) {
       if (!isCurrent()) return;
       // Revert on error and show feedback
       watchState = prevState;
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(t('repo.watch_failed', 'Failed to update watch status') + ': ' + msg);
+    } finally {
+      if (isCurrent()) changingWatch = false;
     }
   }
 
   async function handleFork() {
+    if (forking) return;
     if (!isLoggedIn()) {
       toast.warning(t('repo.fork.login_required'));
       return;
@@ -201,19 +231,25 @@
     }
 
     forking = true;
+    const version = ++forkVersion;
+    const scope = repoHref;
+    const isCurrent = () => version === forkVersion && scope === repoHref;
 
     try {
       const result = await repos.fork(owner, repo);
+      if (!isCurrent()) return;
       const forkOwner = getUser()?.username;
       const forkName = result?.name || repo;
       toast.success(t('repo.fork.success'));
       if (forkOwner) {
-        goto(`/${forkOwner}/${forkName}`);
+        await goto(`/${encodeURIComponent(forkOwner)}/${encodeURIComponent(forkName)}`);
       }
     } catch (e: unknown) {
+      if (!isCurrent()) return;
       const msg = e instanceof Error ? e.message : String(e);
       toast.error(t('repo.fork.failed') + ': ' + msg);
-      forking = false;
+    } finally {
+      if (isCurrent()) forking = false;
     }
   }
 
@@ -236,48 +272,63 @@
 </script>
 
 <div class="repo-actions">
-  <button
-    class="action-btn btn btn-outline btn-sm"
-    class:starred={starred}
-    class:disabled={!isLoggedIn()}
-    onclick={toggleStar}
-    aria-pressed={starred}
-    title={isLoggedIn() ? (starred ? t('repo.unstar') : t('repo.star')) : t('repo.login_to_star')}
-    aria-label={isLoggedIn() ? (starred ? t('repo.unstar') : t('repo.star')) : t('repo.login_to_star')}
-  >
-    <span class="star-icon" data-starred={starred ? 'true' : 'false'} aria-hidden="true">
-      <Icon name={starred ? 'star-filled' : 'star'} size={15} />
-    </span>
-    <span class="count">{starsLocalCount}</span>
-  </button>
+  <div class="action-group">
+    <button
+      class="action-toggle action-btn btn btn-outline btn-sm"
+      class:starred={starred}
+      disabled={!isLoggedIn() || starring}
+      onclick={toggleStar}
+      aria-pressed={starred}
+      title={isLoggedIn() ? (starred ? t('repo.unstar') : t('repo.star')) : t('repo.login_to_star')}
+      aria-label={isLoggedIn() ? (starred ? t('repo.unstar') : t('repo.star')) : t('repo.login_to_star')}
+    >
+      <span class="star-icon" data-starred={starred ? 'true' : 'false'} aria-hidden="true">
+        <Icon name={starred ? 'star-filled' : 'star'} size={15} />
+      </span>
+    </button>
+    <a class="count action-link action-btn btn btn-outline btn-sm"
+      href={`${repoHref}/stars`}
+      aria-label={t('repo.stargazers_count', { count: starsLocalCount })}
+      title={t('repo.stargazers')}>{starsLocalCount}</a>
+  </div>
 
-  <button
-    class="action-btn btn btn-outline btn-sm"
-    class:watching={watchState !== 'not_watching'}
-    class:ignoring={watchState === 'ignoring'}
-    class:disabled={!isLoggedIn()}
-    onclick={cycleWatch}
-    title={isLoggedIn() ? getWatchLabel() : t('repo.login_to_watch')}
-    aria-label={isLoggedIn() ? getWatchLabel() : t('repo.login_to_watch')}
-  >
-    <span class="watch-icon" aria-hidden="true">
-      <Icon name={watchState === 'ignoring' ? 'eye-off' : 'eye'} size={15} />
-    </span>
-    <span class="label">{getWatchLabel()}</span>
-  </button>
+  <div class="action-group">
+    <button
+      class="action-toggle action-btn btn btn-outline btn-sm"
+      class:watching={watchState !== 'not_watching'}
+      class:ignoring={watchState === 'ignoring'}
+      disabled={!isLoggedIn() || changingWatch}
+      onclick={cycleWatch}
+      title={isLoggedIn() ? getWatchLabel() : t('repo.login_to_watch')}
+      aria-label={isLoggedIn() ? getWatchLabel() : t('repo.login_to_watch')}
+    >
+      <span class="watch-icon" aria-hidden="true">
+        <Icon name={watchState === 'ignoring' ? 'eye-off' : 'eye'} size={15} />
+      </span>
+      <span class="label">{getWatchLabel()}</span>
+    </button>
+    <a class="action-link action-btn btn btn-outline btn-sm" href={`${repoHref}/watchers`}>
+      {t('repo.watchers')}
+    </a>
+  </div>
 
-  <button
-    class="action-btn btn btn-outline btn-sm fork-btn"
-    class:loading={forking}
-    class:disabled={!isLoggedIn() || isOwnRepo}
-    onclick={handleFork}
-    disabled={forking || !isLoggedIn()}
-    title={getForkTitle()}
-    aria-label={getForkTitle()}
-  >
-    <span class="fork-icon" aria-hidden="true"><Icon name="git-fork" size={15} /></span>
-    <span class="label">{forking ? t('repo.forking') : t('repo.fork.label')}</span>
-  </button>
+  <div class="action-group">
+    <button
+      class="action-toggle action-btn btn btn-outline btn-sm fork-btn"
+      class:loading={forking}
+      class:disabled={!isLoggedIn() || isOwnRepo}
+      onclick={handleFork}
+      disabled={forking || !isLoggedIn()}
+      title={getForkTitle()}
+      aria-label={getForkTitle()}
+    >
+      <span class="fork-icon" aria-hidden="true"><Icon name="git-fork" size={15} /></span>
+      <span class="label">{forking ? t('repo.forking') : t('repo.fork.label')}</span>
+    </button>
+    <a class="action-link action-btn btn btn-outline btn-sm" href={`${repoHref}/forks`}>
+      {t('repo.forks')}
+    </a>
+  </div>
 
   <div class="clone-area">
     <button
@@ -301,6 +352,7 @@
     display: flex;
     gap: 8px;
     align-items: center;
+    flex-wrap: wrap;
   }
 
   .action-btn {
@@ -348,9 +400,21 @@
     align-items: center;
   }
 
-  .count {
-    min-width: 20px;
-    text-align: left;
+  .action-group {
+    display: inline-flex;
+    align-items: stretch;
+  }
+
+  .action-toggle {
+    border-start-end-radius: 0;
+    border-end-end-radius: 0;
+  }
+
+  .action-link {
+    justify-content: center;
+    border-inline-start: 0;
+    border-start-start-radius: 0;
+    border-end-start-radius: 0;
   }
 
   .label {

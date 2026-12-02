@@ -6,6 +6,7 @@
   import { confirmDialog } from '$lib/components/confirm.svelte';
   import { timeTracking } from '$lib/api/client.svelte';
   import { toErrorMessage } from '$lib/utils/error';
+  import { onDestroy } from 'svelte';
   import type { TimeEntry } from '$lib/types/entities';
 
   const t = createT();
@@ -19,6 +20,7 @@
     totalPages,
     onPageChange,
     onRefresh,
+    canDelete = true,
   }: {
     owner: string;
     repo: string;
@@ -29,10 +31,13 @@
     totalPages: number;
     onPageChange: (page: number) => void;
     onRefresh: () => void | Promise<void>;
+    canDelete?: boolean;
   } = $props();
 
   let deletingId = $state<number | null>(null);
   let error = $state('');
+  let active = true;
+  onDestroy(() => { active = false; });
 
   function fmtMinutes(m: number): string {
     if (m < 60) return `${m}m`;
@@ -42,12 +47,13 @@
   }
 
   async function handleDelete(id: number) {
-    if (!(await confirmDialog({ variant: 'danger', message: t('confirm.time_entry_delete') }))) return;
+    if (!canDelete || deletingId !== null) return;
+    deletingId = id;
     try {
-      deletingId = id;
+      if (!(await confirmDialog({ variant: 'danger', message: t('confirm.time_entry_delete') })) || !active || !canDelete) return;
       error = '';
       await timeTracking.delete(owner, repo, issueNumber, id);
-      await onRefresh();
+      if (active) await onRefresh();
     } catch (e) {
       error = toErrorMessage(e, t('time_tracking.delete_failed'));
     } finally {
@@ -65,13 +71,14 @@
 {:else if entries.length === 0}
   <EmptyState title={t('time_tracking.empty')} />
 {:else}
+  <div class="entries-scroll">
   <table class="entries-table">
     <thead>
       <tr>
         <th>{t('time_tracking.col_duration')}</th>
         <th>{t('time_tracking.note')}</th>
         <th>{t('time_tracking.col_logged')}</th>
-        <th></th>
+        {#if canDelete}<th></th>{/if}
       </tr>
     </thead>
     <tbody>
@@ -80,19 +87,20 @@
           <td class="dur-cell">{fmtMinutes(entry.duration_minutes)}</td>
           <td class="note-cell">{entry.description || '—'}</td>
           <td class="date-cell">{entry.created_at?.slice(0, 10) || ''}</td>
-          <td class="act-cell">
+          {#if canDelete}<td class="act-cell">
             <button
               class="btn-danger btn-sm"
               onclick={() => handleDelete(entry.id)}
-              disabled={deletingId === entry.id}
+              disabled={deletingId !== null}
             >
               {deletingId === entry.id ? '…' : t('common.delete')}
             </button>
-          </td>
+          </td>{/if}
         </tr>
       {/each}
     </tbody>
   </table>
+  </div>
 
   {#if totalPages > 1}
     <div class="pagination">
@@ -116,6 +124,7 @@
 {/if}
 
 <style>
+  .entries-scroll { overflow-x: auto; }
 
   .entries-table {
     width: 100%;
@@ -145,9 +154,7 @@
 
   .note-cell {
     max-width: 300px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
 
   .date-cell {

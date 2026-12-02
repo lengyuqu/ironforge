@@ -573,6 +573,7 @@ pub struct FileDiff {
     pub deletions: i64,
     pub patch: Option<String>,
     pub lines: Vec<DiffLine>,
+    pub patch_omitted: bool,
 }
 
 #[derive(Debug, serde::Serialize, PartialEq, Eq)]
@@ -830,6 +831,7 @@ fn split_unified_diff(unified_diff: &str) -> HashMap<String, String> {
     let mut patches = HashMap::new();
     let mut current_path: Option<String> = None;
     let mut current_patch = String::new();
+    let mut in_hunk = false;
 
     let flush =
         |path: &mut Option<String>, patch: &mut String, patches: &mut HashMap<String, String>| {
@@ -841,15 +843,20 @@ fn split_unified_diff(unified_diff: &str) -> HashMap<String, String> {
     for line in unified_diff.split_inclusive('\n') {
         if line.starts_with("diff --git ") {
             flush(&mut current_path, &mut current_patch, &mut patches);
+            in_hunk = false;
             let header = line.trim_end();
             current_path = header
                 .split_whitespace()
                 .nth(3)
                 .map(|path| path.trim_start_matches("b/").trim_matches('"').to_string());
-        } else if let Some(path) = line.strip_prefix("+++ ").map(str::trim) {
-            if path != "/dev/null" {
-                current_path = Some(path.trim_start_matches("b/").trim_matches('"').to_string());
-            }
+        } else if line.starts_with("@@ ") {
+            in_hunk = true;
+        } else if let Some(path) = line
+            .strip_prefix("+++ ")
+            .map(str::trim)
+            .filter(|&path| !in_hunk && path != "/dev/null")
+        {
+            current_path = Some(path.trim_start_matches("b/").trim_matches('"').to_string());
         }
         if current_path.is_some() {
             current_patch.push_str(line);
@@ -859,7 +866,7 @@ fn split_unified_diff(unified_diff: &str) -> HashMap<String, String> {
     patches
 }
 
-fn parse_diff_lines(patch: &str) -> Vec<DiffLine> {
+pub(super) fn parse_diff_lines(patch: &str) -> Vec<DiffLine> {
     let mut lines = Vec::new();
     let mut old_line = None;
     let mut new_line = None;
@@ -876,7 +883,7 @@ fn parse_diff_lines(patch: &str) -> Vec<DiffLine> {
                 old_line: None,
                 new_line: None,
             });
-        } else if old_line.is_some() && raw_line.starts_with('+') && !raw_line.starts_with("+++") {
+        } else if old_line.is_some() && raw_line.starts_with('+') {
             let line_number = new_line;
             new_line = new_line.map(|line| line + 1);
             lines.push(DiffLine {
@@ -885,7 +892,7 @@ fn parse_diff_lines(patch: &str) -> Vec<DiffLine> {
                 old_line: None,
                 new_line: line_number,
             });
-        } else if old_line.is_some() && raw_line.starts_with('-') && !raw_line.starts_with("---") {
+        } else if old_line.is_some() && raw_line.starts_with('-') {
             let line_number = old_line;
             old_line = old_line.map(|line| line + 1);
             lines.push(DiffLine {
@@ -1047,6 +1054,7 @@ fn gix_diff_numstat(
                         deletions,
                         patch: None,
                         lines: Vec::new(),
+                        patch_omitted: false,
                     });
 
                     resource_cache.clear_resource_cache_keep_allocation();

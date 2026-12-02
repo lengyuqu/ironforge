@@ -6,7 +6,7 @@ vi.mock('$lib/components/confirm.svelte', () => ({
   confirmDialog: async (o: { message: string }) => globalThis.confirm(o.message),
   promptDialog: async (o: { message: string }) => globalThis.prompt(o.message),
 }));
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { act, render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
 vi.mock('$lib/i18n', () => ({
   createT: () => (key: string, fallbackOrParams?: string | Record<string, unknown>) =>
@@ -19,8 +19,8 @@ const wikiRevision = vi.fn();
 const wikiUpdate = vi.fn();
 vi.mock('$lib/api/client.svelte', () => ({
   wiki: {
-    history: (...a: unknown[]) => wikiHistory(...a),
-    revision: (...a: unknown[]) => wikiRevision(...a),
+    listRevisionSummaries: (...a: unknown[]) => wikiHistory(...a),
+    getRevision: (...a: unknown[]) => wikiRevision(...a),
     update: (...a: unknown[]) => wikiUpdate(...a),
   },
 }));
@@ -35,7 +35,7 @@ vi.mock('$lib/components/toast.svelte', () => ({
 }));
 
 import WikiHistoryPanel from './WikiHistoryPanel.svelte';
-import type { WikiRevision } from '$lib/types/entities';
+import type { WikiRevision, WikiRevisionSummary } from '$lib/types/entities';
 
 const rev: WikiRevision = {
   id: 7,
@@ -45,13 +45,25 @@ const rev: WikiRevision = {
   created_at: '2026-09-01T00:00:00Z',
 } as unknown as WikiRevision;
 
+const summary: WikiRevisionSummary = {
+  id: rev.id,
+  version: rev.version,
+  message: rev.message,
+  author_id: null,
+  created_at: rev.created_at,
+};
+
+function history(data: WikiRevisionSummary[]) {
+  return { data, pagination: { total: data.length, total_pages: 1 } };
+}
+
 describe('WikiHistoryPanel.svelte', () => {
   let confirmMock: ReturnType<typeof vi.fn>;
 
   beforeEach(() => {
     confirmMock = vi.fn(() => true);
     vi.stubGlobal('confirm', confirmMock);
-    wikiHistory.mockReset().mockResolvedValue([rev]);
+    wikiHistory.mockReset().mockResolvedValue(history([summary]));
     wikiRevision.mockReset();
     wikiUpdate.mockReset();
     toastSuccess.mockClear();
@@ -71,14 +83,16 @@ describe('WikiHistoryPanel.svelte', () => {
       onRestored: () => {},
     });
 
-    await waitFor(() => expect(wikiHistory).toHaveBeenCalledWith('alice', 'demo', 'Home'));
+    await waitFor(() =>
+      expect(wikiHistory).toHaveBeenCalledWith('alice', 'demo', 'Home', 1, 10, expect.objectContaining({ signal: expect.any(AbortSignal) })),
+    );
     expect(await screen.findByText('v3')).toBeInTheDocument();
     expect(screen.getByText('fix typo')).toBeInTheDocument();
     expect(screen.getByText('fmt(2026-09-01T00:00:00Z)')).toBeInTheDocument();
   });
 
   it('shows the empty state when the page has no revisions', async () => {
-    wikiHistory.mockResolvedValue([]);
+    wikiHistory.mockResolvedValue(history([]));
     render(WikiHistoryPanel, {
       owner: 'alice',
       repo: 'demo',
@@ -105,9 +119,12 @@ describe('WikiHistoryPanel.svelte', () => {
     await screen.findByText('v3');
     await fireEvent.click(screen.getByText('fix typo'));
     await waitFor(() =>
-      expect(wikiRevision).toHaveBeenCalledWith('alice', 'demo', 'Home', 7)
+      expect(wikiRevision).toHaveBeenCalledWith('alice', 'demo', 'Home', 7, expect.objectContaining({ signal: expect.any(AbortSignal) }))
     );
     expect(await screen.findByText('# full v3')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'wiki.open_revision' })).toHaveAttribute(
+      'href', '/alice/demo/wiki/Home/history?revision=7',
+    );
   });
 
   it('restores the viewing revision after confirmation', async () => {
@@ -124,6 +141,22 @@ describe('WikiHistoryPanel.svelte', () => {
       expect(wikiUpdate).toHaveBeenCalledWith('alice', 'demo', 'Home', '# full v3', '1:2')
     );
     await waitFor(() => expect(onRestored).toHaveBeenCalledTimes(1));
-    expect(toastSuccess).toHaveBeenCalledWith('Version 3 restored');
+    expect(toastSuccess).toHaveBeenCalledWith('wiki.restored');
+  });
+
+  it('keeps the selected preview when an earlier request finishes late', async () => {
+    const earlier: WikiRevisionSummary = { ...summary, id: 6, version: 2, message: 'Previous edit' };
+    wikiHistory.mockResolvedValue(history([summary, earlier]));
+    let finishFirst!: (revision: WikiRevision) => void;
+    wikiRevision.mockImplementationOnce(() => new Promise<WikiRevision>((resolve) => { finishFirst = resolve; }));
+    wikiRevision.mockResolvedValueOnce({ ...rev, ...earlier, content: 'Second preview' });
+    render(WikiHistoryPanel, { owner: 'alice', repo: 'demo', title: 'Home', currentVersion: '1:2', onRestored: () => {} });
+
+    await fireEvent.click(await screen.findByText('fix typo'));
+    await fireEvent.click(screen.getByText('Previous edit'));
+    expect(await screen.findByText('Second preview')).toBeInTheDocument();
+    await act(() => finishFirst({ ...rev, content: 'Late preview' }));
+    expect(screen.getByText('Second preview')).toBeInTheDocument();
+    expect(screen.queryByText('Late preview')).toBeNull();
   });
 });

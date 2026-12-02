@@ -9,6 +9,7 @@
   import { createT, formatDate } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { renderMarkdown } from '$lib/utils/markdown';
+  import { buildWikiHistoryHref } from '$lib/utils/repoUrls';
   import type { WikiPage, WikiPageSummary } from '$lib/types/entities';
   import WikiSidebar from '$lib/components/wiki/WikiSidebar.svelte';
   import WikiEditPanel from '$lib/components/wiki/WikiEditPanel.svelte';
@@ -132,6 +133,7 @@
             <span class="text-secondary text-sm">{t('wiki.last_edited', { date: formatDate(wikiPage.updated_at) })}</span>
           {/if}
           <button class="btn-outline" onclick={toggleHistory} class:active={showHistory}>{t('wiki.history')}</button>
+          <a class="btn-outline" href={buildWikiHistoryHref(owner, repo, title)}>{t('wiki.compare_revisions')}</a>
           <button class="btn-outline" onclick={() => editing = true}>{t('wiki.edit')}</button>
           <button class="btn-outline btn-danger" onclick={handleDelete}>{t('wiki.delete') || 'Delete'}</button>
         </div>

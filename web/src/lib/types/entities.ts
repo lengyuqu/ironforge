@@ -132,6 +132,7 @@ export interface RepoInfo {
   /** Optional in older responses; treat absence as false. */
   is_template?: boolean;
   settings_version?: string | null;
+  viewer_can_write?: boolean;
 }
 
 export interface RepoTreeEntry {
@@ -147,6 +148,7 @@ export interface RepoCommitEntry {
   message: string;
   author: string;
   date: string;
+  parents?: string[];
 }
 
 export interface BlameCommit {
@@ -218,6 +220,8 @@ export interface WikiRevision {
   /** ISO 8601 */
   created_at: string;
 }
+
+export type WikiRevisionSummary = Pick<WikiRevision, 'id' | 'message' | 'author_id' | 'version' | 'created_at'>;
 
 export interface Board {
   id: number;
@@ -531,6 +535,8 @@ export interface Label {
   name: string;
   color: string;
   description?: string | null;
+  open_issues?: number;
+  closed_issues?: number;
   created_at?: string;
   updated_at?: string;
 }

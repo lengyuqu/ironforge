@@ -4,6 +4,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
+use rg_db::ops::issue_ops::IssueSort;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -114,6 +115,10 @@ pub struct ListQuery {
     /// Filter by milestone: `{id}`, `none` (no milestone) or `*` (any milestone).
     #[serde(default)]
     pub milestone: Option<String>,
+    /// Case-insensitive substring of the issue title or body.
+    pub q: Option<String>,
+    #[serde(default)]
+    pub sort: IssueSort,
     #[serde(flatten)]
     pub pagination: PaginationParams,
 }
@@ -300,6 +305,8 @@ pub struct CommentResponse {
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("q" = Option<String>, Query, description = "Search issue titles and bodies"),
+        ("sort" = Option<String>, Query, description = "newest (default), oldest, recently_updated, least_recently_updated"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
@@ -319,6 +326,12 @@ pub async fn list_issues(
         Err(e) => return e.into_response(),
     };
     let pagination = params.pagination.clamp();
+    let limit = pagination.limit();
+    let keyword = params.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
+    if keyword.is_some_and(|q| q.chars().count() > 200) {
+        return AppError::bad_request("issue search must be at most 200 characters")
+            .into_response();
+    }
     let assignee = match params.assignee.as_deref().map(str::trim) {
         Some(username) if !username.is_empty() => {
             match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
@@ -383,13 +396,15 @@ pub async fn list_issues(
         milestone,
         label_ids: &label_ids,
         assignee_id: assignee,
+        keyword,
+        sort: params.sort,
     };
     match list_by_repo_filtered(
         &state.db,
         repository.id,
         filters,
-        pagination.offset(),
-        pagination.limit(),
+        (pagination.page - 1).saturating_mul(limit),
+        limit,
     )
     .await
     {

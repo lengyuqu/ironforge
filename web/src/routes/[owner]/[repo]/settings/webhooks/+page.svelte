@@ -2,6 +2,7 @@
   import { toErrorMessage } from '$lib/utils/error';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
+  import Modal from '$lib/components/Modal.svelte';
   import { page } from '$app/state';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
@@ -17,9 +18,12 @@
   let hooks = $state<RepositoryWebhook[]>([]);
   let loading = $state(true);
   let error = $state('');
+  let editing = $state<RepositoryWebhook | null>(null);
 
   $effect(() => {
+    editing = null;
     void loadWebhooks();
+    return latest.invalidate;
   });
 
   async function loadWebhooks() {
@@ -61,7 +65,9 @@
 
   <section class="settings-section">
     <h2>{t('settings.webhooks.create_title', 'Add webhook')}</h2>
-    <WebhookForm {owner} {repo} onCreated={loadWebhooks} />
+    {#key `${owner}/${repo}`}
+      <WebhookForm {owner} {repo} onCreated={loadWebhooks} />
+    {/key}
   </section>
 
   <section class="settings-section">
@@ -69,10 +75,21 @@
     {#if loading}
       <LoadingState />
     {:else}
-      <WebhookList {owner} {repo} {hooks} onChanged={loadWebhooks} />
+      <WebhookList {owner} {repo} {hooks} onChanged={loadWebhooks} onEdit={(hook) => (editing = hook)} />
     {/if}
   </section>
 </div>
+
+{#if editing}
+  <Modal open class="modal-wide" title={t('settings.webhooks.edit')} onClose={() => (editing = null)}>
+    {#key editing.id}
+      <WebhookForm {owner} {repo} hook={editing} onCancel={() => (editing = null)} onCreated={() => {
+        editing = null;
+        return loadWebhooks();
+      }} />
+    {/key}
+  </Modal>
+{/if}
 
 <style>
   .webhooks-page {

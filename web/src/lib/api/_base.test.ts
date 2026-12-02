@@ -82,6 +82,19 @@ describe('ApiError details', () => {
     expect(e.details).toEqual({ path: ['a', 'b', 'a'] });
     expect(new ApiError('x', 500).details).toBeUndefined();
   });
+
+  it('preserves conflict reasons for clients that need a fresh preview', async () => {
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(JSON.stringify({
+      error: { code: 'CONFLICT', reason: 'REF_ADVANCED', message: 'branch moved', details: { current_sha: 'next' } },
+    }), { status: 409 }));
+    try {
+      await expect(request('/repos/alice/demo')).rejects.toMatchObject({
+        status: 409, code: 'CONFLICT', reason: 'REF_ADVANCED', details: { current_sha: 'next' },
+      });
+    } finally {
+      fetchMock.mockRestore();
+    }
+  });
 });
 
 describe('request() empty responses, legacy errors, and signal propagation', () => {

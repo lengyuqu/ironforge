@@ -1,4 +1,6 @@
 import { request, qs, type PaginatedResponse, type RequestOptions } from './_base.svelte';
+import type { DiffContent } from './pulls';
+import { isCommitRef } from '$lib/utils/repoUrls';
 import type {
   BlameResult,
   BlobContent,
@@ -20,6 +22,27 @@ interface FileOperationResponse {
   commit_sha: string;
 }
 
+export type CommitOperation = 'cherry-pick' | 'revert';
+
+export interface CommitOperationInput {
+  branch: string;
+  expected_sha: string;
+  mainline?: number;
+  message?: string;
+}
+
+export interface CommitOperationResult {
+  dry_run: false;
+  branch: string;
+  commit_sha: string;
+}
+
+export type CommitDiff = DiffContent & {
+  commit_sha: string;
+  parent_sha: string | null;
+  files_truncated: boolean;
+};
+
 type BranchRefResponse = string | { name: string; is_default?: boolean };
 type TagRefResponse = string | { name: string };
 
@@ -33,12 +56,16 @@ function normalizeTagRef(tag: TagRefResponse): { name: string } {
   return { name: tag.name };
 }
 
-/** rg-db repo_star::Model（stargazers 列表元素，无 username enrich） */
 export interface Stargazer {
   id: number;
   user_id: number;
   repo_id: number;
   created_at: string;
+  username: string | null;
+}
+
+export interface Watcher extends Stargazer {
+  updated_at: string;
 }
 
 /** fork 端点返回 repository::Model JSON（无 owner_name，跳转需自行拼 owner） */
@@ -59,11 +86,12 @@ export interface RepoForkResult {
   origin_repo_id: number | null;
 }
 
-/** forks 列表元素（repository::Model 投影） */
 export interface ForkSummary {
   id: number;
   owner_id: number;
+  owner_name: string | null;
   name: string;
+  description: string | null;
   is_private: boolean;
   default_branch: string;
   stars_count: number;
@@ -82,7 +110,36 @@ export interface RepoListEntry {
   updated_at: string;
 }
 
+export type RepositoryCollection = 'starred' | 'watching';
+
+export type SavedRepository = Pick<RepoListEntry, 'id' | 'name' | 'description' | 'is_private' | 'created_at'> & {
+  namespace: string;
+};
+
+export function hasBranchDeletionRoute(branch: string): boolean {
+  // /branches/protection is the branch protection API, including its child routes.
+  return branch !== 'protection' && !branch.startsWith('protection/')
+    && branch.split('/').every((segment) => segment && segment !== '.' && segment !== '..');
+}
+
+function branchDeletionPath(owner: string, repo: string, branch: string): string {
+  if (!hasBranchDeletionRoute(branch)) throw new Error('Branch has no deletion route');
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${encodeRepoPath(branch)}`;
+}
+
 export const repos = {
+  previewBranchDeletion: (owner: string, repo: string, branch: string, signal?: AbortSignal) =>
+    request<{ dry_run: true; would_delete: { branch: string; sha: string } }>(
+      `${branchDeletionPath(owner, repo, branch)}${qs({ dry_run: true })}`, { method: 'DELETE', signal },
+    ),
+  deleteBranch: (owner: string, repo: string, branch: string, expectedSha: string) => {
+    if (!isCommitRef(expectedSha)) throw new Error('Expected a full branch commit ID');
+    return request<{ deleted: true; branch: string; sha: string }>(
+      `${branchDeletionPath(owner, repo, branch)}${qs({ expected_sha: expectedSha })}`, { method: 'DELETE' },
+    );
+  },
+  saved: (collection: RepositoryCollection, options: { q?: string; page?: number; per_page?: number }, signal?: AbortSignal) =>
+    request<PaginatedResponse<SavedRepository>>(`/users/me/repositories${qs({ collection, ...options })}`, { signal }),
   list: (owner: string, page?: number, perPage?: number) =>
     request<PaginatedResponse<RepoListEntry>>(
       `/repos/${owner}${qs({ page, per_page: perPage })}`
@@ -92,8 +149,8 @@ export const repos = {
       `/repos/explore${qs({ page, per_page: perPage })}`,
       init,
     ),
-  get: (owner: string, name: string) =>
-    request<RepoInfo>(`/repos/${owner}/${name}`),
+  get: (owner: string, name: string, options?: RequestOptions) =>
+    request<RepoInfo>(`/repos/${owner}/${name}`, options),
   updateSettings: (owner: string, name: string, data: {
     expected_version: string;
     description?: string | null;
@@ -169,17 +226,25 @@ export const repos = {
       method: 'DELETE',
     }),
   log: (owner: string, repo: string, ref?: string, path?: string,
-    { limit, offset, signal }: { limit?: number; offset?: number; signal?: AbortSignal } = {}) => {
+    { limit, offset, signal, cache }: { limit?: number; offset?: number; signal?: AbortSignal; cache?: RequestCache } = {}) => {
     return request<{ commits: RepoCommitEntry[]; commit_sha?: string | null; has_more?: boolean }>(
-      `/repos/${owner}/${repo}/log${qs({ ref, path, limit, offset })}`, { signal },
+      `/repos/${owner}/${repo}/log${qs({ ref, path, limit, offset })}`, { signal, cache },
     );
   },
+  commitOperation: (owner: string, repo: string, sha: string, operation: CommitOperation,
+    data: CommitOperationInput & { dry_run: boolean }, options?: RequestOptions) =>
+    request<CommitOperationResult | { dry_run: true }>(
+      `/repos/${owner}/${repo}/commits/${encodeURIComponent(sha)}/${operation}`,
+      { ...options, method: 'POST', body: JSON.stringify(data) },
+    ),
   branches: (owner: string, repo: string, options?: RequestOptions) =>
     request<BranchRefResponse[]>(`/repos/${owner}/${repo}/branches`, options).then((branches) => branches.map(normalizeBranchRef)),
   tags: (owner: string, repo: string, options?: RequestOptions) =>
     request<TagRefResponse[]>(`/repos/${owner}/${repo}/tags`, options).then((tags) => tags.map(normalizeTagRef)),
   commitSignature: (owner: string, repo: string, sha: string) =>
     request<{ verified: boolean; signer_key: string | null; signer_name: string | null; signer_email: string | null; status: string }>(`/repos/${owner}/${repo}/commits/${sha}/signature`),
+  commitDiff: (owner: string, repo: string, sha: string, parent?: number, signal?: AbortSignal) =>
+    request<CommitDiff>(`/repos/${owner}/${repo}/commits/${encodeURIComponent(sha)}/diff${qs({ parent })}`, { signal }),
   star: (owner: string, repo: string) =>
     request<{ starred: boolean }>(`/repos/${owner}/${repo}/star`, { method: 'PUT' }),
   starred: (owner: string, repo: string) =>
@@ -189,8 +254,10 @@ export const repos = {
     if (!status.starred) return { starred: false };
     return repos.star(owner, repo);
   },
-  stargazers: (owner: string, repo: string, page?: number, perPage?: number) =>
-    request<PaginatedResponse<Stargazer>>(`/repos/${owner}/${repo}/stargazers${qs({ page, per_page: perPage })}`),
+  stargazers: (owner: string, repo: string, page?: number, perPage?: number, options?: RequestOptions) =>
+    request<PaginatedResponse<Stargazer>>(`/repos/${owner}/${repo}/stargazers${qs({ page, per_page: perPage })}`, options),
+  watchers: (owner: string, repo: string, page?: number, perPage?: number, options?: RequestOptions) =>
+    request<PaginatedResponse<Watcher>>(`/repos/${owner}/${repo}/watchers${qs({ page, per_page: perPage })}`, options),
   watch: (owner: string, repo: string, state: string) =>
     request<{ watch_state: string }>(`/repos/${owner}/${repo}/watch`, { method: 'PUT', body: JSON.stringify({ state }) }),
   watchStatus: (owner: string, repo: string) =>
@@ -201,13 +268,8 @@ export const repos = {
     request<{ deleted: boolean }>(`/repos/${owner}/${repo}`, { method: 'DELETE' }),
   fork: (owner: string, repo: string) =>
     request<RepoForkResult>(`/repos/${owner}/${repo}/fork`, { method: 'POST' }),
-  forks: (owner: string, repo: string, page?: number, perPage?: number) => {
-    const params = new URLSearchParams();
-    if (page) params.set('page', String(page));
-    if (perPage) params.set('per_page', String(perPage));
-    const qs = params.toString() ? `?${params.toString()}` : '';
-    return request<PaginatedResponse<ForkSummary>>(`/repos/${owner}/${repo}/forks${qs}`);
-  },
+  forks: (owner: string, repo: string, page?: number, perPage?: number, options?: RequestOptions) =>
+    request<PaginatedResponse<ForkSummary>>(`/repos/${owner}/${repo}/forks${qs({ page, per_page: perPage })}`, options),
   transfer: (owner: string, repo: string, newOwner: string) =>
     request<RepoInfo>(`/repos/${owner}/${repo}/transfer`, { method: 'POST', body: JSON.stringify({ new_owner: newOwner }) }),
   createCommitStatus: (owner: string, repo: string, sha: string, data: { state: string; context: string; description?: string; target_url?: string }) =>

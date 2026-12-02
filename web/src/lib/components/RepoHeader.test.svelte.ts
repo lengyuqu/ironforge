@@ -72,10 +72,28 @@ describe('RepoHeader.svelte', () => {
     expect(active?.textContent).toContain('repo.tabs.issues');
   });
 
-  it('shows the local star count', () => {
+  it('links the local star count to the public list while signed out', () => {
     render(RepoHeader, { owner: 'alice', repo: 'demo', starsCount: 42 });
 
-    expect(document.querySelector('.count')?.textContent).toBe('42');
+    const count = screen.getByRole('link', { name: 'repo.stargazers_count' });
+    expect(count).toHaveTextContent('42');
+    expect(count).toHaveAttribute('href', '/alice/demo/stars');
+  });
+
+  it('links the watchers list while signed out', () => {
+    render(RepoHeader, { owner: 'alice', repo: 'demo' });
+
+    expect(screen.getByRole('link', { name: 'repo.watchers' })).toHaveAttribute(
+      'href', '/alice/demo/watchers',
+    );
+  });
+
+  it('links forks while signed out', () => {
+    render(RepoHeader, { owner: 'alice', repo: 'demo' });
+
+    expect(screen.getByRole('link', { name: 'repo.forks' })).toHaveAttribute(
+      'href', '/alice/demo/forks',
+    );
   });
 
   it('ignores star clicks while logged out (no API call, no toggle)', async () => {

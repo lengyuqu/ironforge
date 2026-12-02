@@ -271,6 +271,23 @@
     "back_to_login": "Back to Login"
   },
   "dashboard": {
+    "saved": {
+      "title": "Saved repositories",
+      "starred": "Starred",
+      "watching": "Watching",
+      "search": "Repository name or owner/repository",
+      "clear": "Clear search",
+      "no_results": "No saved repositories match this search.",
+      "empty_starred": "You haven’t starred any repositories yet.",
+      "empty_watching": "You aren’t watching any repositories yet."
+    },
+    "milestones": {
+      "title": "Workspace milestones",
+      "search": "Milestone title or owner/repository",
+      "clear_search": "Clear search",
+      "total": "Milestones found ({count})",
+      "empty": "No milestones match these filters."
+    },
     "work": {
       "title": "My work",
       "assigned_issues": "Issues assigned to me",
@@ -318,6 +335,35 @@
     }
   },
   "notifications": {
+    "preferences": {
+      "title": "Notification preferences",
+      "repository": "Repository override",
+      "open_repository": "Open repository preferences",
+      "invalid_repository": "Enter an owner and repository, separated by a slash.",
+      "global": "Global preferences",
+      "event": "Event",
+      "on": "On",
+      "off": "Off",
+      "inherit_on": "Inherit (on)",
+      "inherit_off": "Inherit (off)",
+      "saved": "Notification preferences saved.",
+      "save_failed": "Could not save notification preferences.",
+      "channels": {
+        "in_app": "In-app",
+        "email": "Email"
+      },
+      "events": {
+        "push": "Pushes",
+        "pull_request": "Pull requests",
+        "milestone": "Milestones",
+        "issue_assigned": "Issue assignments",
+        "issue_reaction": "Issue reactions",
+        "comment_reaction": "Comment reactions",
+        "collab_question": "Collaboration questions",
+        "collab_task_blocked": "Blocked collaboration tasks",
+        "ci_triggered": "CI runs triggered"
+      }
+    },
     "title": "Notifications",
     "unread_only": "Unread only",
     "mark_all_read": "Mark all read",
@@ -416,6 +462,12 @@
     "star": "Star",
     "unstar": "Unstar",
     "stargazers": "Stargazers",
+    "stargazers_count": "Stargazers ({count})",
+    "stargazers_empty": "No one has starred this repository yet.",
+    "account_unavailable": "Unavailable account",
+    "watchers": "Watchers",
+    "watchers_count": "Watchers ({count})",
+    "watchers_empty": "No one is watching this repository yet.",
     "watch": "Watch",
     "watching": "Watching",
     "not_watching": "Watch",
@@ -430,6 +482,8 @@
     },
     "forking": "Forking...",
     "forks": "Forks",
+    "forks_count": "Forks ({count})",
+    "forks_empty": "There are no forks visible to you.",
     "clone": "Clone",
     "clone_http": "HTTPS",
     "clone_ssh": "SSH",
@@ -611,7 +665,49 @@
       "navigation": "Repository branches and tags",
       "no_branches": "No branches yet.",
       "no_tags": "No tags yet.",
-      "archive": "Download {ref} as {format}"
+      "archive": "Download {ref} as {format}",
+      "delete_branch": "Delete branch",
+      "delete_branch_named": "Delete branch {branch}",
+      "delete_branch_confirm": "Delete branch {branch} at commit {sha}?",
+      "invalid_delete_preview": "The branch preview was incomplete. Retry to check its current commit.",
+      "branch_moved": "The branch has moved. Choose Delete again to review its new commit."
+    },
+    "code_search": {
+      "title": "Search code",
+      "query": "Search this repository's code",
+      "branch": "Searching the default branch ({branch})",
+      "default_branch": "Searching the default branch",
+      "empty": "No matching code found.",
+      "pagination": "Code search result pages"
+    },
+    "activity": {
+      "title": "Activity",
+      "filter": "Event type",
+      "retention": "Events are retained for {days} days.",
+      "empty": "No recent events match this filter.",
+      "more": "Load more events",
+      "filters": {
+        "all": "All events",
+        "push": "Pushes",
+        "issues": "Issues",
+        "pulls": "Pull requests",
+        "releases": "Releases"
+      },
+      "events": {
+        "push": "Push",
+        "issue_opened": "Issue opened",
+        "issue_closed": "Issue closed",
+        "issue_comment": "Issue comment",
+        "pull_request_opened": "Pull request opened",
+        "pull_request_closed": "Pull request closed",
+        "pull_request_merged": "Pull request merged",
+        "release_created": "Release created",
+        "release_deleted": "Release deleted",
+        "branch_created": "Branch created",
+        "branch_deleted": "Branch deleted",
+        "tag_created": "Tag created",
+        "tag_deleted": "Tag deleted"
+      }
     },
     "lines_count": "{count} lines",
     "file_size": {
@@ -634,9 +730,43 @@
     "clone_https_tab": "HTTPS clone",
     "clone_ssh_tab": "SSH clone"
   },
+  "labels": {
+    "directory": {
+      "title": "Repository labels",
+      "manage": "Manage labels",
+      "search": "Label name or description",
+      "sort_by": "Sort by",
+      "sort_name": "Name",
+      "sort_most_open": "Most open issues",
+      "clear": "Clear search",
+      "no_results": "No labels match this search.",
+      "open_count": "Open ({count})",
+      "closed_count": "Closed ({count})"
+    }
+  },
   "issues": {
+    "milestones": {
+      "back": "Back to issues",
+      "filters": "Milestone status",
+      "open": "Open",
+      "closed": "Closed",
+      "due": "Due {date}",
+      "progress": "Issue completion"
+    },
     "filter_label": "Label",
     "assigned_to_me": "Assigned to me",
+    "list_search": {
+      "keyword": "Search issue titles and descriptions",
+      "sort_by": "Sort by",
+      "clear": "Clear search",
+      "empty": "No issues match this search.",
+      "sort": {
+        "newest": "Newest",
+        "oldest": "Oldest",
+        "recently_updated": "Recently updated",
+        "least_recently_updated": "Least recently updated"
+      }
+    },
     "title": "Issues",
     "tabs": {
       "open": "● Open",
@@ -718,6 +848,10 @@
   "pulls": {
     "compare": {
       "action": "Compare branches",
+      "short_action": "Compare",
+      "compare_named": "Compare branch {branch}",
+      "sign_in_required": "Sign in to compare branches.",
+      "pick_branches": "Choose two different branches to preview commits and file changes.",
       "existing": "Open pull requests for these branches",
       "commits": "New commits ({count})",
       "truncated": "Showing the first 50 commits.",
@@ -726,11 +860,18 @@
     "title": "Pull Requests",
     "tabs": {
       "conversation": "Conversation",
+      "commits": "Commits",
       "changes": "Changes",
       "reviews": "Reviews",
+      "sections": "Pull request sections",
       "open": "Open",
       "closed": "Closed",
       "merged": "Merged"
+    },
+    "commit_list": {
+      "empty": "No commits in this range.",
+      "changed": "The pull request revisions have changed. Reload the commit list to continue.",
+      "reload": "Reload commits"
     },
     "new": "New Pull Request",
     "create_form": {
@@ -849,7 +990,8 @@
       "expand_all": "Expand all",
       "collapse_all": "Collapse all",
       "toggle_file": "Toggle file diff",
-      "jump_to_file": "Jump to changed file"
+      "jump_to_file": "Jump to changed file",
+      "inline_omitted": "Inline diff omitted for this file."
     },
     "suggestion": {
       "propose": "Propose this as a code suggestion",
@@ -863,7 +1005,7 @@
       "apply": "Apply suggestion",
       "applied": "Suggestion applied"
     },
-    "files_changed_count": "{count} files",
+    "files_changed_count": "Files changed ({count})",
     "page_title_number": "PR #{number}"
   },
   "wiki": {
@@ -896,10 +1038,44 @@
     "revision_history": "Revision History",
     "no_revisions_hint": "No revisions yet. Revisions are saved on every edit.",
     "restore_version": "Restore this version",
+    "restored": "Revision #{version} restored.",
     "last_edited": "Last edited {date}",
-    "revision_title": "Revision #{id}"
+    "revision_title": "Revision #{id}",
+    "compare_revisions": "Compare revisions",
+    "open_revision": "Open revision",
+    "back_to_history": "Back to history",
+    "comparison_title": "Revision #{from} to #{to}",
+    "view_numbered_revision": "View revision #{version}",
+    "baseline_selected": "Comparing from revision #{version}. Choose another revision.",
+    "set_baseline": "Set as baseline",
+    "set_numbered_baseline": "Set revision #{version} as baseline",
+    "compare": "Compare",
+    "compare_numbered_revision": "Compare with revision #{version}",
+    "invalid_revision_selection": "Choose two distinct revisions for comparison."
   },
   "pipeline": {
+    "filters": {
+      "status": "Status",
+      "trigger": "Trigger",
+      "ref": "Git reference",
+      "ref_placeholder": "main or refs/tags/v1.0",
+      "push": "Push",
+      "manual": "Manual run",
+      "webhook": "Webhook",
+      "schedule": "Scheduled",
+      "apply": "Apply filters",
+      "clear": "Clear filters",
+      "empty": "No pipeline runs match these filters."
+    },
+    "run": {
+      "title": "Run pipeline",
+      "ref": "Git reference",
+      "default_branch": "Default branch",
+      "default_named": "Default branch ({branch})",
+      "custom": "Commit SHA or other ref",
+      "refs_failed": "Some Git references could not be loaded. You can enter a reference manually.",
+      "failed": "Could not start the pipeline."
+    },
     "pull_checks": "Checks for this commit",
     "refresh_runs": "Refresh runs",
     "no_head_runs": "No runs for this commit in the target repository.",
@@ -1012,6 +1188,9 @@
     "source_targz": "Source code (TAR.GZ)",
     "title": "Releases",
     "new": "New release",
+    "back_to_releases": "Back to releases",
+    "not_found": "Published release not found.",
+    "assets_failed": "Could not load release assets.",
     "no_releases": "No releases yet.",
     "create_title": "Create a new release",
     "tag_name": "Tag name",
@@ -1199,6 +1378,63 @@
       "load_failed": "Failed to load the push mirror"
     },
     "webhooks": {
+      "channel": "Channel",
+      "channels": {
+        "ironforge": "IronForge",
+        "gitea": "Gitea",
+        "gogs": "Gogs",
+        "slack": "Slack",
+        "discord": "Discord",
+        "dingtalk": "DingTalk",
+        "telegram": "Telegram",
+        "msteams": "Microsoft Teams",
+        "feishu": "Feishu",
+        "matrix": "Matrix",
+        "wechatwork": "WeChat Work",
+        "packagist": "Packagist"
+      },
+      "edit": "Edit webhook",
+      "keep_target": "Leave the target fields blank to keep the saved destination at {host}.",
+      "unknown_target": "Unknown destination",
+      "destination_required": "Complete the destination fields for this channel.",
+      "invalid_target": "Enter a valid destination URL.",
+      "bot_token": "Bot token",
+      "invalid_bot_token": "Enter a valid Telegram bot token.",
+      "chat_id": "Chat ID",
+      "topic_id": "Topic ID (optional)",
+      "homeserver": "Homeserver URL",
+      "room_id": "Room ID",
+      "access_token": "Access token",
+      "packagist_user": "Packagist username",
+      "packagist_token": "Packagist API token",
+      "repository_url": "Repository clone URL",
+      "push_only": "Packagist is notified on pushes.",
+      "all_events": "All events",
+      "clear_secret": "Remove the saved secret",
+      "source_event": "Source event",
+      "receiver_rejected": "Receiver rejected the event",
+      "delivery_history": "Delivery history",
+      "back_to_hooks": "Back to webhooks",
+      "refresh_deliveries": "Refresh deliveries",
+      "no_deliveries": "No deliveries recorded yet.",
+      "invalid_hook": "Invalid webhook ID.",
+      "delivery_details": "Request and response",
+      "delivery_id": "Delivery ID {id}",
+      "request_payload": "Request payload",
+      "response_body": "Response body",
+      "no_body": "No content recorded.",
+      "no_response": "No HTTP response",
+      "duration": "{duration} ms",
+      "resend": "Resend event",
+      "resend_confirm": "Resend the {event} event to this webhook at {target} using its current settings?",
+      "resend_inactive": "Enable this webhook to send tests or replay deliveries.",
+      "send_test": "Send test delivery",
+      "test_delivery": "Test delivery",
+      "test_confirm": "Send a sample push event to this webhook at {target}?",
+      "test_recorded": "Test attempt recorded. See the delivery below for the receiver response.",
+      "test_failed": "Could not record the webhook test.",
+      "resend_failed": "Could not resend the event.",
+      "resend_queued": "Resend requested for this webhook. Refresh to see the new delivery result.",
       "title": "Webhooks",
       "desc": "Send repository events to external services over HTTP.",
       "create_title": "Add webhook",
@@ -1415,9 +1651,84 @@
     "details": "Details",
     "checks_count": "{count} checks",
     "view_details": "View Details",
-    "gpg_title": "GPG: {status}"
+    "gpg_title": "GPG: {status}",
+    "diff": {
+      "title": "Commit changes",
+      "browse": "Browse files at this commit",
+      "compare_parent": "Compare with parent",
+      "open_parent": "Parent commit {sha}",
+      "initial": "Initial commit",
+      "files_truncated": "Showing the first {count} changed files."
+    },
+    "operation": {
+      "cherry_pick": "Cherry-pick",
+      "revert": "Revert",
+      "target": "Target branch",
+      "choose_branch": "Choose a branch",
+      "mainline": "Mainline parent",
+      "choose_parent": "Choose the parent to compare against",
+      "message": "Commit message (optional)",
+      "preview": "Preview changes",
+      "create": "Create commit",
+      "ready": "Preview passed for {branch} at",
+      "completed": "Created a commit on {branch}.",
+      "view_commit": "View commit",
+      "no_branches": "Create a branch to apply the change.",
+      "branch_missing": "The target branch is unavailable. Choose an existing branch.",
+      "branch_moved": "The target branch moved. Run the preview again before creating the commit.",
+      "conflict": "The change conflicts with files on the target branch.",
+      "failed": "Could not apply this change."
+    }
   },
   "admin": {
+    "repositories": {
+      "title": "Repositories",
+      "desc": "Search repositories across this instance",
+      "search": "Repository name or owner/repository",
+      "visibility": "Visibility",
+      "public": "Public",
+      "private": "Private",
+      "total": "Found {count} repositories",
+      "empty": "No repositories match these filters.",
+      "repository": "Repository",
+      "default_branch": "Default branch",
+      "updated": "Last updated",
+      "unknown_namespace": "Unknown namespace #{id}",
+      "personal": "Personal",
+      "organization": "Organization"
+    },
+    "packages": {
+      "title": "Package Inventory",
+      "search": "Package name or owner/repository",
+      "total": "Found {count} package versions and image tags",
+      "empty": "No package versions or image tags match these filters.",
+      "package": "Package or image",
+      "published": "Published",
+      "yanked": "Yanked",
+      "registry_disabled": "Registry disabled"
+    },
+    "health": {
+      "title": "Instance health",
+      "refresh": "Refresh health checks",
+      "load_failed": "Could not load the instance health report.",
+      "version": "Version {version}",
+      "checked": "Last checked {time}",
+      "checks": {
+        "database": "Database",
+        "filesystem": "Repository storage",
+        "git": "Git",
+        "metrics": "Metrics",
+        "smtp": "SMTP (when configured)"
+      },
+      "status": {
+        "ok": "Healthy",
+        "degraded": "Degraded",
+        "unhealthy": "Unhealthy",
+        "error": "Check failed",
+        "builtin": "Built in",
+        "not_initialized": "Not initialized"
+      }
+    },
     "title": "Admin Panel",
     "overview": "Overview",
     "nav_label": "Admin navigation",
@@ -1467,6 +1778,13 @@
       "desc": "View security events and operational history",
       "total": "records total",
       "detail_title": "Audit Log #{id}",
+      "actor_id": "Actor ID",
+      "subject_id": "On-behalf-of user ID",
+      "subject": "Acted on behalf of",
+      "agent": "Agent",
+      "filter_actor": "Filter by actor",
+      "filter_subject": "Filter by represented user",
+      "invalid_account": "Enter a positive numeric account ID.",
       "filter_all": "All Actions",
       "no_details": "No additional details",
       "fields": {
@@ -1526,17 +1844,19 @@
       "title": "Login Attempts",
       "matching": "{total} matching events",
       "refresh": "Refresh",
-      "filter_username": "Filter login attempts by username",
       "username": "Username",
-      "filter_provider": "Filter login attempts by provider",
+      "provider": "Provider",
       "provider_placeholder": "Provider (password, ldap...)",
-      "filter_status": "Filter login attempts by status",
+      "result": "Result",
       "status_all": "All results",
       "status_failure": "Failed only",
       "status_success": "Successful only",
-      "start_time": "Login attempts start time",
-      "end_time": "Login attempts end time",
+      "start_time": "From",
+      "end_time": "To",
       "apply": "Apply",
+      "clear": "Clear filters",
+      "invalid_time": "Enter a valid start or end time.",
+      "invalid_range": "The start time must be at or before the end time.",
       "empty": "No matching login attempts.",
       "success": "Success",
       "failed": "Failed",
@@ -1559,7 +1879,7 @@
         "ldap_base_dn": "LDAP Base DN",
         "ldap_user_filter": "LDAP User Filter"
       },
-      "title": "SSO Providers",
+      "title": "Authentication Sources",
       "empty": "No SSO providers configured.",
       "testing": "Testing...",
       "test_connection": "Test connection",
@@ -1674,6 +1994,9 @@
   },
   "time_tracking": {
     "title": "Time Tracking",
+    "tracked_time": "Tracked time",
+    "issue_number": "Issue number",
+    "open_issue": "Open issue",
     "add_failed": "Failed to add time entry",
     "duration_hours": "Duration (hours)",
     "note": "Note",

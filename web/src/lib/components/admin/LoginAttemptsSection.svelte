@@ -1,86 +1,182 @@
 <script lang="ts">
-  // Login attempts section — self-contained: loads the audit list with
-  // filters (username/provider/status/time range) and pagination.
+  import { goto } from '$app/navigation';
+  import { page } from '$app/state';
   import { admin, type LoginAttemptEntry } from '$lib/api/client.svelte';
-  import { toast } from '$lib/components/toast.svelte';
+  import EmptyState from '$lib/components/EmptyState.svelte';
+  import ErrorBanner from '$lib/components/ErrorBanner.svelte';
+  import FormField from '$lib/components/FormField.svelte';
+  import LoadingState from '$lib/components/LoadingState.svelte';
+  import Pagination from '$lib/components/Pagination.svelte';
+  import { createT, formatDateTime } from '$lib/i18n';
+  import { toDateTimeInput } from '$lib/utils/dateTimeInput';
   import { toErrorMessage } from '$lib/utils/error';
-  import { createT } from '$lib/i18n';
+  import { createLatest } from '$lib/utils/latest';
+  import { buildQueryHref, readEnumParam, readPageParam } from '$lib/utils/urlQuery';
 
   const t = createT();
+  const latest = createLatest();
+  const perPage = 20;
+  const statuses = ['all', 'failure', 'success'] as const;
 
-  interface Props {
-    initialAttempts: LoginAttemptEntry[];
-    initialTotal: number;
-    initialPage: number;
+  const applied = $derived({
+    pageNumber: readPageParam(page.url),
+    username: page.url.searchParams.get('username') ?? '',
+    provider: page.url.searchParams.get('auth_provider') ?? '',
+    status: readEnumParam(page.url, 'status', 'all', statuses),
+    start: page.url.searchParams.get('start_time') ?? '',
+    end: page.url.searchParams.get('end_time') ?? '',
+  });
+
+  let attempts = $state<LoginAttemptEntry[]>([]);
+  let total = $state(0);
+  let loading = $state(true);
+  let error = $state('');
+  let filterError = $state('');
+  let username = $derived(applied.username);
+  let provider = $derived(applied.provider);
+  let status = $derived(applied.status);
+  let startTime = $derived(toDateTimeInput(applied.start));
+  let endTime = $derived(toDateTimeInput(applied.end));
+
+  $effect(() => {
+    filterError = '';
+    void loadAttempts(applied);
+    return () => latest.invalidate();
+  });
+
+  function pageHref(pageNumber: number) {
+    return buildQueryHref(page.url, { page: pageNumber > 1 ? pageNumber : null });
   }
 
-  let { initialAttempts, initialTotal, initialPage }: Props = $props();
-
-  const loginAttemptsPerPage = 20;
-
-  let attempts = $derived<LoginAttemptEntry[]>(initialAttempts);
-  let total = $derived(initialTotal);
-  let page = $derived(initialPage);
-  let loading = $state(false);
-  let usernameFilter = $state('');
-  let providerFilter = $state('');
-  let statusFilter = $state<'all' | 'success' | 'failure'>('all');
-  let startTime = $state('');
-  let endTime = $state('');
-
-  const pages = $derived(Math.max(1, Math.ceil(total / loginAttemptsPerPage)));
-
-  async function loadLoginAttempts(nextPage = 1) {
+  async function loadAttempts(filters: typeof applied) {
+    const isCurrent = latest.begin();
+    loading = true;
+    error = '';
     try {
-      loading = true;
       const result = await admin.listLoginAttempts({
-        page: nextPage,
-        per_page: loginAttemptsPerPage,
-        username: usernameFilter.trim() || undefined,
-        auth_provider: providerFilter.trim() || undefined,
-        success: statusFilter === 'all' ? undefined : statusFilter === 'success',
-        start_time: startTime ? new Date(startTime).toISOString() : undefined,
-        end_time: endTime ? new Date(endTime).toISOString() : undefined,
-      });
+        page: filters.pageNumber,
+        per_page: perPage,
+        username: filters.username.trim() || undefined,
+        auth_provider: filters.provider.trim() || undefined,
+        success: filters.status === 'all' ? undefined : filters.status === 'success',
+        start_time: filters.start || undefined,
+        end_time: filters.end || undefined,
+      }, { signal: isCurrent.signal });
+      if (!isCurrent()) return;
+      const lastPage = Math.max(1, Math.ceil(result.total / result.per_page));
+      if (filters.pageNumber > lastPage) {
+        await goto(pageHref(lastPage), { replaceState: true, keepFocus: true });
+        return;
+      }
       attempts = result.attempts;
       total = result.total;
-      page = result.page;
-    } catch (e: unknown) {
-      toast.error(toErrorMessage(e));
+    } catch (e) {
+      if (isCurrent()) error = toErrorMessage(e, t('errors.load_failed'));
     } finally {
-      loading = false;
+      if (isCurrent()) loading = false;
     }
   }
 
-  function formatLoginTime(value: string) {
-    return new Date(value).toLocaleString();
+  function applyFilters(event: SubmitEvent) {
+    event.preventDefault();
+    filterError = '';
+    const start = startTime ? new Date(startTime) : null;
+    const end = endTime ? new Date(endTime) : null;
+    if ((start && !Number.isFinite(start.getTime())) || (end && !Number.isFinite(end.getTime()))) {
+      filterError = t('admin.login_attempts.invalid_time');
+      return;
+    }
+    if (start && end && start > end) {
+      filterError = t('admin.login_attempts.invalid_range');
+      return;
+    }
+    navigateToFilters(buildQueryHref(page.url, {
+      username: username.trim(),
+      auth_provider: provider.trim(),
+      status: status === 'all' ? null : status,
+      start_time: start?.toISOString(),
+      end_time: end?.toISOString(),
+      page: null,
+    }));
+  }
+
+  function clearFilters() {
+    username = '';
+    provider = '';
+    status = 'all';
+    startTime = '';
+    endTime = '';
+    filterError = '';
+    navigateToFilters(buildQueryHref(page.url, {
+      username: null, auth_provider: null, status: null, start_time: null, end_time: null, page: null,
+    }));
+  }
+
+  function navigateToFilters(href: string) {
+    if (href === page.url.pathname + page.url.search) {
+      void loadAttempts(applied);
+    } else {
+      void goto(href, { keepFocus: true });
+    }
   }
 </script>
 
 <div class="section surface">
-  <div class="section-heading">
-    <div>
-      <h2>{t('admin.login_attempts.title')}</h2>
-      <span class="text-secondary">{t('admin.login_attempts.matching', { total })}</span>
+  <form class="login-filters" onsubmit={applyFilters}>
+    <FormField label={t('admin.login_attempts.username')}>
+      {#snippet children({ id })}
+        <input {id} bind:value={username} maxlength="255" />
+      {/snippet}
+    </FormField>
+    <FormField label={t('admin.login_attempts.provider')}>
+      {#snippet children({ id })}
+        <input {id} bind:value={provider} maxlength="20" placeholder={t('admin.login_attempts.provider_placeholder')} />
+      {/snippet}
+    </FormField>
+    <FormField label={t('admin.login_attempts.result')}>
+      {#snippet children({ id })}
+        <select
+          {id}
+          value={status}
+          onchange={(event) => {
+            status = statuses.find((option) => option === event.currentTarget.value) ?? 'all';
+          }}
+        >
+          <option value="all">{t('admin.login_attempts.status_all')}</option>
+          <option value="failure">{t('admin.login_attempts.status_failure')}</option>
+          <option value="success">{t('admin.login_attempts.status_success')}</option>
+        </select>
+      {/snippet}
+    </FormField>
+    <FormField label={t('admin.login_attempts.start_time')}>
+      {#snippet children({ id })}
+        <input {id} type="datetime-local" bind:value={startTime} />
+      {/snippet}
+    </FormField>
+    <FormField label={t('admin.login_attempts.end_time')}>
+      {#snippet children({ id })}
+        <input {id} type="datetime-local" bind:value={endTime} />
+      {/snippet}
+    </FormField>
+    <div class="filter-actions">
+      <button class="btn-primary" type="submit">{t('admin.login_attempts.apply')}</button>
+      <button class="btn-secondary" type="button" onclick={clearFilters}>{t('admin.login_attempts.clear')}</button>
     </div>
-    <button class="btn-secondary" type="button" disabled={loading} onclick={() => loadLoginAttempts(page)}>
-      {loading ? t('common.loading') : t('admin.login_attempts.refresh')}
+  </form>
+  {#if filterError}<ErrorBanner message={filterError} />{/if}
+
+  <div class="section-heading">
+    <span class="text-secondary">{#if !loading && !error}{t('admin.login_attempts.matching', { total })}{/if}</span>
+    <button class="btn-secondary" type="button" disabled={loading} onclick={() => loadAttempts(applied)}>
+      {t('admin.login_attempts.refresh')}
     </button>
   </div>
-  <div class="login-filters">
-    <input aria-label={t('admin.login_attempts.filter_username')} placeholder={t('admin.login_attempts.username')} bind:value={usernameFilter} />
-    <input aria-label={t('admin.login_attempts.filter_provider')} placeholder={t('admin.login_attempts.provider_placeholder')} bind:value={providerFilter} />
-    <select aria-label={t('admin.login_attempts.filter_status')} bind:value={statusFilter}>
-      <option value="all">{t('admin.login_attempts.status_all')}</option>
-      <option value="failure">{t('admin.login_attempts.status_failure')}</option>
-      <option value="success">{t('admin.login_attempts.status_success')}</option>
-    </select>
-    <input aria-label={t('admin.login_attempts.start_time')} type="datetime-local" bind:value={startTime} />
-    <input aria-label={t('admin.login_attempts.end_time')} type="datetime-local" bind:value={endTime} />
-    <button class="btn-secondary" type="button" disabled={loading} onclick={() => loadLoginAttempts(1)}>{t('admin.login_attempts.apply')}</button>
-  </div>
-  {#if attempts.length === 0}
-    <p class="text-secondary">{t('admin.login_attempts.empty')}</p>
+  {#if error}
+    <ErrorBanner message={error} />
+  {:else if loading}
+    <LoadingState />
+  {:else if attempts.length === 0}
+    <EmptyState title={t('admin.login_attempts.empty')} />
   {:else}
     <div class="login-attempt-list">
       {#each attempts as attempt (attempt.id)}
@@ -91,43 +187,39 @@
             <span>{attempt.auth_provider}{attempt.failure_reason ? ` · ${attempt.failure_reason}` : ''}</span>
           </div>
           <span title={attempt.user_agent || ''}>{attempt.ip_address || t('admin.login_attempts.unknown_ip')}</span>
-          <time datetime={attempt.created_at}>{formatLoginTime(attempt.created_at)}</time>
+          <time datetime={attempt.created_at}>{formatDateTime(attempt.created_at)}</time>
         </div>
       {/each}
     </div>
-    <div class="login-pagination">
-      <button class="btn-secondary" type="button" disabled={loading || page <= 1} onclick={() => loadLoginAttempts(page - 1)}>{t('common.previous')}</button>
-      <span>{t('common.page_of', { page, total: pages })}</span>
-      <button class="btn-secondary" type="button" disabled={loading || page >= pages} onclick={() => loadLoginAttempts(page + 1)}>{t('common.next')}</button>
-    </div>
+    <Pagination {total} {perPage} page={applied.pageNumber}
+      onPageChange={(next) => void goto(pageHref(next), { keepFocus: true })} />
   {/if}
 </div>
 
 <style>
-  h2 {
-    margin: 0 0 12px;
-  }
-
   .section {
     padding: 16px;
     margin-bottom: 16px;
   }
 
-  .section-heading { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-  .section-heading h2 { margin-bottom: 2px; }
+  .section-heading, .filter-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+  .section-heading { justify-content: space-between; margin: 0 0 12px; }
 
-  .login-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 14px 0; }
+  .login-filters { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0 12px; align-items: end; }
+  .filter-actions { align-self: center; margin-bottom: 12px; }
+  .login-filters input, .login-filters select { width: 100%; min-width: 0; }
 
   .login-attempt-list { border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden; }
 
   .login-attempt-row {
     display: grid;
-    grid-template-columns: 64px minmax(150px, 1fr) minmax(110px, 0.6fr) auto;
+    grid-template-columns: minmax(60px, auto) minmax(0, 1fr) minmax(0, 0.7fr) minmax(0, auto);
     align-items: center;
     gap: 12px;
     padding: 9px 10px;
     border-bottom: 1px solid var(--border);
     font-size: 12px;
+    overflow-wrap: anywhere;
   }
   .login-attempt-row:last-child { border-bottom: 0; }
 
@@ -138,18 +230,8 @@
   .attempt-identity span,
   .login-attempt-row time { color: var(--text-secondary); }
 
-  .login-pagination {
-    display: flex;
-    align-items: center;
-    justify-content: flex-end;
-    gap: 10px;
-    margin-top: 10px;
-    color: var(--text-secondary);
-    font-size: 12px;
-  }
-
   @media (max-width: 720px) {
     .login-filters { grid-template-columns: 1fr; }
-    .login-attempt-row { grid-template-columns: 64px 1fr; }
+    .login-attempt-row { grid-template-columns: minmax(60px, 0.4fr) minmax(0, 1fr); }
   }
 </style>

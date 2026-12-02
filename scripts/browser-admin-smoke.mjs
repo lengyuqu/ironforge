@@ -22,7 +22,10 @@ const ADMIN_TOKEN = process.env.ADMIN_TOKEN || process.env.ADMIN_JWT || process.
 const CDP_PORT = Number(process.env.CDP_PORT || 9223);
 const WAIT_MS = Number(process.env.WAIT_MS || 3500);
 
-const ADMIN_ROUTES = ['/admin', '/admin/users', '/admin/orgs', '/admin/audit', '/admin/settings'];
+const ADMIN_ROUTES = [
+  '/admin', '/admin/users', '/admin/orgs', '/admin/audit', '/admin/settings',
+  '/admin/auth', '/admin/login-attempts',
+];
 const IGNORE_LOG = [
   /Failed to load resource.*\b(401|403)\b/,
   /the server responded with a status of (401|403)/,

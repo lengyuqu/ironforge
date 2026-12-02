@@ -733,6 +733,8 @@ fn build_routes(
         .route("/users/logout", post(api::users::logout))
         .route("/users/me", get(api::users::me))
         .route("/users/me/work", get(api::dashboard::my_work))
+        .route("/users/me/milestones", get(api::dashboard::my_milestones))
+        .route("/users/me/repositories", get(api::dashboard::my_repositories))
         .route("/users/{username}", get(api::users::get_user))
         // Handshake endpoints a Gitea client calls before anything else.
         .route("/version", get(api::gitea_compat::version))
@@ -962,6 +964,10 @@ fn build_routes(
             get(api::pulls::get_diff),
         )
         .route(
+            "/repos/{owner}/{name}/pulls/{number}/commits",
+            get(api::pr_commits::get_pr_commits),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls/{number}/merge",
             post(api::pulls::merge_pr),
         )
@@ -1067,6 +1073,7 @@ fn build_routes(
                 .patch(api::webhooks::update_webhook)
                 .delete(api::webhooks::delete_webhook),
         )
+        .route("/repos/{owner}/{name}/hooks/{id}/test", post(api::webhooks::test_delivery))
         .route(
             "/repos/{owner}/{name}/hooks/{id}/deliveries",
             get(api::webhooks::list_deliveries),
@@ -1487,6 +1494,10 @@ fn build_routes(
             "/repos/{owner}/{name}/commits/{sha}/signature",
             get(api::repo_content::get_commit_signature),
         )
+        .route(
+            "/repos/{owner}/{name}/commits/{sha}/diff",
+            get(api::repo_content::get_commit_diff),
+        )
         // Many file edits in one commit
         .route(
             "/repos/{owner}/{name}/commits",
@@ -1713,6 +1724,7 @@ fn build_routes(
             "/repos/{owner}/{name}/stargazers",
             get(api::repos::get_stargazers),
         )
+        .route("/repos/{owner}/{name}/watchers", get(api::repos::list_watchers))
         .route(
             "/repos/{owner}/{name}/watch",
             get(api::repos::get_watch_status)
@@ -1954,6 +1966,8 @@ fn build_routes(
             get(api::collab_retention::user_deletion_impact),
         )
         .route("/admin/orgs", get(api::admin::list_orgs))
+        .route("/admin/repos", get(api::admin::list_repositories))
+        .route("/admin/packages", get(api::admin::list_package_inventory))
         .route("/admin/orgs/{name}", get(api::admin::get_org))
         .route("/admin/orgs/{name}", delete(api::admin::delete_org))
         // Admin SSO

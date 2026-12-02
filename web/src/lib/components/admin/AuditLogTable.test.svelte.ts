@@ -43,7 +43,7 @@ describe('AuditLogTable.svelte', () => {
     expect(badge?.getAttribute('data-action')).toBe('repo.create');
     expect(screen.getByText('Repository: demo')).toBeInTheDocument();
     expect(screen.getByText('127.0.0.1')).toBeInTheDocument();
-    expect(screen.getByText('fmt(2026-09-01T10:00:00Z)')).toBeInTheDocument();
+    expect(screen.getByText('fmtt(2026-09-01T10:00:00Z)')).toBeInTheDocument();
     // Single page -> no pagination controls.
     expect(screen.queryByText('← common.previous')).toBeNull();
   });

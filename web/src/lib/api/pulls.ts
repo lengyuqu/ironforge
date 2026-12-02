@@ -1,5 +1,5 @@
 import { request, qs, type PaginatedResponse } from './_base.svelte';
-import type { PullRequest, ReviewComment, PrTimelineEvent, RequestedReviewer, PrReview } from '$lib/types/entities';
+import type { PullRequest, RepoCommitEntry, ReviewComment, PrTimelineEvent, RequestedReviewer, PrReview } from '$lib/types/entities';
 
 export type DiffLine = {
   kind: 'meta' | 'context' | 'addition' | 'deletion';
@@ -15,13 +15,17 @@ export type FileDiff = {
   deletions: number;
   patch: string | null;
   lines: DiffLine[];
+  patch_omitted?: boolean;
 };
 
-export type PrDiff = {
-  base_branch: string;
-  head_branch: string;
+export type DiffContent = {
   files_changed: FileDiff[];
   stats: { total_additions: number; total_deletions: number; files_changed: number };
+};
+
+export type PrDiff = DiffContent & {
+  base_branch: string;
+  head_branch: string;
 };
 
 export type BranchComparison = {
@@ -31,6 +35,13 @@ export type BranchComparison = {
   commits_truncated: boolean;
   diff: PrDiff;
   existing_open_pull_requests: number[];
+};
+
+export type PullCommitsPage = {
+  base_sha: string;
+  head_sha: string;
+  commits: RepoCommitEntry[];
+  next_offset: number | null;
 };
 
 export type MergeQueueEntry = {
@@ -85,8 +96,10 @@ export const pulls = {
       method: 'PATCH',
       body: JSON.stringify(data),
     }),
-  diff: (owner: string, repo: string, number: number) =>
-    request<PrDiff>(`/repos/${owner}/${repo}/pulls/${number}/diff`),
+  diff: (owner: string, repo: string, number: number, signal?: AbortSignal) =>
+    request<PrDiff>(`/repos/${owner}/${repo}/pulls/${number}/diff`, { signal }),
+  commits: (owner: string, repo: string, number: number, options: { offset: number; limit: number; snapshot?: string }, signal?: AbortSignal) =>
+    request<PullCommitsPage>(`/repos/${owner}/${repo}/pulls/${number}/commits${qs(options)}`, { signal, cache: 'no-store' }),
   compare: (owner: string, repo: string, base: string, head: string, signal?: AbortSignal) =>
     request<BranchComparison>(`/repos/${owner}/${repo}/pulls/compare${qs({ base, head })}`, { signal }),
   merge: (owner: string, repo: string, number: number, strategy: string) =>

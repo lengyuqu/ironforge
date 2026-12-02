@@ -141,8 +141,6 @@
 </script>
 
 <div class="section surface">
-  <h2>{t('admin.sso.title')}</h2>
-
   <SsoProviderList
     {providers}
     testingId={testingSsoId}
@@ -164,10 +162,6 @@
 </div>
 
 <style>
-  h2 {
-    margin: 0 0 12px;
-  }
-
   .section {
     padding: 16px;
     margin-bottom: 16px;

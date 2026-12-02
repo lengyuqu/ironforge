@@ -23,14 +23,16 @@
   let description = $state('');
   let saving = $state(false);
   let error = $state('');
+  const minutes = $derived(Math.round(durationHours * 60));
+  const validDuration = $derived(Number.isSafeInteger(minutes) && minutes > 0);
 
   async function handleAdd() {
-    if (durationHours <= 0 || saving) return;
+    if (!validDuration || saving) return;
     try {
       saving = true;
       error = '';
       await timeTracking.add(owner, repo, issueNumber, {
-        duration_minutes: Math.round(durationHours * 60),
+        duration_minutes: minutes,
         description: description || undefined,
       });
       durationHours = 1;
@@ -75,7 +77,7 @@
       />
     </div>
     <div class="form-action">
-      <button class="btn-primary" onclick={handleAdd} disabled={saving || durationHours <= 0}>
+      <button class="btn-primary" onclick={handleAdd} disabled={saving || !validDuration}>
         {saving ? '…' : t('common.add')}
       </button>
     </div>

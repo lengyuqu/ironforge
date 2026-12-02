@@ -3,8 +3,12 @@ import type { RepoInfo } from '$lib/types/entities';
 
 export interface RepoContext {
   readonly repoInfo: RepoInfo | null;
+  readonly stargazersVersion: number;
+  readonly watchersVersion: number;
   refresh: () => Promise<void>;
   setRepoInfo: (info: RepoInfo | null) => void;
+  onStarChange: () => void;
+  onWatchChange: () => void;
 }
 
 const REPO_CONTEXT_KEY = Symbol('ironforge-repo-context');

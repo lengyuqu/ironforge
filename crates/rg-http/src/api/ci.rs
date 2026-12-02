@@ -92,6 +92,10 @@ pub struct TriggerPipelineRequest {
 pub struct ListPipelinesQuery {
     #[serde(flatten)]
     pagination: PaginationParams,
+    status: Option<String>,
+    trigger: Option<String>,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -189,7 +193,7 @@ async fn runs_for_commit(
 // ── Handlers ─────────────────────────────────────────────────────
 
 /// GET /api/v1/repos/:owner/:name/pipelines
-/// List all pipelines for a repository.
+/// List pipelines for a repository with optional filters.
 #[utoipa::path(
     get,
     path = "/repos/{owner}/{name}/pipelines",
@@ -197,6 +201,9 @@ async fn runs_for_commit(
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("status" = Option<String>, Query, description = "Pipeline status"),
+        ("trigger" = Option<String>, Query, description = "Pipeline trigger type"),
+        ("ref" = Option<String>, Query, description = "Branch name or full Git ref"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
@@ -210,16 +217,33 @@ pub async fn list_pipelines(
     Query(params): Query<ListPipelinesQuery>,
 ) -> impl IntoResponse {
     let pagination = params.pagination.clamp();
-    let offset = pagination.offset();
     let limit = pagination.limit();
+    let offset = (pagination.page - 1).saturating_mul(limit);
 
     let repo = match repo_access::require_read(&state, &headers, &owner, &name).await {
         Ok(repo) => repo,
         Err(e) => return e.into_response(),
     };
 
+    let filters = rg_db::ops::pipeline_ops::PipelineListFilters {
+        status: params
+            .status
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        trigger: params
+            .trigger
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        reference: params
+            .reference
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    };
     match rg_db::ops::pipeline_ops::list_pipelines_by_repo_paginated(
-        &state.db, repo.id, offset, limit,
+        &state.db, repo.id, filters, offset, limit,
     )
     .await
     {
@@ -239,7 +263,7 @@ pub async fn list_pipelines(
                     created_at: p.created_at.to_string(),
                 })
                 .collect();
-            Json(PaginatedResponse::new(resp, &pagination, total as u64)).into_response()
+            Json(PaginatedResponse::new(resp, &pagination, total)).into_response()
         }
         Err(e) => {
             tracing::error!(%e, "handler error");

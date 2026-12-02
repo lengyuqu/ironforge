@@ -159,6 +159,28 @@ async fn a_fork_pull_request_gets_its_head_ref_in_the_target_repository() {
         "{export}"
     );
     assert_eq!(export["anchors"]["head_ref_sha"], second.as_str());
+
+    git(
+        &["update-ref", "-d", "refs/heads/feat"],
+        &w.repo_path("fp_bob"),
+    );
+    let commits: Value = w
+        .client
+        .get(format!(
+            "{}/api/v1/repos/fp_alice/work/pulls/1/commits",
+            w.base
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(commits["head_sha"], second);
+    assert_eq!(commits["commits"][0]["sha"], second);
+    assert_eq!(commits["commits"][1]["sha"], first);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

@@ -3,7 +3,7 @@
   // file sections, per-line inline comments, reply threads and suggestions.
   import Icon from '$lib/components/Icon.svelte';
   import SuggestionBlock from './SuggestionBlock.svelte';
-  import { reviews, type DiffLine, type PrDiff } from '$lib/api/pulls';
+  import { reviews, type DiffLine, type DiffContent } from '$lib/api/pulls';
   import { createT } from '$lib/i18n';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
@@ -14,7 +14,7 @@
     repo: string;
     prNumber?: number;
     pr?: PullRequest;
-    diffData: PrDiff | null;
+    diffData: DiffContent | null;
     /** All review comments (roots + replies) for this PR. */
     comments?: ReviewComment[];
     /** Called after a mutation; the parent should reload PR state. */
@@ -37,11 +37,11 @@
 
   let rootComments = $derived(comments.filter((comment) => !comment.reply_to_id));
   let allCollapsed = $derived(
-    Boolean(diffData?.files_changed.length && diffData.files_changed.every((f) => collapsedFiles[f.path])),
+    Boolean(diffData?.files_changed.length && diffData.files_changed.every((f) => collapsedFiles[f.path] === true)),
   );
 
   function toggleFile(filePath: string) {
-    collapsedFiles = { ...collapsedFiles, [filePath]: !collapsedFiles[filePath] };
+    collapsedFiles = { ...collapsedFiles, [filePath]: collapsedFiles[filePath] !== true };
   }
 
   function toggleAllFiles() {
@@ -55,7 +55,7 @@
   }
 
   function jumpToFile(filePath: string, index: number) {
-    if (collapsedFiles[filePath]) {
+    if (collapsedFiles[filePath] === true) {
       collapsedFiles = { ...collapsedFiles, [filePath]: false };
     }
     document.getElementById(`diff-file-${index}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -158,7 +158,7 @@
 
     {#if diffData.files_changed.length > 1}
       <nav class="diff-jump-list surface" aria-label={t('pulls.diff.jump_to_file')}>
-        {#each diffData.files_changed as file, fileIdx (file.path)}
+        {#each diffData.files_changed as file, fileIdx (`${fileIdx}:${file.path}`)}
           <button type="button" class="diff-jump-item" onclick={() => jumpToFile(file.path, fileIdx)}>
             <code class="truncate">{file.path}</code>
             <span class="jump-stats">
@@ -170,8 +170,8 @@
       </nav>
     {/if}
 
-    {#each diffData.files_changed as file, fileIdx (file.path)}
-      {@const collapsed = Boolean(collapsedFiles[file.path])}
+    {#each diffData.files_changed as file, fileIdx (`${fileIdx}:${file.path}`)}
+      {@const collapsed = collapsedFiles[file.path] === true}
       <section class="diff-file" id={`diff-file-${fileIdx}`}>
         <header class="diff-file-header">
           <button
@@ -189,17 +189,21 @@
             <span class="deletion-text">−{file.deletions}</span>
           </span>
         </header>
-        {#if !collapsed}
+        {#if !collapsed && file.patch_omitted}
+          <p class="diff-omitted text-secondary">{t('pulls.diff.inline_omitted')}</p>
+        {:else if !collapsed}
           <div class="diff-lines">
             {#each file.lines as line, index (`${file.path}:${index}`)}
               {@const target = prNumber == null ? null : commentLocation(file.path, line, index)}
               {@const lineComments = target ? commentsForLine(file.path, target.line, target.side) : []}
-              <div class="diff-line" class:addition={line.kind === 'addition'} class:deletion={line.kind === 'deletion'} class:meta={line.kind === 'meta'}>
-                <span class="comment-gutter">
-                  {#if target}
-                    <button title={t('pulls.diff.add_comment')} aria-label={t('pulls.diff.add_comment')} onclick={() => startInlineComment(target, line.content)}>+</button>
-                  {/if}
-                </span>
+              <div class="diff-line" class:read-only={prNumber == null} class:addition={line.kind === 'addition'} class:deletion={line.kind === 'deletion'} class:meta={line.kind === 'meta'}>
+                {#if prNumber != null}
+                  <span class="comment-gutter">
+                    {#if target}
+                      <button title={t('pulls.diff.add_comment')} aria-label={t('pulls.diff.add_comment')} onclick={() => startInlineComment(target, line.content)}>+</button>
+                    {/if}
+                  </span>
+                {/if}
                 <span class="line-number">{line.old_line ?? ''}</span>
                 <span class="line-number">{line.new_line ?? ''}</span>
                 <code>{line.content || ' '}</code>
@@ -346,6 +350,7 @@
   }
 
   .diff-lines { overflow-x: auto; }
+  .diff-omitted { margin: 0; padding: 12px; }
 
   .diff-line {
     display: grid;
@@ -355,6 +360,7 @@
     line-height: 22px;
     background: var(--bg-primary);
   }
+  .diff-line.read-only { grid-template-columns: 42px 42px minmax(max-content, 1fr); }
   .diff-line.addition { background: color-mix(in srgb, var(--green) 12%, transparent); }
   .diff-line.deletion { background: color-mix(in srgb, var(--red) 12%, transparent); }
   .diff-line.meta { background: color-mix(in srgb, var(--accent) 9%, transparent); color: var(--text-secondary); }

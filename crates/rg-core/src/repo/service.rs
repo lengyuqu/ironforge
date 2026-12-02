@@ -904,7 +904,8 @@ pub async fn list_stargazers(
     Ok(rg_db::ops::repo_star_ops::list_stargazers(db, repo_id, offset, limit).await?)
 }
 
-/// Set watch state for a repo. Returns new watch_state. `state` is written verbatim — no enum check, and `DELETE /watch` only rewrites it to `not_watching` (row kept), so an unrecognised value still gets watcher notifications (today only `milestone.closed` fans out).
+/// Set and return the watch state for a repo. The active watcher list and
+/// notification fan-out use the explicit `watching` state.
 pub async fn set_watch(
     db: &DatabaseConnection,
     user_id: i64,
@@ -1403,18 +1404,34 @@ pub async fn fork_repo(
     Ok(forked)
 }
 
-/// List forks of a repository.
+/// List readable forks of a repository whose access the caller has checked.
 pub async fn list_forks(
     db: &DatabaseConnection,
-    owner: &str,
-    repo_name: &str,
+    origin_repo_id: i64,
+    reader_id: Option<i64>,
     offset: u64,
     limit: u64,
-) -> CoreResult<(Vec<rg_db::entities::repository::Model>, i64)> {
-    let repo = find_repo_by_owner_name(db, owner, repo_name)
-        .await?
-        .ok_or_else(|| CoreError::not_found("repository not found"))?;
-    Ok(repo_ops::list_forks(db, repo.id, offset, limit).await?)
+) -> CoreResult<(Vec<repo_ops::ForkListEntry>, u64)> {
+    let readers = private_repo_readers(db, reader_id).await?;
+    Ok(repo_ops::list_forks(db, origin_repo_id, &readers, offset, limit).await?)
+}
+
+/// Accounts that must each have a grant before a repository collection can
+/// show private rows. An empty list limits the collection to public rows.
+pub async fn private_repo_readers(
+    db: &DatabaseConnection,
+    reader_id: Option<i64>,
+) -> CoreResult<Vec<i64>> {
+    use crate::agent::OwnerCap;
+
+    Ok(match reader_id {
+        Some(id) => match crate::agent::owner_cap(db, id).await? {
+            OwnerCap::None => vec![id],
+            OwnerCap::Owner(owner_id) => vec![id, owner_id],
+            OwnerCap::Denied => Vec::new(),
+        },
+        None => Vec::new(),
+    })
 }
 
 /// Transfer a repository to a new owner (see the authorization rules below:

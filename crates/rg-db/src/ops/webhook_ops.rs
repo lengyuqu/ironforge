@@ -25,6 +25,7 @@ pub async fn list_by_repo(db: &DatabaseConnection, repo_id: i64) -> Result<Vec<W
     WebhookEntity::find()
         .filter(webhook::Column::RepoId.eq(repo_id))
         .order_by_desc(webhook::Column::CreatedAt)
+        .order_by_desc(webhook::Column::Id)
         .all(db)
         .await
         .context("db: list webhooks by repo")
@@ -36,14 +37,31 @@ pub async fn list_active_by_repo_and_event(
     repo_id: i64,
     event: &str,
 ) -> Result<Vec<Webhook>> {
-    // Events are stored comma-separated; use LIKE for matching
-    WebhookEntity::find()
+    let mut hooks = WebhookEntity::find()
         .filter(webhook::Column::RepoId.eq(repo_id))
         .filter(webhook::Column::Active.eq(true))
-        .filter(webhook::Column::Events.contains(event))
         .all(db)
         .await
-        .context("db: list active webhooks by repo and event")
+        .context("db: list active webhooks by repo and event")?;
+    hooks.retain(|hook| subscribes_to(&hook.events, event));
+    Ok(hooks)
+}
+
+fn subscribes_to(events: &str, event: &str) -> bool {
+    events.split(',').any(|subscribed| {
+        let subscribed = subscribed.trim().to_ascii_lowercase();
+        subscribed == event
+            || match subscribed.as_str() {
+                "*" => true,
+                "issues" => event.starts_with("issue."),
+                "issue_comment" => event == "issue.comment",
+                "pull_request" => event.starts_with("pull_request."),
+                "release" => event.starts_with("release."),
+                "create" => matches!(event, "tag.created" | "branch.created"),
+                "delete" => matches!(event, "tag.deleted" | "branch.deleted"),
+                _ => false,
+            }
+    })
 }
 
 /// Create a new webhook.
@@ -86,6 +104,7 @@ pub async fn list_deliveries_by_webhook(
     DeliveryEntity::find()
         .filter(crate::entities::webhook_delivery::Column::WebhookId.eq(webhook_id))
         .order_by_desc(crate::entities::webhook_delivery::Column::CreatedAt)
+        .order_by_desc(crate::entities::webhook_delivery::Column::Id)
         .limit(50)
         .all(db)
         .await
@@ -101,4 +120,19 @@ pub async fn find_delivery_by_id(
         .one(db)
         .await
         .context("db: find webhook delivery by id")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subscribes_to;
+
+    #[test]
+    fn webhook_subscriptions_support_event_families_without_partial_matches() {
+        assert!(subscribes_to("issues,push", "issue.opened"));
+        assert!(subscribes_to("pull_request", "pull_request.merged"));
+        assert!(subscribes_to("create", "branch.created"));
+        assert!(subscribes_to("*", "release.deleted"));
+        assert!(!subscribes_to("otherpush,push.partial", "push"));
+        assert!(!subscribes_to("pull_request.opened", "pull_request.closed"));
+    }
 }

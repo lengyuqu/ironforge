@@ -308,6 +308,85 @@ async fn export_describes_the_pull_request_and_its_history() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pull_commit_pages_are_scoped_and_survive_merging_and_branch_deletion() {
+    let f = Fixture::new("pr_commit_pages", true).await;
+    let first = f.commit("review", "one.txt").await;
+    let second = f.commit("review", "two.txt").await;
+    f.open_pr("review").await;
+    let url = f.api("/pulls/1/commits");
+    assert_eq!(
+        f.client.get(&url).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let list = || f.client.get(&url).bearer_auth(&f.jwt);
+
+    let page: Value = list()
+        .query(&[("limit", "1")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page["commits"].as_array().unwrap().len(), 1);
+    assert_eq!(page["commits"][0]["sha"], second);
+    assert_eq!(page["commits"][0]["message"], "add two.txt");
+    assert_eq!(page["next_offset"], 1);
+    let snapshot = format!(
+        "{}:{}",
+        page["base_sha"].as_str().unwrap(),
+        page["head_sha"].as_str().unwrap()
+    );
+    let next = || {
+        list().query(&[
+            ("limit", "1"),
+            ("offset", "1"),
+            ("snapshot", snapshot.as_str()),
+        ])
+    };
+    let next_page: Value = next()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(next_page["commits"][0]["sha"], first);
+    assert!(next_page["next_offset"].is_null());
+
+    let advanced_base = f.commit("main", "base-only.txt").await;
+    assert_eq!(next().send().await.unwrap().status(), StatusCode::CONFLICT);
+    let (status, merged) = f.post("/pulls/1/merge", json!({"strategy":"merge"})).await;
+    assert_eq!(status, StatusCode::OK, "{merged}");
+    let repo = f.repo_root.join("pr_commit_pages/work.git");
+    git(&["update-ref", "-d", "refs/heads/review"], Some(&repo));
+    f.commit("main", "after-merge.txt").await;
+
+    let merged_page: Value = list()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(merged_page["base_sha"], advanced_base);
+    assert_eq!(merged_page["head_sha"], second);
+    let commits: Vec<_> = merged_page["commits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|commit| commit["sha"].as_str().unwrap())
+        .collect();
+    assert_eq!(commits, [second.as_str(), first.as_str()]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn export_of_a_private_repository_needs_read_access() {
     let f = Fixture::new("export_private", true).await;
     f.commit("agent/p", "one.txt").await;

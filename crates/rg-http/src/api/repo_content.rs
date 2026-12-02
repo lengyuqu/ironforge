@@ -185,6 +185,7 @@ pub struct BlobContent {
 #[derive(Serialize)]
 pub struct CommitEntry {
     pub sha: String,
+    pub parents: Vec<String>,
     #[serde(rename = "author")]
     pub author_name: String,
     #[serde(skip_serializing)]
@@ -491,6 +492,44 @@ pub async fn get_log(
         Ok(log) => Json(log).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+pub struct CommitDiffQuery {
+    parent: Option<usize>,
+}
+
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/commits/{sha}/diff",
+    tag = "Repository Content",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+        ("sha" = String, Path, description = "Commit ID or unambiguous abbreviation"),
+        ("parent" = Option<usize>, Query, description = "1-based parent number; defaults to the first parent, or the empty tree for an initial commit"),
+    ),
+    responses(
+        (status = 200, description = "Bounded file diff for a commit", body = serde_json::Value),
+        (status = 400, description = "Invalid commit ID or parent number"),
+        (status = 401, description = "Authentication required"),
+        (status = 404, description = "Commit or repository not found"),
+    ),
+)]
+pub async fn get_commit_diff(
+    State(state): State<AppState>,
+    Path((owner, name, sha)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Query(query): Query<CommitDiffQuery>,
+) -> Result<Json<rg_core::pull_request::CommitDiff>, AppError> {
+    validate_owner_repo(&owner, &name)?;
+    let repo = super::repo_access::require_read(&state, &headers, &owner, &name).await?;
+    let namespace = rg_core::repo::service::repo_namespace(&state.db, &repo).await?;
+    let repo_path = existing_repo_path(&state, &namespace, &repo.name)?;
+    let diff =
+        run_blocking(move || rg_core::pull_request::diff_commit(&repo_path, &sha, query.parent))
+            .await?;
+    Ok(Json(diff))
 }
 
 /// Per-line authorship for a file (`git blame`).
@@ -1109,35 +1148,38 @@ fn get_commit_log(
             continue;
         };
 
-        let message = commit.message_raw().unwrap_or_default().to_string();
-        let first_line = message.lines().next().unwrap_or("").to_string();
-
-        let author = commit.author().unwrap_or_default();
-        let author_name = String::from_utf8_lossy(author.name).to_string();
-        let author_email = String::from_utf8_lossy(author.email).to_string();
-        // Signature time is "timestamp offset", e.g. "1700000000 +0000".
-        let timestamp = author
-            .time
-            .split_whitespace()
-            .next()
-            .unwrap_or("0")
-            .parse::<i64>()
-            .unwrap_or(0);
-        let author_date = chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp, 0)
-            .map(|dt| dt.to_rfc3339())
-            .unwrap_or_default();
-
-        log.commits.push(CommitEntry {
-            sha: commit_id.to_string(),
-            author_name,
-            author_email,
-            author_date,
-            message: first_line,
-            gpg_signature: None,
-        });
+        log.commits.push(commit_entry(&commit));
     }
 
     Ok(log)
+}
+
+pub(super) fn commit_entry(commit: &gix::Commit<'_>) -> CommitEntry {
+    let message = commit.message_raw().unwrap_or_default().to_string();
+    let author = commit.author().unwrap_or_default();
+    // Signature time is "timestamp offset", e.g. "1700000000 +0000".
+    let timestamp = author
+        .time
+        .split_whitespace()
+        .next()
+        .unwrap_or("0")
+        .parse::<i64>()
+        .unwrap_or(0);
+    let author_date = chrono::DateTime::<chrono::Utc>::from_timestamp(timestamp, 0)
+        .map(|dt| dt.to_rfc3339())
+        .unwrap_or_default();
+    CommitEntry {
+        sha: commit.id.to_string(),
+        parents: commit
+            .parent_ids()
+            .map(|parent| parent.detach().to_string())
+            .collect(),
+        author_name: String::from_utf8_lossy(author.name).into_owned(),
+        author_email: String::from_utf8_lossy(author.email).into_owned(),
+        author_date,
+        message: message.lines().next().unwrap_or_default().to_owned(),
+        gpg_signature: None,
+    }
 }
 
 fn list_branch_names(repo_path: &std::path::Path) -> CoreResult<Vec<String>> {

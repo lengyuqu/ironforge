@@ -6,33 +6,44 @@
 
   interface Props {
     items: Milestone[];
-    onEdit: (milestone: Milestone) => void;
-    onDelete: (milestone: Milestone) => void;
+    onEdit?: (milestone: Milestone) => void;
+    onDelete?: (milestone: Milestone) => void;
+    issueHref?: (id: number, state: 'open' | 'closed' | 'all') => string | undefined;
+    repositoryInfo?: (id: number) => { label: string; href?: string } | undefined;
   }
 
-  let { items, onEdit, onDelete }: Props = $props();
+  let { items, onEdit, onDelete, issueHref, repositoryInfo }: Props = $props();
 
   const t = createT();
 </script>
 
 <div class="milestones-grid">
   {#each items as milestone (milestone.id)}
+    {@const repository = repositoryInfo?.(milestone.id)}
+    {@const allIssues = issueHref?.(milestone.id, 'all')}
     <div class="milestone-card surface">
       <div class="milestone-info">
         <div class="milestone-text">
+          {#if repository?.href}
+            <a class="milestone-repository" href={repository.href}>{repository.label}</a>
+          {:else if repository}
+            <span class="milestone-repository">{repository.label}</span>
+          {/if}
           <div class="milestone-title-row">
-            <span class="milestone-name">{milestone.title}</span>
+            {#if allIssues}
+              <a class="milestone-name" href={allIssues}>{milestone.title}</a>
+            {:else}
+              <span class="milestone-name">{milestone.title}</span>
+            {/if}
             <span class="state-badge" class:closed={milestone.state === 'closed'}>
-              {milestone.state}
+              {milestone.state === 'closed' ? t('issues.milestones.closed', 'Closed') : t('issues.milestones.open', 'Open')}
             </span>
           </div>
           {#if milestone.description}
             <span class="milestone-desc">{milestone.description}</span>
           {/if}
           {#if milestone.due_date}
-            <span class="milestone-due">
-              {t('settings.milestone_due')}: {formatDate(milestone.due_date)}
-            </span>
+            <span class="milestone-due">{t('issues.milestones.due', { date: formatDate(milestone.due_date) })}</span>
           {/if}
         </div>
       </div>
@@ -41,23 +52,36 @@
           {@const open = milestone.open_issues ?? 0}
           {@const closed = milestone.closed_issues ?? 0}
           {@const total = open + closed}
-          <div class="progress-track" role="progressbar" aria-valuenow={closed} aria-valuemin={0} aria-valuemax={total || 1}>
+          {@const openIssues = issueHref?.(milestone.id, 'open')}
+          {@const closedIssues = issueHref?.(milestone.id, 'closed')}
+          <div class="progress-track" role="progressbar" aria-label={t('issues.milestones.progress')}
+            aria-valuenow={closed} aria-valuemin={0} aria-valuemax={total || 1}>
             <div class="progress-fill" style:width={total > 0 ? `${Math.round((closed / total) * 100)}%` : '0%'}></div>
           </div>
           <div class="progress-counts">
-            <span>{t('settings.milestone_open_count', { n: open })}</span>
-            <span>{t('settings.milestone_closed_count', { n: closed })}</span>
+            {#if openIssues}
+              <a href={openIssues}>{t('settings.milestone_open_count', { n: open })}</a>
+            {:else}
+              <span>{t('settings.milestone_open_count', { n: open })}</span>
+            {/if}
+            {#if closedIssues}
+              <a href={closedIssues}>{t('settings.milestone_closed_count', { n: closed })}</a>
+            {:else}
+              <span>{t('settings.milestone_closed_count', { n: closed })}</span>
+            {/if}
           </div>
         {/if}
       </div>
-      <div class="milestone-actions">
-        <button class="btn-icon" onclick={() => onEdit(milestone)} title={t('settings.edit_milestone')}>
-          ✏️
-        </button>
-        <button class="btn-icon" onclick={() => onDelete(milestone)} title={t('settings.delete_milestone')}>
-          🗑️
-        </button>
-      </div>
+      {#if onEdit || onDelete}
+        <div class="milestone-actions">
+          {#if onEdit}
+            <button class="btn-icon" type="button" onclick={() => onEdit?.(milestone)} title={t('settings.edit_milestone')}>✏️</button>
+          {/if}
+          {#if onDelete}
+            <button class="btn-icon" type="button" onclick={() => onDelete?.(milestone)} title={t('settings.delete_milestone')}>🗑️</button>
+          {/if}
+        </div>
+      {/if}
     </div>
   {/each}
 </div>
@@ -73,6 +97,7 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    gap: 12px;
     padding: 1rem;
     transition: all 0.2s;
   }
@@ -99,13 +124,19 @@
     display: flex;
     align-items: center;
     gap: 0.5rem;
+    flex-wrap: wrap;
   }
 
   .milestone-name {
     font-weight: 600;
     color: var(--text-primary);
     font-size: 0.95rem;
+    overflow-wrap: anywhere;
   }
+
+  a.milestone-name { color: var(--accent); }
+  .milestone-repository { font-size: 0.8rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+  a.milestone-repository { color: var(--accent); }
 
   .state-badge {
     font-size: 0.75rem;
@@ -170,7 +201,13 @@
     flex-shrink: 0;
   }
 
-  .milestone-card:hover .milestone-actions {
+  .milestone-card:hover .milestone-actions, .milestone-card:focus-within .milestone-actions {
     opacity: 1;
+  }
+
+  @media (max-width: 620px) {
+    .milestone-card { display: grid; justify-content: stretch; }
+    .milestone-progress { min-width: 0; max-width: none; }
+    .milestone-actions { opacity: 1; }
   }
 </style>

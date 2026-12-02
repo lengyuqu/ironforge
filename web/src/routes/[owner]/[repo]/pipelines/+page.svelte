@@ -12,6 +12,7 @@
   import PipelineList from '$lib/components/pipelines/PipelineList.svelte';
   import JobLogModal from '$lib/components/pipelines/JobLogModal.svelte';
   import PipelineDetailPanel from '$lib/components/pipelines/PipelineDetailPanel.svelte';
+  import RunPipelineDialog from '$lib/components/pipelines/RunPipelineDialog.svelte';
   import { pipelines } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
@@ -19,14 +20,28 @@
   import { createLatest } from '$lib/utils/latest';
   import { buildQueryHref, readPageParam, readPositiveIntParam } from '$lib/utils/urlQuery';
   import { isLoggedIn } from '$lib/stores/auth.svelte';
+  import { getRepoContext } from '$lib/stores/repoContext.svelte';
   import type { Pipeline, PipelineDetail, PipelineDetailResponse, PipelineJob } from '$lib/types/entities';
 
   const t = createT();
+  const repoContext = getRepoContext();
   const PER_PAGE = 20;
+  const statuses = ['pending', 'running', 'manual', 'waiting_approval', 'success', 'failed', 'canceled', 'skipped'];
+  const triggers = $derived([
+    ['push', t('pipeline.filters.push')],
+    ['manual', t('pipeline.filters.manual')],
+    ['webhook', t('pipeline.filters.webhook')],
+    ['schedule', t('pipeline.filters.schedule')],
+    ['pull_request', t('repo.tabs.pulls')],
+  ]);
 
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
   let currentPage = $derived(readPageParam(page.url));
+  const status = $derived(page.url.searchParams.get('status') || '');
+  const trigger = $derived(page.url.searchParams.get('trigger') || '');
+  const gitRef = $derived(page.url.searchParams.get('ref') || '');
+  const hasFilters = $derived(Boolean(status || trigger || gitRef));
   let requestedRun = $derived(readPositiveIntParam(page.url, 'run'));
   let requestedJob = $derived(readPositiveIntParam(page.url, 'job'));
   let returnPull = $derived(readPositiveIntParam(page.url, 'pr'));
@@ -39,6 +54,7 @@
   let selectedJob = $state<PipelineJob | null>(null);
   let jobLoadError = $state('');
   let retrying = $state<number | null>(null);
+  let showRunDialog = $state(false);
   let approvedJobs = $state<number[]>([]);
   let runId = $derived(requestedRun ?? pipelineList[0]?.id);
   let jobId = $derived(requestedJob ?? (focusFailure && selectedPipeline
@@ -64,8 +80,10 @@
     const scope = `${owner}/${repo}`;
     if (scope !== loadedScope) {
       loadedScope = scope;
-      pipelineList = [];
+      showRunDialog = false;
     }
+    pipelineList = [];
+    total = 0;
     void loadPipelines();
     return listLatest.invalidate;
   });
@@ -102,22 +120,24 @@
     const reqOwner = owner;
     const reqRepo = repo;
     const reqPage = currentPage;
+    const filters = { status, trigger, ref: gitRef };
     const isCurrent = listLatest.begin();
     try {
       loading = true;
       error = '';
-      const pipeResult = await pipelines.list(reqOwner, reqRepo, reqPage, PER_PAGE);
+      const pipeResult = await pipelines.list(reqOwner, reqRepo, reqPage, PER_PAGE, filters, { signal: isCurrent.signal });
       if (!isCurrent()) return;
-      pipelineList = pipeResult.data;
-      total = pipeResult.pagination?.total ?? pipeResult.data.length;
-      if (reqPage > 1 && pipeResult.data.length === 0 && total > 0) {
-        void goto(buildQueryHref(page.url, { page: null }), {
+      const lastPage = pipeResult.pagination?.total_pages ?? 1;
+      if (reqPage > lastPage) {
+        void goto(buildQueryHref(page.url, { page: lastPage > 1 ? lastPage : null }), {
           replaceState: true,
           keepFocus: true,
           noScroll: true,
         });
         return;
       }
+      pipelineList = pipeResult.data;
+      total = pipeResult.pagination?.total ?? pipeResult.data.length;
     } catch (e: unknown) {
       if (!isCurrent()) return;
       error = toErrorMessage(e);
@@ -125,6 +145,24 @@
       if (isCurrent()) {
         loading = false;
       }
+    }
+  }
+
+  function filterHref(status: string, trigger: string, ref: string) {
+    return buildQueryHref(page.url, {
+      status, trigger, ref, page: null, run: null, job: null, pr: null, failed: null,
+    });
+  }
+
+  function applyFilters(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    const href = filterHref(String(form.get('status') ?? ''), String(form.get('trigger') ?? ''),
+      String(form.get('ref') ?? '').trim());
+    if (href === page.url.pathname + page.url.search) {
+      void loadPipelines();
+    } else {
+      void goto(href, { keepFocus: true });
     }
   }
 
@@ -153,6 +191,12 @@
     void updateSelection({ run: id, job: null, failed: null });
   }
 
+  async function handleStarted(id: number) {
+    showRunDialog = false;
+    await updateSelection({ run: id, job: null, failed: null, page: null, pr: null });
+    void loadPipelines();
+  }
+
   async function handleRetry(id: number) {
     if (retrying != null) return;
     const reqOwner = owner;
@@ -175,6 +219,7 @@
     try {
       await pipelines.cancel(owner, repo, id);
       if (selectedPipeline) selectedPipeline.status = 'canceled';
+      void loadPipelines();
     } catch (e: unknown) {
       error = toErrorMessage(e);
     }
@@ -246,6 +291,43 @@
   <title>{t('repo.tabs.pipelines')} · {owner}/{repo} · IronForge</title>
 </svelte:head>
 
+<form class="pipeline-filters gh-card" onsubmit={applyFilters}>
+  <div>
+    <label for="pipeline-status">{t('pipeline.filters.status')}</label>
+    <select id="pipeline-status" name="status" value={status}>
+      <option value="">{t('common.all')}</option>
+      {#if status && !statuses.includes(status)}<option value={status}>{status}</option>{/if}
+      {#each statuses as value (value)}<option {value}>{t(`pipeline.status.${value}`)}</option>{/each}
+    </select>
+  </div>
+  <div>
+    <label for="pipeline-trigger">{t('pipeline.filters.trigger')}</label>
+    <select id="pipeline-trigger" name="trigger" value={trigger}>
+      <option value="">{t('common.all')}</option>
+      {#if trigger && !triggers.some(([value]) => value === trigger)}<option value={trigger}>{trigger}</option>{/if}
+      {#each triggers as [value, label] (value)}<option {value}>{label}</option>{/each}
+    </select>
+  </div>
+  <div class="ref-filter">
+    <label for="pipeline-ref">{t('pipeline.filters.ref')}</label>
+    <input id="pipeline-ref" name="ref" value={gitRef} placeholder={t('pipeline.filters.ref_placeholder')} />
+  </div>
+  <div class="filter-actions">
+    <button type="submit" class="btn-primary">{t('pipeline.filters.apply')}</button>
+    {#if hasFilters}<a href={filterHref('', '', '')} class="btn-outline">{t('pipeline.filters.clear')}</a>{/if}
+  </div>
+</form>
+
+{#if isLoggedIn()}
+  <div class="pipeline-actions">
+    <button type="button" class="btn-primary" onclick={() => (showRunDialog = true)}>{t('pipeline.run.title')}</button>
+  </div>
+  {#if showRunDialog}
+    <RunPipelineDialog {owner} {repo} defaultBranch={repoContext?.repoInfo?.default_branch}
+      onClose={() => (showRunDialog = false)} onStarted={handleStarted} />
+  {/if}
+{/if}
+
 {#if error}
   <ErrorBanner message={error} />
 {/if}
@@ -257,7 +339,13 @@
 {#if loading}
   <LoadingState />
 {:else if pipelineList.length === 0 && requestedRun == null}
-  <EmptyState title={t('pipeline.no_pipelines')} description={t('pipeline.hint', { file: t('pipeline.file') })} />
+  {#if !error}
+    {#if hasFilters}
+      <EmptyState title={t('pipeline.filters.empty')} />
+    {:else}
+      <EmptyState title={t('pipeline.no_pipelines')} description={t('pipeline.hint', { file: t('pipeline.file') })} />
+    {/if}
+  {/if}
 {:else}
   <div class="pipeline-layout">
     <!-- Pipeline list -->
@@ -304,6 +392,12 @@
 {/if}
 
 <style>
+  .pipeline-filters { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; padding: 12px; margin-bottom: 16px; }
+  .pipeline-filters > div { display: grid; gap: 6px; min-width: 0; }
+  .pipeline-filters .ref-filter { flex: 1 1 12rem; }
+  .pipeline-filters .filter-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  .pipeline-filters input, .pipeline-filters select { min-width: 0; width: 100%; }
+  .pipeline-actions { display: flex; justify-content: flex-end; margin-bottom: 16px; }
   .pipeline-layout {
     display: grid;
     grid-template-columns: 320px 1fr;

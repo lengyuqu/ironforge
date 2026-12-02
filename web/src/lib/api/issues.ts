@@ -51,6 +51,8 @@ export type IssueConfig = {
   contact_links: Array<{ name: string; url: string; about: string }>;
 };
 
+export type IssueSort = 'newest' | 'oldest' | 'recently_updated' | 'least_recently_updated';
+
 export const issues = {
   templates: (owner: string, repo: string) =>
     request<IssueTemplate[]>(`/repos/${owner}/${repo}/issue_templates`),
@@ -58,8 +60,10 @@ export const issues = {
     request<IssueConfig>(`/repos/${owner}/${repo}/issue_config`),
   validateTemplateConfig: (owner: string, repo: string) =>
     request<{ valid: boolean; message: string }>(`/repos/${owner}/${repo}/issue_config/validate`),
-  list: (owner: string, repo: string, state?: string, page?: number, perPage?: number, labels?: string, assignee?: string, milestone?: string, labelId?: string) => {
-    return request<PaginatedResponse<IssueResponse>>(`/repos/${owner}/${repo}/issues${qs({ state, page, per_page: perPage, labels, assignee, milestone, label_id: labelId })}`)
+  list: (owner: string, repo: string, state?: string, page?: number, perPage?: number, labels?: string,
+    assignee?: string, milestone?: string, labelId?: string, { q, sort, signal }: { q?: string; sort?: IssueSort; signal?: AbortSignal } = {}) => {
+    const query = qs({ state, page, per_page: perPage, labels, assignee, milestone, label_id: labelId, q, sort });
+    return request<PaginatedResponse<IssueResponse>>(`/repos/${owner}/${repo}/issues${query}`, { signal })
       .then((response) => ({
         ...response,
         data: response.data.map(normalizeIssue),

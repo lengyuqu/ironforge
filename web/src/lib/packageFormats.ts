@@ -55,6 +55,8 @@ export const PACKAGE_FORMAT_LABELS: Record<string, string> = {
   rpm: 'RPM',
   swift: 'Swift',
   generic: 'Generic',
+  skill: 'Skill',
+  'mcp-server': 'MCP server',
 };
 
 export function packageFormatLabel(format: string): string {

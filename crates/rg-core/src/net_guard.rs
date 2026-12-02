@@ -16,9 +16,8 @@
 //!   enforces `protocol.*.allow=never` at the git invocation layer.
 //!
 //! Validation resolves the hostname and fails closed when resolution fails
-//! or returns any blocked address. Callers that perform the actual request
-//! (e.g. webhook `deliver`) should re-validate immediately before sending to
-//! narrow the DNS-rebinding window.
+//! or returns any blocked address. The webhook HTTP client's resolver applies
+//! the same policy to the addresses handed to its connector.
 //!
 //! # Escape hatch
 //!
@@ -27,7 +26,7 @@
 //! integration tests and local development against loopback receivers;
 //! production deployments must not set it.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 
 /// Schemes accepted for webhook endpoints.
 const WEBHOOK_SCHEMES: &[&str] = &["http", "https"];
@@ -275,7 +274,7 @@ async fn resolve_and_check(
     host: &str,
     port: u16,
     blocked: fn(IpAddr) -> bool,
-) -> Result<(), String> {
+) -> Result<Vec<SocketAddr>, String> {
     // The returned messages reach API clients (and webhook delivery logs), so
     // they must not disclose what a hostname resolved to or the resolver's own
     // error text: that would turn this guard into a DNS/internal-network probe.
@@ -286,36 +285,68 @@ async fn resolve_and_check(
             tracing::warn!(host, error = %e, "outbound URL host could not be resolved");
             format!("cannot resolve host {host:?}")
         })?;
-    let mut any = false;
-    for addr in addrs {
-        any = true;
-        if blocked(addr.ip()) {
+    let addrs: Vec<_> = addrs.collect();
+    if !local_outbound_allowed() {
+        if let Some(addr) = addrs.iter().find(|addr| blocked(addr.ip())) {
             tracing::warn!(host, resolved = %addr.ip(), "outbound URL host resolves to a blocked address");
             return Err(format!(
                 "host {host:?} resolves to an address that is not allowed"
             ));
         }
     }
-    if !any {
+    if addrs.is_empty() {
         return Err(format!("host {host:?} does not resolve to any address"));
     }
-    Ok(())
+    Ok(addrs)
+}
+
+/// Parse the URL with the same parser as the HTTP client. IP literals never
+/// pass through its DNS resolver, so check them here as well.
+pub(crate) fn webhook_endpoint(input: &str) -> Result<reqwest::Url, String> {
+    let input = input.trim();
+    if !input.contains("://") || input.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("webhook URL must be an absolute HTTP or HTTPS URL".to_string());
+    }
+    let url = reqwest::Url::parse(input).map_err(|_| "invalid webhook URL".to_string())?;
+    if !WEBHOOK_SCHEMES.contains(&url.scheme()) || url.host().is_none() {
+        return Err("webhook URL must be an absolute HTTP or HTTPS URL".to_string());
+    }
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    if !local_outbound_allowed() && host.parse::<IpAddr>().is_ok_and(is_webhook_blocked_ip) {
+        return Err("webhook address is not allowed".to_string());
+    }
+    Ok(url)
+}
+
+/// Supply the HTTP connector with only the DNS results that passed validation.
+pub(crate) struct WebhookResolver;
+
+impl reqwest::dns::Resolve for WebhookResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        Box::pin(async move {
+            let addrs = resolve_and_check(name.as_str(), 0, is_webhook_blocked_ip)
+                .await
+                .map_err(std::io::Error::other)?;
+            Ok(Box::new(addrs.into_iter()) as reqwest::dns::Addrs)
+        })
+    }
 }
 
 /// Validate a webhook endpoint URL (SSRF guard).
 ///
 /// Only public http/https endpoints are accepted.
 pub async fn validate_webhook_url(url: &str) -> Result<(), String> {
-    let (scheme, host, port) = parse_url(url)?;
-    if !WEBHOOK_SCHEMES.contains(&scheme.as_str()) {
-        return Err(format!(
-            "webhook URL scheme must be one of {WEBHOOK_SCHEMES:?}, got {scheme:?}"
-        ));
-    }
+    let url = webhook_endpoint(url)?;
     if local_outbound_allowed() {
         return Ok(());
     }
-    resolve_and_check(&host, port, is_webhook_blocked_ip).await
+    let host = url.host_str().unwrap_or_default().trim_matches(['[', ']']);
+    let port = url
+        .port_or_known_default()
+        .ok_or_else(|| "invalid webhook port".to_string())?;
+    resolve_and_check(host, port, is_webhook_blocked_ip)
+        .await
+        .map(|_| ())
 }
 
 /// Validate a mirror remote URL (RCE/SSRF guard).
@@ -343,7 +374,9 @@ pub async fn validate_mirror_url(url: &str) -> Result<(), String> {
     if local_outbound_allowed() {
         return Ok(());
     }
-    resolve_and_check(&host, port, is_mirror_blocked_ip).await
+    resolve_and_check(&host, port, is_mirror_blocked_ip)
+        .await
+        .map(|_| ())
 }
 
 /// Does the URL's authority carry a `user[:password]@` prefix?

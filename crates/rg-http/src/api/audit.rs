@@ -89,6 +89,37 @@ pub struct LoginAttemptResponse {
     attempts: Vec<LoginAttemptEntry>,
 }
 
+type TimeRange = (
+    Option<chrono::DateTime<chrono::Utc>>,
+    Option<chrono::DateTime<chrono::Utc>>,
+);
+
+fn parse_time_range(
+    start_time: Option<&str>,
+    end_time: Option<&str>,
+) -> Result<TimeRange, AppError> {
+    let parse = |value: Option<&str>, name: &str| {
+        value
+            .map(|value| {
+                chrono::DateTime::<chrono::Utc>::from_str(value)
+                    .map_err(|_| AppError::bad_request(format!("{name} must be ISO 8601")))
+            })
+            .transpose()
+    };
+    let start = parse(start_time, "start_time")?;
+    let end = parse(end_time, "end_time")?;
+    if start
+        .as_ref()
+        .zip(end.as_ref())
+        .is_some_and(|(start, end)| start > end)
+    {
+        return Err(AppError::bad_request(
+            "start_time must be earlier than or equal to end_time",
+        ));
+    }
+    Ok((start, end))
+}
+
 /// GET /admin/audit/logs
 /// List audit logs with optional filters (admin only).
 #[utoipa::path(
@@ -107,6 +138,7 @@ pub struct LoginAttemptResponse {
     ),
     responses(
         (status = 200, description = "Paginated audit log entries", body = AuditLogResponse),
+        (status = 400, description = "Invalid time filter"),
         (status = 401, description = "Admin access required"),
     ),
 )]
@@ -125,14 +157,7 @@ pub async fn list_audit_logs(
     // sea_orm paginator is 0-based internally.
     let page_index = page - 1;
 
-    let start_time = q
-        .start_time
-        .as_deref()
-        .and_then(|s| chrono::DateTime::<chrono::Utc>::from_str(s).ok());
-    let end_time = q
-        .end_time
-        .as_deref()
-        .and_then(|s| chrono::DateTime::<chrono::Utc>::from_str(s).ok());
+    let (start_time, end_time) = parse_time_range(q.start_time.as_deref(), q.end_time.as_deref())?;
 
     let (logs, total) = rg_db::ops::audit_log_ops::list_paginated(
         &state.db,
@@ -207,25 +232,7 @@ pub async fn list_login_attempts(
     }
     let page = q.page.unwrap_or(1).max(1);
     let per_page = q.per_page.unwrap_or(20).clamp(1, 100);
-    let parse_time = |value: Option<&str>, name: &str| {
-        value
-            .map(|value| {
-                chrono::DateTime::<chrono::Utc>::from_str(value)
-                    .map_err(|_| AppError::bad_request(format!("{name} must be ISO 8601")))
-            })
-            .transpose()
-    };
-    let start_time = parse_time(q.start_time.as_deref(), "start_time")?;
-    let end_time = parse_time(q.end_time.as_deref(), "end_time")?;
-    if start_time
-        .as_ref()
-        .zip(end_time.as_ref())
-        .is_some_and(|(start, end)| start > end)
-    {
-        return Err(AppError::bad_request(
-            "start_time must be earlier than or equal to end_time",
-        ));
-    }
+    let (start_time, end_time) = parse_time_range(q.start_time.as_deref(), q.end_time.as_deref())?;
     let username = q
         .username
         .as_deref()

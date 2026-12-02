@@ -552,42 +552,91 @@ async fn test_list_repos() {
 
 #[tokio::test]
 async fn test_star_repo() {
-    let base = spawn_test_app().await;
+    let (base, db) = spawn_test_app_with_db().await;
     let token = register_user(&base, "staruser", "star@example.com", "Qz7$wRtm").await;
+    let other = register_user(&base, "secondstar", "second@example.com", "Qz7$wRtm").await;
+    let client = reqwest::Client::new();
+    let repo_id = common::create_repo(&base, &token, "star-me").await;
+    let repo_url = format!("{base}/api/v1/repos/staruser/star-me");
+
+    for token in [&token, &other] {
+        let resp = client
+            .put(format!("{repo_url}/star"))
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+    }
+
+    // Database backends that store time to the nearest second can produce ties.
+    {
+        use rg_db::entities::repo_star::{Column, Entity};
+        use sea_orm::{sea_query::Expr, ColumnTrait, EntityTrait, QueryFilter};
+
+        Entity::update_many()
+            .filter(Column::RepoId.eq(repo_id))
+            .col_expr(Column::CreatedAt, Expr::value(chrono::Utc::now()))
+            .exec(&db)
+            .await
+            .unwrap();
+    }
+    for (page, username) in [(1, "secondstar"), (2, "staruser")] {
+        let resp = client
+            .get(format!("{repo_url}/stargazers?page={page}&per_page=1"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let body: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(body["pagination"]["total"], 2);
+        assert_eq!(body["data"].as_array().unwrap().len(), 1);
+        let star = &body["data"][0];
+        assert_eq!(star["username"], username);
+        assert_eq!(star["repo_id"], repo_id);
+        assert!(star["user_id"].is_number());
+        assert!(star["created_at"].is_string());
+        assert!(star.get("email").is_none());
+    }
+}
+
+#[tokio::test]
+async fn test_private_repository_stargazers_follow_repository_read_access() {
+    let base = spawn_test_app().await;
+    let owner = register_user(&base, "starowner", "starowner@example.com", "Qz7$wRtm").await;
+    let reader = register_user(&base, "starreader", "starreader@example.com", "Qz7$wRtm").await;
     let client = reqwest::Client::new();
 
-    // Create repo
-    let _ = client
-        .post(format!("{}/api/v1/repos", base.clone()))
-        .bearer_auth(&token)
-        .json(&serde_json::json!({ "name": "star-me" }))
+    let created = client
+        .post(format!("{base}/api/v1/repos"))
+        .bearer_auth(&owner)
+        .json(&serde_json::json!({ "name": "private-stars", "is_private": true }))
         .send()
         .await
         .unwrap();
-
-    // Star
-    let resp = client
-        .put(format!(
-            "{}/api/v1/repos/staruser/star-me/star",
-            base.clone()
-        ))
-        .bearer_auth(&token)
-        .send()
-        .await
-        .unwrap();
-    assert!(resp.status().is_success(), "star failed: {}", resp.status());
-
-    // Get stargazers
-    let resp = client
-        .get(format!("{}/api/v1/repos/staruser/star-me/stargazers", base))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), 200);
-    let body: serde_json::Value = resp.json().await.unwrap();
-    let stargazers = body.get("data").and_then(|d| d.as_array()).unwrap();
-    assert_eq!(stargazers.len(), 1);
-    assert_eq!(stargazers[0]["user_id"], 1);
+    assert_eq!(created.status(), 201);
+    let url = format!("{base}/api/v1/repos/starowner/private-stars/stargazers");
+    assert_eq!(client.get(&url).send().await.unwrap().status(), 401);
+    assert_eq!(
+        client
+            .get(&url)
+            .bearer_auth(reader)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
+    assert_eq!(
+        client
+            .get(&url)
+            .bearer_auth(owner)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        200
+    );
 }
 
 #[tokio::test]

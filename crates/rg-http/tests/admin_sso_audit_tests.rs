@@ -1,7 +1,9 @@
 mod common;
 
 use chrono::Utc;
-use common::{register_bootstrap_admin, register_full, spawn_test_app_with_db};
+use common::{
+    register_bootstrap_admin, register_full, spawn_test_app_on_env_db, spawn_test_app_with_db,
+};
 use sea_orm::{ActiveValue, Set};
 
 #[tokio::test]
@@ -354,6 +356,82 @@ async fn admin_audit_list_requires_auth() {
         .unwrap();
 
     assert_eq!(resp.status(), 401);
+}
+
+#[tokio::test]
+async fn admin_audit_time_filters_are_exact_and_page_timestamp_ties() {
+    let (base, db) = spawn_test_app_on_env_db().await;
+    let (token, admin_id) =
+        register_full(&base, "audit-filters", "audit-filters@example.test").await;
+    let actor = rg_core::agent::create_agent(&db, admin_id, "audit-fixture", None)
+        .await
+        .unwrap();
+    let timestamp = "2026-01-02T03:04:00Z"
+        .parse::<chrono::DateTime<Utc>>()
+        .unwrap();
+    let mut ids = Vec::new();
+    for time in [timestamp, timestamp, timestamp + chrono::Duration::hours(1)] {
+        let entry = rg_db::ops::audit_log_ops::insert(
+            &db,
+            rg_db::entities::audit_log::ActiveModel {
+                user_id: Set(Some(actor.id)),
+                username: Set(Some(actor.username.clone())),
+                on_behalf_of_user_id: Set(Some(admin_id)),
+                action: Set("audit.fixture".to_string()),
+                created_at: Set(time),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        ids.push(entry.id);
+    }
+
+    let client = reqwest::Client::new();
+    let url = format!("{base}/api/v1/admin/audit/logs");
+    let actor_id = actor.id.to_string();
+    let subject_id = admin_id.to_string();
+    for (page, expected) in [("1", ids[1]), ("2", ids[0])] {
+        let result: serde_json::Value = client
+            .get(&url)
+            .bearer_auth(&token)
+            .query(&[
+                ("action", "audit.fixture"),
+                ("user_id", actor_id.as_str()),
+                ("on_behalf_of_user_id", subject_id.as_str()),
+                ("start_time", "2026-01-02T11:04:00+08:00"),
+                ("end_time", "2026-01-02T03:04:00Z"),
+                ("page", page),
+                ("per_page", "1"),
+            ])
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(result["total"], 2);
+        assert_eq!(result["logs"].as_array().unwrap().len(), 1);
+        assert_eq!(result["logs"][0]["id"], expected);
+        assert_eq!(result["logs"][0]["on_behalf_of_user_id"], admin_id);
+    }
+
+    for (start, end) in [
+        ("invalid", "2026-01-02T03:04:00Z"),
+        ("2026-01-02T03:04:00Z", "invalid"),
+        ("2026-01-03T03:04:00Z", "2026-01-02T03:04:00Z"),
+    ] {
+        let response = client
+            .get(&url)
+            .bearer_auth(&token)
+            .query(&[("start_time", start), ("end_time", end)])
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), 400);
+    }
 }
 
 #[tokio::test]

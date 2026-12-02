@@ -1,9 +1,9 @@
 import type { Label } from '$lib/types/entities';
-import { request } from './_base.svelte';
+import { qs, request } from './_base.svelte';
 
 export const labels = {
-  list: (owner: string, repo: string) =>
-    request<Label[]>(`/repos/${owner}/${repo}/labels`),
+  list: (owner: string, repo: string, { include_counts, signal }: { include_counts?: boolean; signal?: AbortSignal } = {}) =>
+    request<Label[]>(`/repos/${owner}/${repo}/labels${qs({ include_counts })}`, { signal }),
   get: (owner: string, repo: string, id: number) =>
     request<Label>(`/repos/${owner}/${repo}/labels/${id}`),
   create: (owner: string, repo: string, name: string, color: string, description?: string) =>

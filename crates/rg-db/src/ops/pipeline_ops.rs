@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use rg_ci_isolation::condition;
-use sea_orm::sea_query::Expr;
+use sea_orm::sea_query::{Alias, Expr, SimpleExpr};
 use sea_orm::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -252,36 +252,76 @@ pub async fn list_pipelines_by_repo<C: ConnectionTrait>(
         .context("db: list pipelines by repo")
 }
 
-/// Paginated list of pipelines for a repo. Returns (data, total).
+#[derive(Default)]
+pub struct PipelineListFilters<'a> {
+    pub status: Option<&'a str>,
+    pub trigger: Option<&'a str>,
+    pub reference: Option<&'a str>,
+}
+
+/// Paginated list of pipelines for a repo. The total counts the filtered rows.
 pub async fn list_pipelines_by_repo_paginated<C: ConnectionTrait>(
     db: &C,
     repo_id: i64,
+    filters: PipelineListFilters<'_>,
     offset: u64,
     limit: u64,
-) -> Result<(Vec<pipeline::Model>, i64)> {
-    if db.get_database_backend() == DatabaseBackend::Postgres {
-        let total = pipeline::Entity::find()
-            .filter(pipeline::Column::RepoId.eq(repo_id))
-            .count(db)
-            .await
-            .context("db: count pipelines by repo")? as i64;
-        let pipelines = pipeline::Model::find_by_statement(Statement::from_sql_and_values(
-            DatabaseBackend::Postgres,
-            format!("SELECT {PG_PIPELINE_COLUMNS} FROM pipelines WHERE repo_id = $1 ORDER BY created_at DESC LIMIT $2 OFFSET $3"),
-            [repo_id.into(), (limit.min(i64::MAX as u64) as i64).into(), (offset.min(i64::MAX as u64) as i64).into()],
-        )).all(db).await.context("db: list pipelines by repo (paginated)")?;
-        return Ok((pipelines, total));
-    }
-    let base = pipeline::Entity::find()
-        .filter(pipeline::Column::RepoId.eq(repo_id))
-        .order_by_desc(pipeline::Column::CreatedAt);
+) -> Result<(Vec<pipeline::Model>, u64)> {
+    use pipeline::Column;
 
-    let total = base
+    let backend = db.get_database_backend();
+    let mut query = pipeline::Entity::find().filter(Column::RepoId.eq(repo_id));
+    if let Some(status) = filters.status {
+        query = query.filter(match status {
+            "failed" | "failure" | "error" => Column::Status.is_in(["failed", "failure", "error"]),
+            status => Column::Status.eq(status),
+        });
+    }
+    if let Some(trigger) = filters.trigger {
+        query = query.filter(Column::TriggerType.eq(trigger));
+    }
+    if let Some(reference) = filters.reference {
+        let column = Expr::col(Column::RefName);
+        // Git ref names are case-sensitive, including on MySQL installations
+        // with a case-insensitive default text collation.
+        let column: SimpleExpr = if backend == DatabaseBackend::MySql {
+            column.cast_as(Alias::new("BINARY"))
+        } else {
+            column.into()
+        };
+        query = if reference.starts_with("refs/") {
+            query.filter(Expr::expr(column).eq(reference))
+        } else {
+            query.filter(
+                Expr::expr(column).is_in([reference.to_owned(), format!("refs/heads/{reference}")]),
+            )
+        };
+    }
+
+    let total = query
         .clone()
         .count(db)
         .await
-        .context("db: count pipelines by repo")? as i64;
-    let pipelines = base
+        .context("db: count pipelines by repo")?;
+    if offset >= total {
+        return Ok((Vec::new(), total));
+    }
+    if backend == DatabaseBackend::Postgres {
+        query = query.select_only();
+        for column in Column::iter() {
+            query = if matches!(column, Column::Id | Column::RepoId | Column::TriggeredBy) {
+                query.column_as(
+                    Expr::col(column).cast_as(Alias::new("bigint")),
+                    column.to_string(),
+                )
+            } else {
+                query.column(column)
+            };
+        }
+    }
+    let pipelines = query
+        .order_by_desc(Column::CreatedAt)
+        .order_by_desc(Column::Id)
         .offset(offset)
         .limit(limit)
         .all(db)

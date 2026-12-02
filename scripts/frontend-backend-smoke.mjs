@@ -23,7 +23,10 @@ const checks = [];
 let failed = 0;
 
 const FRONTEND_ROUTES = ['/', '/search', '/search?q=readme&type=all'];
-const ADMIN_FRONTEND_ROUTES = ['/admin', '/admin/users', '/admin/orgs', '/admin/audit', '/admin/settings'];
+const ADMIN_FRONTEND_ROUTES = [
+  '/admin', '/admin/users', '/admin/orgs', '/admin/audit', '/admin/settings',
+  '/admin/auth', '/admin/login-attempts',
+];
 const ADMIN_ROUTE_NAME = ADMIN_TOKEN ? 'with admin token' : 'skipped (set ADMIN_TOKEN)';
 
 const ADMIN_API_TOKEN_INIT = ADMIN_TOKEN ? {

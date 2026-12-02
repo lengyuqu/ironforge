@@ -132,6 +132,7 @@ async fn private_releases_and_mirrors_need_access() {
         format!("{repo}/releases"),
         format!("{repo}/releases/{id}"),
         format!("{repo}/releases/tags/v1.0.0"),
+        format!("{repo}/releases/tags/v1.0.0?published_only=true"),
         format!("{repo}/releases/{id}/assets"),
     ] {
         let anonymous = client.get(&path).send().await.unwrap();
@@ -178,6 +179,65 @@ async fn private_releases_and_mirrors_need_access() {
         let allowed = client.get(&path).bearer_auth(&owner).send().await.unwrap();
         assert_status(allowed.status(), 200, &path);
     }
+}
+
+#[tokio::test]
+async fn published_only_tag_lookup_resolves_encoded_tags_and_skips_drafts() {
+    let base = spawn_test_app().await;
+    let owner = register(&base, "tagowner").await;
+    create_repo(&base, &owner, "taglookup").await;
+    let release_id = create_release(&base, &owner, "tagowner", "taglookup", "train/v1+qa").await;
+    let client = Client::new();
+    let url = format!("{base}/api/v1/repos/tagowner/taglookup/releases");
+    let response = client
+        .get(format!("{url}/tags/train%2Fv1%2Bqa?published_only=true"))
+        .send()
+        .await
+        .unwrap();
+    assert_status(
+        response.status(),
+        200,
+        "published tag with a slash and plus",
+    );
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap()["id"],
+        release_id
+    );
+
+    let draft = client
+        .post(&url)
+        .bearer_auth(&owner)
+        .json(&serde_json::json!({
+            "tag_name": "draft",
+            "title": "Draft release",
+            "is_draft": true,
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_status(draft.status(), 201, "create draft for the fixture");
+    let response = client
+        .get(format!("{url}/tags/draft?published_only=true"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_status(response.status(), 404, "published view for the draft tag");
+    let response = client
+        .get(format!("{url}/tags/draft"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_status(
+        response.status(),
+        200,
+        "the existing release lookup for the writer",
+    );
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap()["is_draft"],
+        true
+    );
 }
 
 #[tokio::test]

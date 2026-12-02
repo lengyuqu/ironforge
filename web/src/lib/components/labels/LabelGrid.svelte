@@ -8,33 +8,46 @@
 
   interface Props {
     items: Label[];
-    onEdit: (label: Label) => void;
-    onDelete: (label: Label) => void;
+    onEdit?: (label: Label) => void;
+    onDelete?: (label: Label) => void;
+    issueHref?: (labelId: number, state: 'open' | 'closed' | 'all') => string;
   }
 
-  let { items, onEdit, onDelete }: Props = $props();
+  let { items, onEdit, onDelete, issueHref }: Props = $props();
 </script>
 
 <div class="labels-grid">
   {#each items as label (label.id)}
     <div class="label-card surface">
       <div class="label-info">
-        <div class="label-color" style="background-color: {label.color}"></div>
+        <div class="label-color" style:background-color={label.color} aria-hidden="true"></div>
         <div class="label-text">
-          <span class="label-name">{label.name}</span>
+          {#if issueHref}
+            <a class="label-name" href={issueHref(label.id, 'all')}>{label.name}</a>
+          {:else}
+            <span class="label-name">{label.name}</span>
+          {/if}
           {#if label.description}
             <span class="label-desc">{label.description}</span>
           {/if}
         </div>
       </div>
-      <div class="label-actions">
-        <button class="btn-icon" onclick={() => onEdit(label)} title={t('common.edit')}>
-          ✏️
-        </button>
-        <button class="btn-icon" onclick={() => onDelete(label)} title={t('common.delete')}>
-          🗑️
-        </button>
-      </div>
+      {#if issueHref}
+        <div class="label-counts">
+          {#if label.open_issues != null}
+            <a href={issueHref(label.id, 'open')}>{t('labels.directory.open_count', { count: label.open_issues })}</a>
+          {/if}
+          {#if label.closed_issues != null}
+            <a href={issueHref(label.id, 'closed')}>{t('labels.directory.closed_count', { count: label.closed_issues })}</a>
+          {/if}
+        </div>
+      {/if}
+      {#if onEdit || onDelete}
+        <div class="label-actions">
+          {#if onEdit}<button class="btn-icon" onclick={() => onEdit?.(label)} title={t('common.edit')}>✏️</button>{/if}
+          {#if onDelete}<button class="btn-icon" onclick={() => onDelete?.(label)} title={t('common.delete')}>🗑️</button>{/if}
+        </div>
+      {/if}
     </div>
   {/each}
 </div>
@@ -50,6 +63,8 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
     padding: 1rem;
     transition: all 0.2s;
   }
@@ -62,6 +77,7 @@
     display: flex;
     align-items: center;
     gap: 0.75rem;
+    min-width: 0;
   }
 
   .label-color {
@@ -75,7 +91,10 @@
     display: flex;
     flex-direction: column;
     gap: 0.25rem;
+    overflow-wrap: anywhere;
   }
+  a.label-name { color: var(--accent); }
+  .label-counts { display: flex; flex-wrap: wrap; gap: 8px 16px; font-size: 0.85rem; }
 
   .label-name {
     font-weight: 600;
@@ -91,11 +110,10 @@
   .label-actions {
     display: flex;
     gap: 0.5rem;
-    opacity: 0;
-    transition: opacity 0.2s;
   }
 
-  .label-card:hover .label-actions {
-    opacity: 1;
+  @media (hover: hover) {
+    .label-actions { opacity: 0; transition: opacity 0.2s; }
+    .label-card:hover .label-actions, .label-card:focus-within .label-actions { opacity: 1; }
   }
 </style>
