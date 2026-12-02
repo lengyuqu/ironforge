@@ -300,7 +300,7 @@ pub fn ref_in_allowlist(refname: &str, allow: &[String]) -> bool {
 /// (`route_meta::BranchLimit`): a route is open to such a token only if it is
 /// declared `.open()` or `.checked()`, and a route that is not declared at all is
 /// refused. A route declared `.checked()` must have a handler that calls
-/// `ensure_token_may_write_branch`; `rg-http/tests/route_metadata_tests.rs`
+/// `ensure_token_may_write_branch`; `rg-http/tests/http_contracts/route_metadata_tests.rs`
 /// verifies that.
 ///
 /// `path` is the request path without the `/api/v1` prefix and without a query; the caller must already know it is a write — this function never looks at the method.

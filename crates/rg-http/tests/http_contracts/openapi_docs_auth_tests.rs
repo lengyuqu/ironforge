@@ -1,6 +1,4 @@
-mod common;
-
-use common::{register_user, spawn_test_app};
+use crate::common::{register_user, spawn_test_app};
 
 async fn create_pat(base: &str, jwt: &str) -> String {
     let client = reqwest::Client::new();

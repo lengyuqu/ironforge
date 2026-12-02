@@ -1,0 +1,5 @@
+# The login timing assertion compares two CPU-intensive password checks.
+# Give it an idle test runner so other cases do not skew the ratio.
+[[profile.default.overrides]]
+filter = 'package(rg-http) & binary(error_semantics_accounts_tests) & test(=login_spends_the_same_hashing_work_for_unknown_accounts)'
+threads-required = "num-test-threads"
