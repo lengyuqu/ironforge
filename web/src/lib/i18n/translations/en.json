@@ -661,6 +661,21 @@
       "view_history": "View commit history",
       "no_diff": "No diff available."
     },
+    "patch": {
+      "title": "Apply patch",
+      "requires_write": "Repository write access is required to apply a patch.",
+      "choose_file": "Patch file (optional)",
+      "diff": "Unified diff",
+      "preview": "Preview patch",
+      "preview_title": "Patch preview",
+      "preview_base": "{branch} at {sha}",
+      "apply": "Apply patch and create commit",
+      "created": "Created commit",
+      "too_large": "The patch exceeds 1 MiB.",
+      "file_error": "Choose a UTF-8 patch file.",
+      "unexpected_result": "The server response did not match the requested patch. Check the branch before retrying.",
+      "status": { "added": "Added", "modified": "Modified", "deleted": "Deleted", "type_changed": "Type changed" }
+    },
     "refs": {
       "navigation": "Repository branches and tags",
       "no_branches": "No branches yet.",

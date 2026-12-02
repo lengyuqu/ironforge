@@ -613,7 +613,10 @@ fn preview_inner(repo_path: &Path, request: &PatchRequest<'_>) -> anyhow::Result
     let objects = scratch.join("objects");
     std::fs::create_dir(&objects)
         .with_context(|| format!("failed to create {}", objects.display()))?;
-    let repo_objects = repo.path().join("objects");
+    // Git runs with `-C repo_path`. Resolve the alternate before it changes
+    // directory so a relative server repository root still points at the repo.
+    let repo_objects = std::path::absolute(repo.path().join("objects"))
+        .context("failed to resolve the repository object directory")?;
     let env = scratch_env(&scratch.join("index"), Some(&objects), Some(&repo_objects));
     let env = pairs(&env);
 
@@ -799,7 +802,10 @@ mod tests {
 
     /// A bare repository holding `files` as one commit on `main`.
     fn bare_repo() -> (tempfile::TempDir, GitCommandGateway, String) {
-        let temp = tempfile::tempdir().unwrap();
+        seed_bare_repo(tempfile::tempdir().unwrap())
+    }
+
+    fn seed_bare_repo(temp: tempfile::TempDir) -> (tempfile::TempDir, GitCommandGateway, String) {
         let work = temp.path().join("work");
         std::fs::create_dir(&work).unwrap();
         let git = GitCommandGateway::new().expect("git CLI available");
@@ -852,6 +858,19 @@ index 0000000..b6fc4c6
 @@ -0,0 +1 @@
 +hello
 ";
+
+    #[test]
+    fn preview_can_open_a_repository_by_relative_path() {
+        let cwd = std::env::current_dir().unwrap();
+        let (temp, git, tip) = seed_bare_repo(tempfile::tempdir_in(&cwd).unwrap());
+        let repo = temp.path().strip_prefix(&cwd).unwrap().join("repo.git");
+        let outcome = preview_patch(&repo, &request(ADD_AND_MODIFY, &tip)).unwrap();
+        let PreviewOutcome::Previewed(preview) = outcome else {
+            panic!("expected a clean preview, got {outcome:?}");
+        };
+        assert_eq!(preview.files_changed, 2);
+        assert_eq!(git_out(&git, &["rev-parse", "refs/heads/main"], &repo), tip);
+    }
 
     #[test]
     fn a_patch_lands_as_one_commit_on_top_of_the_expected_tip() {

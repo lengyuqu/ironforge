@@ -37,6 +37,23 @@ export interface CommitOperationResult {
   commit_sha: string;
 }
 
+export interface ApplyPatchInput {
+  branch: string;
+  expected_sha: string;
+  patch: string;
+  message?: string;
+}
+
+export type PatchChange = { path: string; status: 'added' | 'modified' | 'deleted' | 'type_changed' };
+
+type PatchResult = {
+  branch: string;
+  tip_before: string;
+  tree_sha: string;
+  changes: PatchChange[];
+  files_changed: number;
+} & ({ dry_run: true } | { dry_run: false; commit_sha: string });
+
 export type CommitDiff = DiffContent & {
   commit_sha: string;
   parent_sha: string | null;
@@ -128,6 +145,10 @@ function branchDeletionPath(owner: string, repo: string, branch: string): string
 }
 
 export const repos = {
+  applyPatch: (owner: string, repo: string, input: ApplyPatchInput, dryRun: boolean, signal?: AbortSignal) =>
+    request<PatchResult>(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/commits/apply-patch`, {
+      method: 'POST', body: JSON.stringify({ ...input, dry_run: dryRun }), signal,
+    }),
   previewBranchDeletion: (owner: string, repo: string, branch: string, signal?: AbortSignal) =>
     request<{ dry_run: true; would_delete: { branch: string; sha: string } }>(
       `${branchDeletionPath(owner, repo, branch)}${qs({ dry_run: true })}`, { method: 'DELETE', signal },

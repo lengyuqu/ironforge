@@ -596,6 +596,21 @@
       "view_history": "查看提交历史",
       "no_diff": "无差异可用。"
     },
+    "patch": {
+      "title": "应用补丁",
+      "requires_write": "应用补丁需要仓库写权限。",
+      "choose_file": "补丁文件（可选）",
+      "diff": "统一差异文本",
+      "preview": "预检补丁",
+      "preview_title": "补丁预检结果",
+      "preview_base": "{branch} · 基准提交 {sha}",
+      "apply": "应用补丁并创建提交",
+      "created": "已创建提交",
+      "too_large": "补丁超过 1 MiB。",
+      "file_error": "请选择 UTF-8 编码的补丁文件。",
+      "unexpected_result": "服务器返回的补丁结果与请求不符，请检查分支后再重试。",
+      "status": { "added": "新增", "modified": "修改", "deleted": "删除", "type_changed": "类型变更" }
+    },
     "refs": {
       "navigation": "仓库分支和标签",
       "no_branches": "暂无分支。",
