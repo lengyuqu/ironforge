@@ -1,149 +1,80 @@
 <script lang="ts">
-  import { toErrorMessage } from '$lib/utils/error';
-  import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
-  import { issues, timeTracking } from '$lib/api/client.svelte';
-  import type { Issue, TimeEntry } from '$lib/types/entities';
+  import { issues } from '$lib/api/client.svelte';
+  import ErrorBanner from '$lib/components/ErrorBanner.svelte';
+  import LoadingState from '$lib/components/LoadingState.svelte';
   import IssueSelector from '$lib/components/issues/IssueSelector.svelte';
-  import TimeEntryForm from '$lib/components/issues/TimeEntryForm.svelte';
-  import TimeEntryList from '$lib/components/issues/TimeEntryList.svelte';
+  import IssueTimePanel from '$lib/components/issues/IssueTimePanel.svelte';
   import { createT } from '$lib/i18n';
+  import type { Issue } from '$lib/types/entities';
+  import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
-  import { buildQueryHref, readPageParam } from '$lib/utils/urlQuery';
+  import { buildQueryHref, readPositiveIntParam } from '$lib/utils/urlQuery';
 
   const t = createT();
   const issuesLatest = createLatest();
-  const entriesLatest = createLatest();
-  const totalLatest = createLatest();
-
-  let owner = $derived(page.params.owner!);
-  let repo = $derived(page.params.repo!);
-  let urlIssueNumber = $derived.by(() => {
-    const raw = page.url.searchParams.get('issue');
-    if (!raw || !/^\d+$/.test(raw)) return null;
-    const parsed = Number(raw);
-    return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
-  });
-
-  // Issue selector
+  const selectionLatest = createLatest();
+  const owner = $derived(page.params.owner!);
+  const repo = $derived(page.params.repo!);
+  const number = $derived(readPositiveIntParam(page.url, 'issue'));
   let issueList = $state<Issue[]>([]);
-  let selectedIssue = $derived(
-    urlIssueNumber === null ? null : (issueList.find((i) => i.number === urlIssueNumber) ?? null),
-  );
-  let issueLoading = $state(true);
-
-  // Time entries for selected issue
-  let entries = $state<TimeEntry[]>([]);
-  let totalFormatted = $state('');
-  let entriesLoading = $state(false);
-  let currentPage = $derived(readPageParam(page.url));
-  let totalPages = $state(1);
-
-  let error = $state('');
-
-  $effect(() => { void loadIssues(); });
+  let selectedIssue = $state<Issue | null>(null);
+  let issuesLoading = $state(true);
+  let selectionLoading = $state(false);
+  let listError = $state('');
+  let selectionError = $state('');
 
   $effect(() => {
-    void owner;
-    void repo;
-    const issue = selectedIssue;
-    void currentPage;
-    if (!issue) {
-      entriesLatest.invalidate();
-      entries = [];
-      totalPages = 1;
-      entriesLoading = false;
-      return;
-    }
-    void loadEntries();
+    void loadIssues(owner, repo);
+    return issuesLatest.invalidate;
   });
 
   $effect(() => {
-    void owner;
-    void repo;
-    const issue = selectedIssue;
-    if (!issue) {
-      totalLatest.invalidate();
-      totalFormatted = '';
-      return;
-    }
-    void loadTotal();
+    void loadSelection(owner, repo, number);
+    return selectionLatest.invalidate;
   });
 
-  async function loadIssues() {
-    const reqOwner = owner;
-    const reqRepo = repo;
-    entriesLatest.invalidate();
-    totalLatest.invalidate();
+  async function loadIssues(owner: string, repo: string) {
+    const current = issuesLatest.begin();
+    issuesLoading = true;
+    listError = '';
     issueList = [];
-    const isCurrent = issuesLatest.begin();
-    issueLoading = true;
-    error = '';
     try {
-      const res = await issues.list(reqOwner, reqRepo, 'open', 1, 100);
-      if (!isCurrent()) return;
-      issueList = res.data || [];
+      const result = await issues.list(owner, repo, 'open', 1, 100);
+      if (current()) issueList = result.data;
     } catch (e) {
-      if (!isCurrent()) return;
-      error = toErrorMessage(e, t('common.unknown_error'));
+      if (current()) listError = toErrorMessage(e, t('errors.load_failed'));
     } finally {
-      if (isCurrent()) {
-        issueLoading = false;
-      }
+      if (current()) issuesLoading = false;
     }
   }
 
-  function selectIssue(issue: Issue) {
-    void goto(buildQueryHref(page.url, { issue: issue.number, page: null }), { keepFocus: true });
-  }
-
-  async function loadEntries() {
-    const reqOwner = owner;
-    const reqRepo = repo;
-    const reqIssue = selectedIssue;
-    const reqPage = currentPage;
-    if (!reqIssue) return;
-    const isCurrent = entriesLatest.begin();
-    entriesLoading = true;
+  async function loadSelection(owner: string, repo: string, number: number | null) {
+    const current = selectionLatest.begin();
+    selectedIssue = null;
+    selectionError = '';
+    selectionLoading = number !== null;
+    if (number === null) return;
     try {
-      const res = await timeTracking.list(reqOwner, reqRepo, reqIssue.number, reqPage, 20);
-      if (!isCurrent()) return;
-      entries = res.data || [];
-      totalPages = res.pagination?.total_pages ?? 1;
+      const result = await issues.get(owner, repo, number);
+      if (current()) selectedIssue = result;
     } catch (e) {
-      if (!isCurrent()) return;
-      error = toErrorMessage(e, t('common.unknown_error'));
+      if (current()) selectionError = toErrorMessage(e, t('errors.load_failed'));
     } finally {
-      if (isCurrent()) {
-        entriesLoading = false;
-      }
+      if (current()) selectionLoading = false;
     }
   }
 
-  async function loadTotal() {
-    const reqOwner = owner;
-    const reqRepo = repo;
-    const reqIssue = selectedIssue;
-    if (!reqIssue) return;
-    const isCurrent = totalLatest.begin();
-    try {
-      const res = await timeTracking.total(reqOwner, reqRepo, reqIssue.number);
-      if (!isCurrent()) return;
-      totalFormatted = res.total_formatted;
-    } catch {
-      if (!isCurrent()) return;
-      totalFormatted = '';
-    }
+  function selectIssue(issue: number) {
+    if (issue === number) return;
+    void goto(buildQueryHref(page.url, { issue, page: null }), { keepFocus: true });
   }
 
-  /** 添加/删除条目后统一刷新（条目列表 + 总时长） */
-  async function refreshEntries() {
-    await Promise.all([loadEntries(), loadTotal()]);
-  }
-
-  function handlePageChange(next: number) {
-    void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
+  function openIssue(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
+    event.preventDefault();
+    const value = Number(new FormData(event.currentTarget).get('number'));
+    if (Number.isSafeInteger(value) && value > 0) selectIssue(value);
   }
 </script>
 
@@ -155,103 +86,47 @@
   <h1>{t('time_tracking.title')}</h1>
 </div>
 
-{#if error}
-  <ErrorBanner message={error} />
-{/if}
-
 <div class="layout">
-  <IssueSelector
-    issues={issueList}
-    loading={issueLoading}
-    selectedId={selectedIssue?.id ?? null}
-    onSelect={selectIssue}
-  />
-
-  <section class="main-panel">
-    {#if !selectedIssue}
-      <div class="select-hint surface">
-        <p>← {t('time_tracking.select_hint')}</p>
+  <div>
+    <form class="issue-lookup" onsubmit={openIssue}>
+      <label for="time-issue-number">{t('time_tracking.issue_number')}</label>
+      <div>
+        <input id="time-issue-number" name="number" type="number" required min="1" step="1" value={number ?? ''} />
+        <button class="btn-outline" type="submit">{t('time_tracking.open_issue')}</button>
       </div>
+    </form>
+
+    {#if listError}<ErrorBanner message={listError} />{/if}
+    <IssueSelector issues={issueList} loading={issuesLoading} selectedId={selectedIssue?.id ?? null}
+      onSelect={(issue) => selectIssue(issue.number)} />
+  </div>
+
+  <div class="main-panel">
+    {#if selectionLoading}
+      <LoadingState />
+    {:else if selectionError}
+      <ErrorBanner message={selectionError}>
+        <button type="button" class="btn-outline btn-sm" onclick={() => loadSelection(owner, repo, number)}>{t('common.retry')}</button>
+      </ErrorBanner>
+    {:else if selectedIssue}
+      <a class="issue-link" href={`/${owner}/${repo}/issues/${selectedIssue.number}`}>#{selectedIssue.number} {selectedIssue.title}</a>
+      {#key `${owner}/${repo}/${selectedIssue.number}`}
+        <IssueTimePanel {owner} {repo} issueNumber={selectedIssue.number} pageParam="page" />
+      {/key}
     {:else}
-      <div class="issue-header">
-        <h2>
-          <a href={`/${owner}/${repo}/issues/${selectedIssue.number}`} class="issue-link">
-            #{selectedIssue.number} {selectedIssue.title}
-          </a>
-        </h2>
-        {#if totalFormatted}
-          <div class="total-badge">{t('time_tracking.total', { time: totalFormatted })}</div>
-        {/if}
-      </div>
-
-      <TimeEntryForm
-        {owner}
-        {repo}
-        issueNumber={selectedIssue.number}
-        onAdded={refreshEntries}
-      />
-
-      <TimeEntryList
-        {owner}
-        {repo}
-        issueNumber={selectedIssue.number}
-        entries={entries}
-        loading={entriesLoading}
-        currentPage={currentPage}
-        totalPages={totalPages}
-        onPageChange={handlePageChange}
-        onRefresh={refreshEntries}
-      />
+      <p class="select-hint surface">{t('time_tracking.select_hint')}</p>
     {/if}
-  </section>
+  </div>
 </div>
 
 <style>
-  h1 {
-    margin: 0;
-  }
-
-  .layout {
-    display: grid;
-    grid-template-columns: 240px 1fr;
-    gap: 20px;
-    align-items: start;
-  }
-
-  @media (max-width: 600px) { .layout { grid-template-columns: 1fr; } }
-
+  h1 { margin: 0; }
+  .layout { display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 20px; align-items: start; }
+  .issue-lookup { margin-bottom: 16px; }
+  .issue-lookup > div { display: flex; gap: 8px; margin-top: 6px; }
+  .issue-lookup input { width: 100%; min-width: 0; }
   .main-panel { min-width: 0; }
-
-  .select-hint {
-    padding: 80px 24px;
-    text-align: center;
-    color: var(--text-secondary);
-    font-size: 14px;
-  }
-
-  .issue-header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    flex-wrap: wrap;
-    gap: 10px;
-    margin-bottom: 16px;
-  }
-
-  h2 {
-    margin: 0;
-  }
-  .issue-link { color: var(--text-primary); text-decoration: none; }
-  .issue-link:hover { color: var(--accent); }
-
-  .total-badge {
-    background: var(--bg-tertiary);
-    border: 1px solid var(--border);
-    border-radius: var(--radius);
-    padding: 4px 12px;
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--text-secondary);
-  }
-
+  .select-hint { margin: 0; padding: 48px 24px; text-align: center; color: var(--text-secondary); }
+  .issue-link { font-size: 1.2rem; font-weight: 600; overflow-wrap: anywhere; }
+  @media (max-width: 600px) { .layout { grid-template-columns: minmax(0, 1fr); } }
 </style>

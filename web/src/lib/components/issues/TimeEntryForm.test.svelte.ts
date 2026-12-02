@@ -55,10 +55,10 @@ describe('TimeEntryForm.svelte', () => {
     await waitFor(() => expect(onAdded).toHaveBeenCalledTimes(1));
   });
 
-  it('disables the add button when duration is zero or less', async () => {
+  it.each(['0', ''])('disables the add button for invalid duration %j', async (value) => {
     render(TimeEntryForm, { owner: 'acme', repo: 'web', issueNumber: 7, onAdded: vi.fn() });
 
-    await fireEvent.input(screen.getByLabelText('time_tracking.duration_hours'), { target: { value: '0' } });
+    await fireEvent.input(screen.getByLabelText('time_tracking.duration_hours'), { target: { value } });
     const add = screen.getByText('common.add').closest('button') as HTMLButtonElement;
     expect(add.disabled).toBe(true);
     expect(addMock).not.toHaveBeenCalled();

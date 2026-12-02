@@ -11,6 +11,7 @@
   import CommentCard from '$lib/components/issues/CommentCard.svelte';
   import AssigneesPanel from '$lib/components/issues/AssigneesPanel.svelte';
   import IssueMilestonePanel from '$lib/components/issues/IssueMilestonePanel.svelte';
+  import IssueTimePanel from '$lib/components/issues/IssueTimePanel.svelte';
   import IssueHeader from '$lib/components/issues/IssueHeader.svelte';
   import IssueCommentForm from '$lib/components/issues/IssueCommentForm.svelte';
 
@@ -130,6 +131,10 @@
     {/if}
 
     <AttachmentPanel {owner} {repo} target="issues" targetId={number} />
+
+    {#key `${owner}/${repo}/${number}`}
+      <IssueTimePanel {owner} {repo} issueNumber={number} />
+    {/key}
 
     {#each commentList as comment (comment.id)}
       <CommentCard
