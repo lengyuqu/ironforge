@@ -2379,7 +2379,7 @@ fn normalized_api_path(path: &str) -> &str {
 /// reach an unrecognised route by default. (An earlier version ended in a
 /// catch-all `Some("repo")`, so any new or unlisted route silently became
 /// reachable by a `repo`-scoped token.) A route registered without a
-/// declaration fails `rg-http/tests/route_metadata_tests.rs`.
+/// declaration fails `rg-http/tests/http_contracts/route_metadata_tests.rs`.
 fn required_pat_scope(method: &axum::http::Method, path: &str) -> Option<&'static str> {
     use axum::http::Method;
     // Axum may expose either the original URI or the path with the nested

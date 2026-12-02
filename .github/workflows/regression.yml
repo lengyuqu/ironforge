@@ -11,7 +11,7 @@ name: Regression
 # How much runs:
 #   * Full runs: a push to main, the nightly schedule, and a manual
 #     `workflow_dispatch` (`gh workflow run regression.yml --ref <branch>`) run
-#     every job and `cargo test --workspace`. scripts/ci-changes.py treats any
+#     every job and the whole Rust workspace. scripts/ci-changes.py treats any
 #     event other than `pull_request` as a full run. The schedule exists mostly
 #     for `cargo audit`: a new advisory should turn the badge red without anyone
 #     having to push. Scheduled runs only ever use the default branch.
@@ -210,26 +210,26 @@ jobs:
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      # No separate `cargo check --workspace --tests`: it compiled everything
-      # once for metadata only (about 6 minutes in the logs) and `cargo test`
-      # then compiled it again. A compile error fails the test step just as well,
-      # and the clippy job already type-checks every target.
-      # rg-http is part of the workspace, so it runs here once. A separate
-      # `cargo test -p rg-http` step used to run it a second time and, with the
-      # growth of the integration suites, pushed the job past its time limit.
-      # A full run tests the workspace; a scoped pull request tests the changed
-      # crates and the ones that depend on them (`packages` is `-p a -p b`).
-      - name: Run workspace tests
+      - name: Install nextest
+        uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
+        with:
+          tool: nextest@0.9.152
+          fallback: none
+
+      # Apply the same package selection to the test binaries and doctests.
+      - name: Run Rust tests and doctests
         env:
           FULL: ${{ needs.changes.outputs.full }}
           PACKAGES: ${{ needs.changes.outputs.packages }}
         run: |
           if [ "$FULL" = "true" ] || [ -z "$PACKAGES" ]; then
-            cargo test --workspace -- --nocapture
+            scope=(--workspace)
           else
             echo "scoped run: ${PACKAGES}"
-            cargo test ${PACKAGES} -- --nocapture
+            read -r -a scope <<< "$PACKAGES"
           fi
+          cargo nextest run "${scope[@]}" --no-fail-fast --status-level fail
+          cargo test "${scope[@]}" --doc
 
       - name: Fresh DB migration smoke
         run: |

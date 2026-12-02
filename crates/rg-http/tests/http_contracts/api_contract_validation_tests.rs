@@ -1,5 +1,5 @@
 //! Verify request extraction statuses described by the OpenAPI contract.
-mod common;
+use crate::common;
 
 #[tokio::test]
 async fn malformed_mutation_bodies_match_openapi_statuses() {

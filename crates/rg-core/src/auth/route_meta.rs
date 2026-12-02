@@ -36,7 +36,7 @@
 //!   the idempotency store is safe. Without it the `Idempotency-Key` header is
 //!   refused.
 //!
-//! `rg-http/tests/route_metadata_tests.rs` fails when a route registered in
+//! `rg-http/tests/http_contracts/route_metadata_tests.rs` fails when a route registered in
 //! `rg-http/src/lib.rs` is not matched by a row here, when a row matches no
 //! registered route, and when a `.checked()` route's handler does not call
 //! `ensure_token_may_write_branch`.
