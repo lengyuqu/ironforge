@@ -268,7 +268,7 @@ jobs:
             echo "::warning::advisory database unreachable from this runner - the audit did NOT run"
             exit 0
           fi
-          exit $status
+          exit "$status"
 
   git-protocol:
     name: Real Git client protocol matrix
@@ -412,6 +412,8 @@ jobs:
         with:
           # Both backends compile the same test target and use separate databases.
           shared-key: db-smoke
+          # The PostgreSQL job writes the shared entry.
+          save-if: false
 
       # The FTS migration creates triggers. With binary logging on (the MySQL
       # 8.4 default) the server refuses that for a non-SUPER user (error 1419)
