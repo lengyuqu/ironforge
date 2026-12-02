@@ -26,66 +26,37 @@ RUN pnpm run build
 # Output: /build/web/build/ (static adapter with fallback: index.html)
 
 # ── Stage 2: Rust builder ───────────────────────────────────
-FROM rust:1.95.0-slim-bookworm AS builder
+FROM rust:1.95.0-slim-bookworm AS rust-chef
 WORKDIR /build
+RUN cargo install cargo-chef --version 0.1.78 --locked
 
+FROM rust-chef AS rust-planner
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM rust-chef AS rust-deps
 RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
     libsqlite3-dev \
     libssl-dev \
     pkg-config \
-    # curl + ca-certificates are needed at build time: utoipa-swagger-ui's
-    # build script downloads the Swagger UI assets via the curl CLI.
-    curl \
-    ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 
-# 2a. Copy workspace manifests for dependency caching
+# cargo-chef masks workspace package versions in the recipe. A release bump
+# can reuse this layer when the third-party dependency graph is unchanged.
+COPY --from=rust-planner /build/recipe.json recipe.json
+RUN cargo chef cook --locked --release --recipe-path recipe.json \
+    --bin ironforge --bin ironforge-runner --bin ironforge-mcp
+
+FROM rust-deps AS builder
 COPY Cargo.toml Cargo.lock ./
-COPY crates/rg-cli/Cargo.toml    crates/rg-cli/
-COPY crates/rg-core/Cargo.toml   crates/rg-core/
-COPY crates/rg-git/Cargo.toml    crates/rg-git/
-COPY crates/rg-ssh/Cargo.toml    crates/rg-ssh/
-COPY crates/rg-http/Cargo.toml   crates/rg-http/
-COPY crates/rg-db/Cargo.toml     crates/rg-db/
-COPY crates/rg-ci/Cargo.toml     crates/rg-ci/
-COPY crates/rg-ci-isolation/Cargo.toml crates/rg-ci-isolation/
-COPY crates/rg-runner/Cargo.toml crates/rg-runner/
-COPY crates/rg-mcp/Cargo.toml    crates/rg-mcp/
-
-# 2b. Create dummy source files so cargo can resolve all workspace members
-#     Bin crates need main.rs; lib crates need lib.rs
-RUN mkdir -p crates/rg-cli/src && echo 'fn main() {}' > crates/rg-cli/src/main.rs \
-    && mkdir -p crates/rg-mcp/src && echo 'fn main() {}' > crates/rg-mcp/src/main.rs \
-    && mkdir -p crates/rg-runner/src && echo 'fn main() {}' > crates/rg-runner/src/main.rs
-RUN for crate in rg-core rg-git rg-ssh rg-http rg-db rg-ci rg-ci-isolation; do \
-      mkdir -p crates/$crate/src && echo '' > crates/$crate/src/lib.rs; \
-    done
-
-# 2c. Cache all crate dependencies (dummy code is valid Rust, will compile)
-RUN cargo build --release
-
-# 2d. Copy actual source, touch to force rebuild, and compile
-# Set these build arguments from the exact checked-out source. Empty means unknown.
+COPY crates/ crates/
+# Build metadata is specific to the final binaries.
 ARG IRONFORGE_BUILD_COMMIT=""
 ARG IRONFORGE_BUILD_DIRTY=""
 ENV IRONFORGE_BUILD_COMMIT=$IRONFORGE_BUILD_COMMIT IRONFORGE_BUILD_DIRTY=$IRONFORGE_BUILD_DIRTY
-COPY crates/ crates/
-RUN touch crates/rg-cli/src/main.rs \
-    crates/rg-mcp/src/main.rs \
-    crates/rg-runner/src/main.rs \
-    crates/rg-core/src/lib.rs \
-    crates/rg-git/src/lib.rs \
-    crates/rg-ssh/src/lib.rs \
-    crates/rg-http/src/lib.rs \
-    crates/rg-db/src/lib.rs \
-    crates/rg-ci/src/lib.rs \
-    crates/rg-ci-isolation/src/lib.rs \
-    && cargo build --release --bin ironforge --bin ironforge-runner --bin ironforge-mcp
-
-# Strip symbols to reduce binary size
-RUN strip target/release/ironforge \
-    target/release/ironforge-runner \
-    target/release/ironforge-mcp
+RUN cargo build --locked --release --bin ironforge --bin ironforge-runner --bin ironforge-mcp
 
 # ── Stage 3: Runtime ────────────────────────────────────────
 FROM debian:bookworm-slim
