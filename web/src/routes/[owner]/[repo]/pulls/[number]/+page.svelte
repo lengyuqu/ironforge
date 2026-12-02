@@ -46,6 +46,8 @@
   let error = $state('');
   const activeTab = $derived(readEnumParam(page.url, 'tab', 'conversation', tabs));
   let updatingDraft = $state(false);
+  const exportKey = $derived(`${owner}/${repo}/${number}`);
+  let exportsInFlight = $state<string[]>([]);
 
   $effect(() => {
     void loadPR();
@@ -120,6 +122,19 @@
       updatingDraft = false;
     }
   }
+
+  async function downloadExport() {
+    const key = exportKey;
+    if (exportsInFlight.includes(key)) return;
+    exportsInFlight = [...exportsInFlight, key];
+    try {
+      await pulls.downloadExport(owner, repo, number);
+    } catch (e) {
+      if (key === exportKey) toast.error(toErrorMessage(e, t('errors.load_failed')));
+    } finally {
+      exportsInFlight = exportsInFlight.filter((entry) => entry !== key);
+    }
+  }
 </script>
 
 <svelte:head>
@@ -135,6 +150,10 @@
 {:else if pr}
   <div class="pr-detail">
     <PrHeader {pr} {updatingDraft} onToggleDraft={toggleDraft} />
+
+    <button type="button" class="btn-outline btn-sm export-button" disabled={exportsInFlight.includes(exportKey)} onclick={downloadExport}>
+      {exportsInFlight.includes(exportKey) ? t('common.loading') : t('pulls.download_json')}
+    </button>
 
     <AttachmentPanel {owner} {repo} target="pulls" targetId={number} />
 
@@ -195,6 +214,7 @@
 
 <style>
   .pr-detail { max-width: 1200px; }
+  .export-button { margin-bottom: 12px; }
 
   .pr-tabs {
     display: flex;

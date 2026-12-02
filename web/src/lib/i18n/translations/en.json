@@ -848,6 +848,7 @@
     }
   },
   "pulls": {
+    "download_json": "Download PR JSON",
     "compare": {
       "action": "Compare branches",
       "short_action": "Compare",

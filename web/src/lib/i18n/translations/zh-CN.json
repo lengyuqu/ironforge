@@ -848,6 +848,7 @@
     }
   },
   "pulls": {
+    "download_json": "下载 PR JSON",
     "compare": {
       "action": "对比分支",
       "short_action": "对比",
