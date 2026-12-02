@@ -665,7 +665,12 @@
       "navigation": "Repository branches and tags",
       "no_branches": "No branches yet.",
       "no_tags": "No tags yet.",
-      "archive": "Download {ref} as {format}"
+      "archive": "Download {ref} as {format}",
+      "delete_branch": "Delete branch",
+      "delete_branch_named": "Delete branch {branch}",
+      "delete_branch_confirm": "Delete branch {branch} at commit {sha}?",
+      "invalid_delete_preview": "The branch preview was incomplete. Retry to check its current commit.",
+      "branch_moved": "The branch has moved. Choose Delete again to review its new commit."
     },
     "code_search": {
       "title": "Search code",
@@ -1989,14 +1994,14 @@
   },
   "time_tracking": {
     "title": "Time Tracking",
+    "tracked_time": "Tracked time",
+    "issue_number": "Issue number",
+    "open_issue": "Open issue",
     "add_failed": "Failed to add time entry",
     "duration_hours": "Duration (hours)",
     "note": "Note",
     "delete_failed": "Failed to delete time entry",
     "empty": "No time entries for this issue yet.",
-    "tracked_time": "Tracked time",
-    "issue_number": "Issue number",
-    "open_issue": "Open issue",
     "col_duration": "Duration",
     "col_logged": "Logged",
     "select_hint": "Select an issue to view and log time",

@@ -1,5 +1,6 @@
 import { request, qs, type PaginatedResponse, type RequestOptions } from './_base.svelte';
 import type { DiffContent } from './pulls';
+import { isCommitRef } from '$lib/utils/repoUrls';
 import type {
   BlameResult,
   BlobContent,
@@ -115,7 +116,28 @@ export type SavedRepository = Pick<RepoListEntry, 'id' | 'name' | 'description' 
   namespace: string;
 };
 
+export function hasBranchDeletionRoute(branch: string): boolean {
+  // /branches/protection is the branch protection API, including its child routes.
+  return branch !== 'protection' && !branch.startsWith('protection/')
+    && branch.split('/').every((segment) => segment && segment !== '.' && segment !== '..');
+}
+
+function branchDeletionPath(owner: string, repo: string, branch: string): string {
+  if (!hasBranchDeletionRoute(branch)) throw new Error('Branch has no deletion route');
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/branches/${encodeRepoPath(branch)}`;
+}
+
 export const repos = {
+  previewBranchDeletion: (owner: string, repo: string, branch: string, signal?: AbortSignal) =>
+    request<{ dry_run: true; would_delete: { branch: string; sha: string } }>(
+      `${branchDeletionPath(owner, repo, branch)}${qs({ dry_run: true })}`, { method: 'DELETE', signal },
+    ),
+  deleteBranch: (owner: string, repo: string, branch: string, expectedSha: string) => {
+    if (!isCommitRef(expectedSha)) throw new Error('Expected a full branch commit ID');
+    return request<{ deleted: true; branch: string; sha: string }>(
+      `${branchDeletionPath(owner, repo, branch)}${qs({ expected_sha: expectedSha })}`, { method: 'DELETE' },
+    );
+  },
   saved: (collection: RepositoryCollection, options: { q?: string; page?: number; per_page?: number }, signal?: AbortSignal) =>
     request<PaginatedResponse<SavedRepository>>(`/users/me/repositories${qs({ collection, ...options })}`, { signal }),
   list: (owner: string, page?: number, perPage?: number) =>

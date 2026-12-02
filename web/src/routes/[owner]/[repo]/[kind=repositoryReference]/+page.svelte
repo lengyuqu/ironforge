@@ -1,20 +1,23 @@
 <script lang="ts">
   import { page } from '$app/state';
-  import { withApiBase } from '$lib/api/_base.svelte';
-  import { repos } from '$lib/api/client.svelte';
+  import { ApiError, withApiBase } from '$lib/api/_base.svelte';
+  import { hasBranchDeletionRoute, repos } from '$lib/api/repos';
+  import { confirmDialog } from '$lib/components/confirm.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
   import { createT } from '$lib/i18n';
   import { getRepoContext } from '$lib/stores/repoContext.svelte';
+  import { isLoggedIn } from '$lib/stores/auth.svelte';
   import type { Branch } from '$lib/types/entities';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
-  import { buildArchiveApiPath, buildBranchComparisonHref, buildHistoryHref, buildTreeHref } from '$lib/utils/repoUrls';
+  import { buildArchiveApiPath, buildBranchComparisonHref, buildHistoryHref, buildTreeHref, isCommitRef } from '$lib/utils/repoUrls';
 
   const t = createT();
   const latest = createLatest();
+  const deletion = createLatest();
   const repoContext = getRepoContext();
   const archives = [{ format: 'zip', label: 'ZIP' }, { format: 'tar.gz', label: 'TAR.GZ' }] as const;
 
@@ -27,7 +30,10 @@
   let search = $state('');
   let loading = $state(true);
   let error = $state('');
+  let actionError = $state('');
+  let deleting = $state<string | null>(null);
   const defaultBranch = $derived(repoContext?.repoInfo?.default_branch || refs.find((ref) => ref.is_default)?.name);
+  const canDelete = $derived(!showTags && isLoggedIn() && repoContext?.repoInfo?.viewer_can_write && Boolean(defaultBranch));
 
   function isDefault(ref: Branch): boolean {
     return !showTags && (defaultBranch ? ref.name === defaultBranch : Boolean(ref.is_default));
@@ -42,8 +48,13 @@
 
   $effect(() => {
     search = '';
+    actionError = '';
+    deleting = null;
     void loadRefs();
-    return () => latest.invalidate();
+    return () => {
+      latest.invalidate();
+      deletion.invalidate();
+    };
   });
 
   async function loadRefs() {
@@ -58,6 +69,35 @@
       if (isCurrent()) error = toErrorMessage(e, t('errors.load_failed'));
     } finally {
       if (isCurrent()) loading = false;
+    }
+  }
+
+  async function removeBranch(branch: string) {
+    if (!canDelete || deleting || branch === defaultBranch || !hasBranchDeletionRoute(branch)) return;
+    const scope = { owner, repo };
+    const active = deletion.begin();
+    deleting = branch;
+    actionError = '';
+    try {
+      const preview = await repos.previewBranchDeletion(scope.owner, scope.repo, branch, active.signal);
+      if (!active()) return;
+      const sha = preview.would_delete?.sha;
+      if (preview.dry_run !== true || preview.would_delete?.branch !== branch || !sha || !isCommitRef(sha)) {
+        throw new Error(t('repo.refs.invalid_delete_preview'));
+      }
+      const confirmed = await confirmDialog({
+        title: t('repo.refs.delete_branch'),
+        message: t('repo.refs.delete_branch_confirm', { branch, sha: sha.slice(0, 12) }),
+        variant: 'danger',
+      });
+      if (!confirmed || !active() || !canDelete || branch === defaultBranch) return;
+      await repos.deleteBranch(scope.owner, scope.repo, branch, sha);
+      if (active()) await loadRefs();
+    } catch (e) {
+      if (active()) actionError = e instanceof ApiError && e.reason === 'REF_ADVANCED'
+        ? t('repo.refs.branch_moved') : toErrorMessage(e);
+    } finally {
+      if (active()) deleting = null;
     }
   }
 </script>
@@ -81,6 +121,8 @@
       {t('repo.browser.tags')}
     </a>
   </nav>
+
+  {#if actionError}<ErrorBanner message={actionError} />{/if}
 
   {#if error}
     <ErrorBanner message={error}>
@@ -116,6 +158,12 @@
                 class="btn-outline btn-sm" aria-label={t('pulls.compare.compare_named', { branch: ref.name })}>
                 {t('pulls.compare.short_action')}
               </a>
+              {#if canDelete && hasBranchDeletionRoute(ref.name)}
+                <button class="btn-outline btn-sm" type="button" disabled={deleting !== null}
+                  aria-label={t('repo.refs.delete_branch_named', { branch: ref.name })} onclick={() => removeBranch(ref.name)}>
+                  {deleting === ref.name ? t('common.loading') : t('common.delete')}
+                </button>
+              {/if}
             {/if}
           </div>
         </li>

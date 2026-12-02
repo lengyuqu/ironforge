@@ -600,7 +600,12 @@
       "navigation": "仓库分支和标签",
       "no_branches": "暂无分支。",
       "no_tags": "暂无标签。",
-      "archive": "下载 {ref} 的 {format} 源码包"
+      "archive": "下载 {ref} 的 {format} 源码包",
+      "delete_branch": "删除分支",
+      "delete_branch_named": "删除分支 {branch}",
+      "delete_branch_confirm": "删除位于提交 {sha} 的分支 {branch}？",
+      "invalid_delete_preview": "分支预检结果不完整，请重试以查看当前提交。",
+      "branch_moved": "分支已更新。请再次选择删除，核对新的提交版本。"
     },
     "code_search": {
       "title": "搜索代码",
@@ -1989,14 +1994,14 @@
   },
   "time_tracking": {
     "title": "时间跟踪",
+    "tracked_time": "议题工时",
+    "issue_number": "议题编号",
+    "open_issue": "打开议题",
     "add_failed": "添加工时记录失败",
     "duration_hours": "时长(小时)",
     "note": "备注",
     "delete_failed": "删除工时记录失败",
     "empty": "此议题暂无工时记录。",
-    "tracked_time": "议题工时",
-    "issue_number": "议题编号",
-    "open_issue": "打开议题",
     "col_duration": "时长",
     "col_logged": "记录时间",
     "select_hint": "选择一个议题以查看和记录工时",
