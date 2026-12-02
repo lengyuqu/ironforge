@@ -3,6 +3,8 @@
 use anyhow::{Context, Result};
 use sea_orm::*;
 
+use crate::entities::webhook_delivery_payload as payload;
+
 use crate::entities::webhook::{
     self, ActiveModel as WebhookActiveModel, Entity as WebhookEntity, Model as Webhook,
 };
@@ -47,7 +49,7 @@ pub async fn list_active_by_repo_and_event(
     Ok(hooks)
 }
 
-fn subscribes_to(events: &str, event: &str) -> bool {
+pub(super) fn subscribes_to(events: &str, event: &str) -> bool {
     events.split(',').any(|subscribed| {
         let subscribed = subscribed.trim().to_ascii_lowercase();
         subscribed == event
@@ -88,12 +90,73 @@ pub async fn delete_webhook_by_id(db: &DatabaseConnection, id: i64) -> Result<()
 /// Create a new webhook delivery record.
 pub async fn create_delivery(
     db: &DatabaseConnection,
-    model: DeliveryActiveModel,
+    mut model: DeliveryActiveModel,
 ) -> Result<WebhookDelivery> {
-    model
-        .insert(db)
+    let overflow = db.get_database_backend() == DbBackend::MySql
+        && [&model.request_payload, &model.response_body].into_iter().any(|field| {
+            matches!(field, ActiveValue::Set(Some(text)) | ActiveValue::Unchanged(Some(text)) if text.chars().nth(255).is_some())
+        });
+    if !overflow {
+        return model
+            .insert(db)
+            .await
+            .context("db: create webhook delivery");
+    }
+
+    let request_payload = model.request_payload.take().flatten();
+    let response_body = model.response_body.take().flatten();
+    model.request_payload = Set(None);
+    model.response_body = Set(None);
+    let tx = db
+        .begin()
         .await
-        .context("db: create webhook delivery")
+        .context("db: begin webhook delivery record")?;
+    let mut row = model
+        .insert(&tx)
+        .await
+        .context("db: create webhook delivery")?;
+    let stored = payload::ActiveModel {
+        delivery_id: Set(row.id),
+        request_payload: Set(request_payload),
+        response_body: Set(response_body),
+    }
+    .insert(&tx)
+    .await
+    .context("db: retain webhook delivery payload")?;
+    tx.commit().await.context("db: commit webhook delivery")?;
+    row.request_payload = stored.request_payload;
+    row.response_body = stored.response_body;
+    Ok(row)
+}
+
+async fn restore_payloads(db: &DatabaseConnection, rows: &mut [WebhookDelivery]) -> Result<()> {
+    if db.get_database_backend() != DbBackend::MySql || rows.is_empty() {
+        return Ok(());
+    }
+    let ids: Vec<_> = rows
+        .iter()
+        .filter(|row| row.request_payload.is_none())
+        .map(|row| row.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(());
+    }
+    let stored = payload::Entity::find()
+        .filter(payload::Column::DeliveryId.is_in(ids))
+        .all(db)
+        .await
+        .context("db: restore webhook delivery payloads")?;
+    let mut by_id: std::collections::HashMap<_, _> = stored
+        .into_iter()
+        .map(|row| (row.delivery_id, row))
+        .collect();
+    for row in rows {
+        if let Some(stored) = by_id.remove(&row.id) {
+            row.request_payload = stored.request_payload;
+            row.response_body = stored.response_body;
+        }
+    }
+    Ok(())
 }
 
 /// List deliveries for a webhook.
@@ -101,14 +164,16 @@ pub async fn list_deliveries_by_webhook(
     db: &DatabaseConnection,
     webhook_id: i64,
 ) -> Result<Vec<WebhookDelivery>> {
-    DeliveryEntity::find()
+    let mut rows = DeliveryEntity::find()
         .filter(crate::entities::webhook_delivery::Column::WebhookId.eq(webhook_id))
         .order_by_desc(crate::entities::webhook_delivery::Column::CreatedAt)
         .order_by_desc(crate::entities::webhook_delivery::Column::Id)
         .limit(50)
         .all(db)
         .await
-        .context("db: list webhook deliveries")
+        .context("db: list webhook deliveries")?;
+    restore_payloads(db, &mut rows).await?;
+    Ok(rows)
 }
 
 /// Find a delivery by id.
@@ -116,10 +181,14 @@ pub async fn find_delivery_by_id(
     db: &DatabaseConnection,
     id: i64,
 ) -> Result<Option<WebhookDelivery>> {
-    DeliveryEntity::find_by_id(id)
+    let mut row = DeliveryEntity::find_by_id(id)
         .one(db)
         .await
-        .context("db: find webhook delivery by id")
+        .context("db: find webhook delivery by id")?;
+    if let Some(row) = row.as_mut() {
+        restore_payloads(db, std::slice::from_mut(row)).await?;
+    }
+    Ok(row)
 }
 
 #[cfg(test)]

@@ -227,3 +227,213 @@ async fn private_repository_templates_require_read_access() {
         .unwrap();
     assert_eq!(owner_response.status(), reqwest::StatusCode::OK);
 }
+
+#[tokio::test]
+async fn yaml_issue_forms_use_the_current_schema_and_render_validated_answers() {
+    use reqwest::StatusCode;
+
+    let base = spawn_test_app().await;
+    let client = reqwest::Client::new();
+    let owner = "formwriter";
+    let repo = "structured";
+    let token = register_user(&base, owner, "formwriter@example.test", PASSWORD).await;
+    create_repo(&base, &token, repo).await;
+    let path = ".gitea/ISSUE_TEMPLATE/bug.yml";
+    let source = r#"
+name: Structured bug
+description: Describe a reproducible bug
+title: "[Bug] "
+labels: [bug]
+body:
+  - type: markdown
+    attributes: { value: "Form-only tip" }
+  - type: markdown
+    visible: [content]
+    attributes: { value: "Created with a structured form." }
+  - type: input
+    id: reference
+    attributes: { label: Reference }
+    validations: { required: true, regex: "^BUG-[0-9]+$" }
+  - type: input
+    id: estimate
+    attributes: { label: Estimate }
+    validations: { is_number: true }
+  - type: textarea
+    id: details
+    attributes: { label: Details, render: text }
+  - type: dropdown
+    id: systems
+    attributes:
+      label: Systems
+      options: [Linux, macOS, Windows]
+      default: 1
+      multiple: true
+      list: true
+    validations: { required: true }
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checks
+      options:
+        - { label: Confirmed, required: true }
+        - { label: UI-only, visible: [form] }
+        - { label: Publication task, visible: [content] }
+"#;
+    put_file(&client, &base, &token, owner, repo, path, source).await;
+    for (filename, content) in [
+        ("config.yml", "blank_issues_enabled: false"),
+        ("bad.yaml", "name: broken\nabout: Invalid body\nbody: []"),
+    ] {
+        put_file(
+            &client,
+            &base,
+            &token,
+            owner,
+            repo,
+            &format!(".gitea/ISSUE_TEMPLATE/{filename}"),
+            content,
+        )
+        .await;
+    }
+
+    let api = format!("{base}/api/v1/repos/{owner}/{repo}");
+    let list = || client.get(format!("{api}/issue_templates"));
+    let create = |body: Value| {
+        client
+            .post(format!("{api}/issues"))
+            .bearer_auth(&token)
+            .json(&body)
+    };
+    let response = list().send().await.unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let templates: Vec<Value> = response.json().await.unwrap();
+    assert_eq!(templates.len(), 1);
+    let template = &templates[0];
+    assert_eq!(template["about"], "Describe a reproducible bug");
+    assert_eq!(template["title"], "[Bug] ");
+    assert_eq!(template["file_name"], path);
+    let form = &template["form"];
+    let version = form["version"].as_str().unwrap();
+    assert_eq!(form["fields"][5]["default"], 1);
+    assert_eq!(form["fields"][1]["show_on_form"], false);
+    let request = |version: &str, answers: Value| {
+        json!({
+            "title": "[Bug] Form submission",
+            "labels": template["labels"],
+            "issue_form": { "file_name": path, "version": version, "answers": answers }
+        })
+    };
+    let answers = json!({
+        "reference": "BUG-28",
+        "estimate": "2.5",
+        "details": "log line\n```\nend",
+        "systems": [2, 0],
+        "checks": [0, 1],
+    });
+
+    for (field, value) in [
+        ("reference", json!(" ")),
+        ("reference", json!("bad format")),
+        ("estimate", json!("NaN")),
+        ("systems", json!([0, 99])),
+        ("checks", json!([1])),
+        ("checks", json!([0, 2])),
+        ("made-up", json!("unknown answer")),
+    ] {
+        let mut invalid = answers.clone();
+        invalid[field] = value;
+        let response = create(request(version, invalid)).send().await.unwrap();
+        let status = response.status();
+        let body: Value = response.json().await.unwrap();
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"]["code"], "INVALID_ISSUE_FORM");
+        assert_eq!(body["error"]["details"]["field"], field);
+    }
+
+    // An unrelated commit does not stale a form; editing the form file does.
+    put_file(
+        &client,
+        &base,
+        &token,
+        owner,
+        repo,
+        "notes.md",
+        "Unrelated file",
+    )
+    .await;
+    let unchanged: Vec<Value> = list().send().await.unwrap().json().await.unwrap();
+    assert_eq!(unchanged[0]["form"]["version"], version);
+    let response = client.post(format!("{api}/contents/{path}"))
+        .bearer_auth(&token)
+        .json(&json!({ "sha": version, "content": source.replace("Confirmed", "Reviewed"), "message": "Revise form wording" }))
+        .send().await.unwrap();
+    assert_eq!(
+        response.status(),
+        StatusCode::OK,
+        "{}",
+        response.text().await.unwrap()
+    );
+    let response = create(request(version, answers.clone()))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let stale: Value = response.json().await.unwrap();
+    assert_eq!(stale["error"]["reason"], "ISSUE_FORM_CHANGED");
+    let templates: Vec<Value> = list().send().await.unwrap().json().await.unwrap();
+    let current = templates[0]["form"]["version"].as_str().unwrap();
+    assert_ne!(current, version);
+
+    let response = create(request(current, answers)).send().await.unwrap();
+    let status = response.status();
+    let issue: Value = response.json().await.unwrap();
+    assert_eq!(status, StatusCode::CREATED, "{issue}");
+    assert_eq!(issue["number"], 1);
+    let body = issue["body"].as_str().unwrap();
+    assert!(!body.contains("Form-only tip"));
+    assert!(!body.contains("UI-only"));
+    for expected in [
+        "Created with a structured form.",
+        "### Reference\n\nBUG-28",
+        "### Estimate\n\n2.5",
+        "````text\nlog line\n```\nend\n````",
+        "### Systems\n\n- Linux\n- Windows",
+        "### Checks\n\n- [x] Reviewed\n- [ ] Publication task",
+    ] {
+        assert!(body.contains(expected), "missing {expected:?} in {body}");
+    }
+
+    let standalone = ".github/ISSUE_TEMPLATE.yaml";
+    put_file(
+        &client,
+        &base,
+        &token,
+        owner,
+        repo,
+        standalone,
+        "name: Standalone\nabout: A second form\nbody:\n  - type: input\n    attributes: { label: Answer }\n",
+    )
+    .await;
+    let templates: Vec<Value> = list().send().await.unwrap().json().await.unwrap();
+    let form = templates
+        .iter()
+        .find(|entry| entry["file_name"] == standalone)
+        .unwrap();
+    let response = create(json!({
+        "title": "Standalone answer",
+        "issue_form": {
+            "file_name": standalone,
+            "version": form["form"]["version"],
+            "answers": { "0": "Automatically assigned field ID" },
+        }
+    }))
+    .send()
+    .await
+    .unwrap();
+    assert_eq!(response.status(), StatusCode::CREATED);
+    let issue: Value = response.json().await.unwrap();
+    assert_eq!(
+        issue["body"],
+        "### Answer\n\nAutomatically assigned field ID"
+    );
+}

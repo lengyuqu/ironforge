@@ -943,7 +943,8 @@ mod soft_delete_tests {
         let db = connect(&url).await.expect("connect");
 
         // Bring the database to the state just before the rebuild migration.
-        let before = migrations::Migrator::migrations()
+        let migrations = migrations::Migrator::migrations();
+        let before = migrations
             .iter()
             .position(|m| m.name() == "m20261015_000001_rename_mirror_plural")
             .expect("anchor migration")
@@ -1040,12 +1041,9 @@ mod soft_delete_tests {
         // `down` path rebuilds the table too) and restore the full unique
         // constraint; re-applying must then succeed again.
         //
-        // The count covers the `m20261015_000002` partial-unique-index anchor
-        // itself plus every migration after it (38 today: this test starts at
-        // 74, the upgrade above applies all 112, the rollback must land back on
-        // 74); add 1 whenever one is appended, or this assertion silently stops
-        // testing that window. Do not "fix" the `before` index above instead.
-        migrations::Migrator::down(&db, Some(38))
+        // Return to the same pre-rebuild schema even as migrations are appended.
+        let rollback_steps = migrations.len() - before;
+        migrations::Migrator::down(&db, Some(rollback_steps as u32))
             .await
             .expect("downgrade");
         assert_eq!(scalar(&db, "SELECT COUNT(*) FROM repo_stars").await, 1);
@@ -1274,6 +1272,41 @@ mod runner_token_migration_tests {
 
         for suffix in ["", "-wal", "-shm"] {
             let _ = std::fs::remove_file(format!("{}{}", path.display(), suffix));
+        }
+    }
+}
+
+/// Insert the first row of a write transaction and leave it open so the caller
+/// can add related writes before committing. A busy SQLite insert rolls back
+/// and retries on a fresh transaction before any related writes begin.
+pub async fn insert_in_transaction<A>(
+    db: &DatabaseConnection,
+    model: A,
+) -> std::result::Result<
+    (
+        sea_orm::DatabaseTransaction,
+        <A::Entity as sea_orm::EntityTrait>::Model,
+    ),
+    sea_orm::DbErr,
+>
+where
+    A: sea_orm::ActiveModelTrait + sea_orm::ActiveModelBehavior + Send,
+    <A::Entity as sea_orm::EntityTrait>::Model: sea_orm::IntoActiveModel<A>,
+{
+    use sea_orm::{ConnectionTrait, TransactionTrait};
+
+    let sqlite = db.get_database_backend() == sea_orm::DatabaseBackend::Sqlite;
+    let mut attempts = 0;
+    loop {
+        let tx = db.begin().await?;
+        match model.clone().insert(&tx).await {
+            Ok(row) => return Ok((tx, row)),
+            Err(error) if sqlite && attempts < 50 && is_sqlite_busy(&error) => {
+                tx.rollback().await?;
+                attempts += 1;
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            Err(error) => return Err(error),
         }
     }
 }

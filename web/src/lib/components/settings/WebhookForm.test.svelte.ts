@@ -3,9 +3,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/sve
 
 const webhookCreate = vi.fn();
 
-vi.mock('$lib/api/client.svelte', () => ({
-  webhooks: { create: (...a: unknown[]) => webhookCreate(...a) },
-}));
+const client = { create: webhookCreate, update: vi.fn() };
 
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
@@ -23,7 +21,7 @@ import WebhookForm from './WebhookForm.svelte';
 
 function renderForm() {
   const onCreated = vi.fn().mockResolvedValue(undefined);
-  render(WebhookForm, { owner: 'alice', repo: 'demo', onCreated });
+  render(WebhookForm, { client, onCreated });
   return { onCreated };
 }
 
@@ -71,7 +69,7 @@ describe('WebhookForm.svelte', () => {
     );
 
     await waitFor(() =>
-      expect(webhookCreate).toHaveBeenCalledWith('alice', 'demo', {
+      expect(webhookCreate).toHaveBeenCalledWith({
         url: 'https://hooks.example/cb',
         channel: 'ironforge',
         content_type: 'json',
@@ -129,7 +127,7 @@ describe('WebhookForm.svelte', () => {
     );
 
     await waitFor(() => expect(webhookCreate).toHaveBeenCalled());
-    const events = webhookCreate.mock.calls.at(-1)![2].events as string[];
+    const events = webhookCreate.mock.calls.at(-1)![0].events as string[];
     expect(events).toEqual(expect.arrayContaining(['push', 'collab.question.asked', 'collab.task.blocked']));
   });
 
@@ -145,7 +143,7 @@ describe('WebhookForm.svelte', () => {
     await fireEvent.submit(screen.getByRole('button', { name: 'Add webhook' }).closest('form')!);
 
     await waitFor(() => expect(webhookCreate).toHaveBeenCalledTimes(1));
-    const payload = webhookCreate.mock.calls[0][2];
+    const payload = webhookCreate.mock.calls[0][0];
     expect(payload.channel).toBe('telegram');
     const url = new URL(payload.url);
     expect(url.pathname).toBe('/bot123:fixture-token/sendMessage');
@@ -154,12 +152,12 @@ describe('WebhookForm.svelte', () => {
   });
 
   it('associates inputs with their own labels when the create and edit forms are open together', () => {
-    const props = { owner: 'alice', repo: 'demo', onCreated: vi.fn() };
+    const props = { client, onCreated: vi.fn() };
     const create = render(WebhookForm, props);
     const edit = render(WebhookForm, {
       ...props,
       hook: {
-        id: 8, repo_id: 1, channel: 'slack', url: 'https://hooks.example',
+        id: 8, channel: 'slack', url: 'https://hooks.example',
         content_type: 'json', secret: null, active: true, events: 'push',
         created_at: '', updated_at: '',
       },

@@ -95,28 +95,46 @@ async fn validate_configuration(
     Ok(())
 }
 
+pub(super) struct HookConfig {
+    pub url: String,
+    pub content_type: String,
+    pub secret: Option<String>,
+    pub active: bool,
+    pub events: String,
+}
+
+pub(super) async fn new_configuration(req: &CreateWebhookRequest) -> CoreResult<HookConfig> {
+    let events = normalize_events(&req.events)?;
+    let stored_format = req.content_type.as_deref().unwrap_or("json");
+    let format = Format::parse(stored_format)
+        .ok_or_else(|| CoreError::invalid_input("unsupported webhook payload format"))?;
+    let secret = req.secret.clone().filter(|secret| !secret.is_empty());
+    validate_configuration(&req.url, format, secret.as_deref(), &events, true).await?;
+    Ok(HookConfig {
+        url: req.url.clone(),
+        content_type: stored_format.into(),
+        secret,
+        active: req.active.unwrap_or(true),
+        events,
+    })
+}
+
 /// Register a new webhook for a repository.
 pub async fn create_webhook(
     db: &DatabaseConnection,
     repo_id: i64,
     req: &CreateWebhookRequest,
 ) -> CoreResult<webhook::Model> {
-    let events_str = normalize_events(&req.events)?;
-    let stored_format = req.content_type.as_deref().unwrap_or("json");
-    let format = Format::parse(stored_format)
-        .ok_or_else(|| CoreError::invalid_input("unsupported webhook payload format"))?;
-    let secret = req.secret.clone().filter(|secret| !secret.is_empty());
-    validate_configuration(&req.url, format, secret.as_deref(), &events_str, true).await?;
-
+    let config = new_configuration(req).await?;
     let now = Utc::now();
     let model = webhook::ActiveModel {
         id: sea_orm::NotSet,
         repo_id: sea_orm::Set(repo_id),
-        url: sea_orm::Set(req.url.clone()),
-        content_type: sea_orm::Set(stored_format.to_string()),
-        secret: sea_orm::Set(secret),
-        active: sea_orm::Set(req.active.unwrap_or(true)),
-        events: sea_orm::Set(events_str),
+        url: sea_orm::Set(config.url),
+        content_type: sea_orm::Set(config.content_type),
+        secret: sea_orm::Set(config.secret),
+        active: sea_orm::Set(config.active),
+        events: sea_orm::Set(config.events),
         created_at: sea_orm::Set(now),
         updated_at: sea_orm::Set(now),
     };
@@ -136,12 +154,10 @@ pub async fn get_webhook(db: &DatabaseConnection, id: i64) -> CoreResult<Option<
     Ok(webhook_ops::find_by_id(db, id).await?)
 }
 
-/// Update a webhook.
-pub async fn update_webhook(
-    db: &DatabaseConnection,
-    existing: &webhook::Model,
+pub(super) async fn updated_configuration(
+    existing: &HookConfig,
     req: &UpdateWebhookRequest,
-) -> CoreResult<webhook::Model> {
+) -> CoreResult<HookConfig> {
     let old_format = Format::stored(&existing.content_type);
     let stored_format = req
         .content_type
@@ -185,14 +201,40 @@ pub async fn update_webhook(
         validate_configuration(url, format, secret.as_deref(), &events, req.url.is_some()).await?;
     }
 
+    Ok(HookConfig {
+        url: url.into(),
+        content_type: stored_format.into(),
+        secret,
+        active: req.active.unwrap_or(existing.active),
+        events,
+    })
+}
+
+/// Update a webhook.
+pub async fn update_webhook(
+    db: &DatabaseConnection,
+    existing: &webhook::Model,
+    req: &UpdateWebhookRequest,
+) -> CoreResult<webhook::Model> {
+    let config = updated_configuration(
+        &HookConfig {
+            url: existing.url.clone(),
+            content_type: existing.content_type.clone(),
+            secret: existing.secret.clone(),
+            active: existing.active,
+            events: existing.events.clone(),
+        },
+        req,
+    )
+    .await?;
     let model = webhook::ActiveModel {
         id: sea_orm::Set(existing.id),
         repo_id: sea_orm::Set(existing.repo_id),
-        url: sea_orm::Set(url.to_string()),
-        content_type: sea_orm::Set(stored_format.to_string()),
-        secret: sea_orm::Set(secret),
-        active: sea_orm::Set(req.active.unwrap_or(existing.active)),
-        events: sea_orm::Set(events),
+        url: sea_orm::Set(config.url),
+        content_type: sea_orm::Set(config.content_type),
+        secret: sea_orm::Set(config.secret),
+        active: sea_orm::Set(config.active),
+        events: sea_orm::Set(config.events),
         created_at: sea_orm::Set(existing.created_at),
         updated_at: sea_orm::Set(Utc::now()),
     };
@@ -626,6 +668,10 @@ pub(crate) async fn deliver_envelope(
     let body = serde_json::to_string(&envelope).unwrap_or_default();
 
     let hooks = webhook_ops::list_active_by_repo_and_event(db, repo_id, event).await?;
+    let scoped = match rg_db::ops::repo_ops::find_by_id(db, repo_id).await? {
+        Some(repo) => rg_db::ops::scoped_webhook_ops::matching(db, &repo, event).await?,
+        None => Vec::new(),
+    };
 
     if let Some(event_id) = event_id {
         // Best effort: a failure here leaves the row `NULL`, so the sweep may
@@ -638,6 +684,9 @@ pub(crate) async fn deliver_envelope(
 
     for hook in hooks {
         spawn_delivery(db.clone(), hook, event.to_string(), body.clone());
+    }
+    for hook in scoped {
+        super::scopes::spawn_delivery(db.clone(), hook, repo_id, event.to_string(), body.clone());
     }
     Ok(())
 }
@@ -654,18 +703,24 @@ fn spawn_delivery(db: DatabaseConnection, hook: webhook::Model, event: String, b
 /// backoff and records every attempt. Used for transport failures and for
 /// receiver statuses that ask for another attempt.
 async fn enqueue_retry(db: &DatabaseConnection, hook_id: i64, event: &str, body: &str) {
+    enqueue_retry_payload(
+        db,
+        serde_json::json!({
+            "webhook_id": hook_id,
+            "event": event,
+            "payload": body,
+        }),
+    )
+    .await;
+}
+
+pub(super) async fn enqueue_retry_payload(db: &DatabaseConnection, retry_payload: Value) {
     let queue = crate::background_jobs::BackgroundJobQueue::new(db.clone());
-    let retry_payload = serde_json::json!({
-        "webhook_id": hook_id,
-        "event": event,
-        "payload": body,
-    });
     if let Err(retry_err) = queue
         .enqueue(crate::background_jobs::TASK_WEBHOOK_DELIVER, &retry_payload)
         .await
     {
         tracing::error!(
-            webhook_id = hook_id,
             error = %retry_err,
             "failed to enqueue webhook delivery retry"
         );
@@ -703,21 +758,28 @@ static HTTP_CLIENT: std::sync::LazyLock<Option<reqwest::Client>> = std::sync::La
         .ok()
 });
 
+pub(super) struct DeliveryTarget<'a> {
+    pub source_repo_id: i64,
+    pub url: &'a str,
+    pub content_type: &'a str,
+    pub secret: Option<&'a str>,
+}
+
 async fn deliver(
     db: &DatabaseConnection,
-    hook: &webhook::Model,
+    target: DeliveryTarget<'_>,
     payload: &str,
     event: &str,
     delivery_id: &str,
 ) -> Result<(i32, Option<String>)> {
     let test = event == TEST_DELIVERY_EVENT;
     let event = if test { "push" } else { event };
-    let format = Format::stored(&hook.content_type);
-    let endpoint = crate::net_guard::webhook_endpoint(&hook.url).map_err(anyhow::Error::msg)?;
+    let format = Format::stored(target.content_type);
+    let endpoint = crate::net_guard::webhook_endpoint(target.url).map_err(anyhow::Error::msg)?;
     let repository = if format.channel == Channel::Ironforge {
         None
     } else {
-        crate::repo::service::repo_owner_and_name_by_id(db, hook.repo_id)
+        crate::repo::service::repo_owner_and_name_by_id(db, target.source_repo_id)
             .await
             .context("could not resolve webhook repository")?
             .map(|(owner, repo)| format!("{owner}/{repo}"))
@@ -725,7 +787,7 @@ async fn deliver(
     let request = channel::prepare_delivery(
         format,
         endpoint,
-        hook.secret.as_deref(),
+        target.secret,
         payload,
         event,
         delivery_id,
@@ -765,7 +827,7 @@ async fn deliver(
         format.channel,
         Channel::Ironforge | Channel::Gitea | Channel::Gogs
     ) {
-        if let Some(secret) = &hook.secret {
+        if let Some(secret) = target.secret {
             use hmac::{Hmac, Mac};
             let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
                 .context("HMAC init failed")?;
@@ -805,16 +867,19 @@ async fn record_attempt(
     body: &str,
     queue_retry: bool,
 ) -> Result<(webhook_delivery::Model, bool)> {
-    let delivery_id = uuid::Uuid::new_v4().to_string();
-    let start = std::time::Instant::now();
-    let (status, response, should_retry) = match deliver(db, hook, body, event, &delivery_id).await
-    {
-        Ok((status, problem)) => (Some(status), problem, retryable_status(status)),
-        Err(error) => {
-            tracing::warn!(webhook_id = hook.id, event, %error, "webhook delivery failed");
-            (None, Some(format!("delivery error: {error}")), true)
-        }
-    };
+    let attempt = send_attempt(
+        db,
+        DeliveryTarget {
+            source_repo_id: hook.repo_id,
+            url: &hook.url,
+            content_type: &hook.content_type,
+            secret: hook.secret.as_deref(),
+        },
+        event,
+        body,
+    )
+    .await;
+    let should_retry = attempt.should_retry;
     if queue_retry && should_retry {
         enqueue_retry(db, hook.id, event, body).await;
     }
@@ -822,20 +887,56 @@ async fn record_attempt(
         id: sea_orm::NotSet,
         webhook_id: sea_orm::Set(hook.id),
         event: sea_orm::Set(event.to_string()),
-        delivery_id: sea_orm::Set(delivery_id),
-        response_status: sea_orm::Set(status),
+        delivery_id: sea_orm::Set(attempt.id),
+        response_status: sea_orm::Set(attempt.status),
         request_payload: sea_orm::Set(Some(body.to_string())),
-        response_body: sea_orm::Set(response),
-        duration_ms: sea_orm::Set(Some(start.elapsed().as_millis() as i64)),
+        response_body: sea_orm::Set(attempt.response),
+        duration_ms: sea_orm::Set(Some(attempt.duration_ms)),
         created_at: sea_orm::Set(Utc::now()),
     };
     let delivery = webhook_ops::create_delivery(db, delivery).await?;
     Ok((delivery, should_retry))
 }
 
+pub(super) struct Attempt {
+    pub id: String,
+    pub status: Option<i32>,
+    pub response: Option<String>,
+    pub duration_ms: i64,
+    pub should_retry: bool,
+}
+
+pub(super) async fn send_attempt(
+    db: &DatabaseConnection,
+    target: DeliveryTarget<'_>,
+    event: &str,
+    body: &str,
+) -> Attempt {
+    let delivery_id = uuid::Uuid::new_v4().to_string();
+    let start = std::time::Instant::now();
+    let (status, response, should_retry) =
+        match deliver(db, target, body, event, &delivery_id).await {
+            Ok((status, problem)) => (Some(status), problem, retryable_status(status)),
+            Err(error) => {
+                tracing::warn!(event, %error, "webhook delivery failed");
+                (None, Some(format!("delivery error: {error}")), true)
+            }
+        };
+    Attempt {
+        id: delivery_id,
+        status,
+        response,
+        duration_ms: start.elapsed().as_millis() as i64,
+        should_retry,
+    }
+}
+
 /// Run a durable retry for the selected hook. Disabling or deleting the hook
 /// stops queued attempts. Transport errors, HTTP 429 and 5xx remain retryable.
 pub async fn deliver_retry_job(db: &DatabaseConnection, payload: &Value) -> Result<()> {
+    if let Some(id) = payload["scoped_webhook_id"].as_i64() {
+        return super::scopes::deliver_retry(db, id, payload).await;
+    }
     let webhook_id = payload["webhook_id"]
         .as_i64()
         .context("webhook retry payload is missing webhook_id")?;

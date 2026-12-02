@@ -596,6 +596,21 @@
       "view_history": "查看提交历史",
       "no_diff": "无差异可用。"
     },
+    "patch": {
+      "title": "应用补丁",
+      "requires_write": "应用补丁需要仓库写权限。",
+      "choose_file": "补丁文件（可选）",
+      "diff": "统一差异文本",
+      "preview": "预检补丁",
+      "preview_title": "补丁预检结果",
+      "preview_base": "{branch} · 基准提交 {sha}",
+      "apply": "应用补丁并创建提交",
+      "created": "已创建提交",
+      "too_large": "补丁超过 1 MiB。",
+      "file_error": "请选择 UTF-8 编码的补丁文件。",
+      "unexpected_result": "服务器返回的补丁结果与请求不符，请检查分支后再重试。",
+      "status": { "added": "新增", "modified": "修改", "deleted": "删除", "type_changed": "类型变更" }
+    },
     "refs": {
       "navigation": "仓库分支和标签",
       "no_branches": "暂无分支。",
@@ -605,7 +620,27 @@
       "delete_branch_named": "删除分支 {branch}",
       "delete_branch_confirm": "删除位于提交 {sha} 的分支 {branch}？",
       "invalid_delete_preview": "分支预检结果不完整，请重试以查看当前提交。",
-      "branch_moved": "分支已更新。请再次选择删除，核对新的提交版本。"
+      "branch_moved": "分支已更新。请再次选择删除，核对新的提交版本。",
+      "create_branch": "创建分支",
+      "create_tag": "创建标签",
+      "branch_name": "分支名称",
+      "new_branch_name": "新分支名称",
+      "tag_name": "标签名称",
+      "source_ref": "起点",
+      "choose_source": "请选择起点",
+      "commit_id": "完整提交 ID",
+      "source_load_failed": "部分引用加载失败。仍可输入完整提交 ID。",
+      "rename_branch": "重命名分支",
+      "rename_branch_named": "重命名分支 {branch}",
+      "rename": "重命名",
+      "preview_rename": "预览重命名",
+      "rename_preview": "将位于提交 {sha} 的分支 {branch} 重命名为 {target}。",
+      "delete_tag": "删除标签",
+      "delete_tag_named": "删除标签 {tag}",
+      "delete_tag_confirm": "删除指向 Git 对象 {sha} 的标签 {tag}？",
+      "invalid_change_preview": "引用预检结果不完整，请重试。",
+      "reference_moved": "引用已更新，请重新预检后继续。",
+      "save_failed": "无法更新引用。"
     },
     "code_search": {
       "title": "搜索代码",
@@ -745,6 +780,8 @@
     }
   },
   "issues": {
+    "edit_labels": "编辑标签",
+    "labels_changed": "议题标签已更新，请重新打开编辑器以加载最新标签。",
     "milestones": {
       "back": "返回议题",
       "filters": "里程碑状态",
@@ -783,7 +820,14 @@
       "open_blank": "打开空白问题",
       "open_link": "打开链接",
       "invalid_config": "Issue 模板配置无效：",
+      "empty": "此仓库暂时没有可用的问题模板。",
       "load_failed": "加载 Issue 模板失败。"
+    },
+    "forms": {
+      "select_option": "请选择选项",
+      "required": "此项为必填项。",
+      "required_checkboxes": "请勾选所有必选项。",
+      "changed": "此模板已更新，请返回模板选择器并重新打开表单。"
     },
     "create_form": {
       "title": "标题",
@@ -846,6 +890,7 @@
     }
   },
   "pulls": {
+    "download_json": "下载 PR JSON",
     "compare": {
       "action": "对比分支",
       "short_action": "对比",
@@ -1414,6 +1459,13 @@
       "source_event": "原始事件",
       "receiver_rejected": "接收方拒绝了事件",
       "delivery_history": "投递记录",
+      "source_repository": "来源仓库 {repository}",
+      "organization_title": "组织 Webhook",
+      "organization_desc": "接收本组织所属仓库的事件。",
+      "system_title": "站点 Webhook",
+      "system_desc": "接收此实例中各仓库的事件。",
+      "default_title": "默认 Webhook",
+      "default_desc": "每次创建仓库时，将这些 Webhook 设置复制到新仓库。",
       "back_to_hooks": "返回 Webhook 列表",
       "refresh_deliveries": "刷新投递记录",
       "no_deliveries": "暂无投递记录。",

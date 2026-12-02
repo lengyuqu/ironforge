@@ -5,18 +5,20 @@
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
   import { issues, labels, milestones, type IssueConfig, type IssueTemplate } from '$lib/api/client.svelte';
-  import type { IssueSort } from '$lib/api/issues';
+  import type { IssueForm, IssueSort } from '$lib/api/issues';
   import type { Issue, Label, Milestone } from '$lib/types/entities';
   import IssueFilterTabs from '$lib/components/issues/IssueFilterTabs.svelte';
   import IssueList from '$lib/components/issues/IssueList.svelte';
   import IssueTemplateChooser from '$lib/components/issues/IssueTemplateChooser.svelte';
   import IssueCreateForm from '$lib/components/issues/IssueCreateForm.svelte';
   import { getUser } from '$lib/stores/auth.svelte';
+  import { getRepoContext } from '$lib/stores/repoContext.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { buildQueryHref, readEnumParam, readPageParam } from '$lib/utils/urlQuery';
 
   const t = createT();
+  const repoContext = getRepoContext();
   const PER_PAGE = 20;
   const ISSUE_STATES = ['open', 'closed', 'all'] as const;
   const ISSUE_SORTS = ['newest', 'oldest', 'recently_updated', 'least_recently_updated'] as const satisfies readonly IssueSort[];
@@ -43,10 +45,11 @@
   const issuesLatest = createLatest();
   const milestonesLatest = createLatest();
   const labelsLatest = createLatest();
+  const templatesLatest = createLatest();
 
   let showCreate = $state(false);
   let showChooser = $state(false);
-  let templatesLoaded = $state(false);
+  let loadingTemplates = $state(false);
   let issueTemplates = $state<IssueTemplate[]>([]);
   let templateConfig = $state<IssueConfig>({ blank_issues_enabled: true, contact_links: [] });
   let configWarning = $state('');
@@ -56,6 +59,7 @@
   let draftBody = $state('');
   let draftLabels = $state('');
   let draftAssignees = $state('');
+  let draftForm = $state<{ file_name: string; form: IssueForm }>();
   let draftKey = $state(0);
 
   $effect(() => {
@@ -66,6 +70,15 @@
   $effect(() => {
     void loadMilestones();
     void loadLabels();
+  });
+
+  $effect(() => {
+    if (owner && repo) {
+      showCreate = false;
+      showChooser = false;
+      loadingTemplates = false;
+    }
+    return templatesLatest.invalidate;
   });
 
   async function loadIssues() {
@@ -197,33 +210,41 @@
       showChooser = false;
       return;
     }
+    if (loadingTemplates) return;
+    const current = templatesLatest.begin();
+    const reqOwner = owner;
+    const reqRepo = repo;
+    loadingTemplates = true;
+    configWarning = '';
     try {
-      if (!templatesLoaded) {
-        [issueTemplates, templateConfig] = await Promise.all([
-          issues.templates(owner, repo),
-          issues.templateConfig(owner, repo),
-        ]);
-        templatesLoaded = true;
+      const [templates, config] = await Promise.allSettled([
+        issues.templates(reqOwner, reqRepo, current.signal),
+        issues.templateConfig(reqOwner, reqRepo, current.signal),
+      ]);
+      if (!current()) return;
+      issueTemplates = templates.status === 'fulfilled' ? templates.value : [];
+      templateConfig = config.status === 'fulfilled' ? config.value : { blank_issues_enabled: true, contact_links: [] };
+      if (config.status === 'rejected') {
+        const warning = await loadConfigError(reqOwner, reqRepo, current.signal);
+        if (!current()) return;
+        configWarning = warning;
+      } else if (templates.status === 'rejected') {
+        configWarning = t('issues.templates.load_failed');
       }
-      if (issueTemplates.length > 0 || templateConfig.contact_links.length > 0) {
+      if (configWarning || !templateConfig.blank_issues_enabled || issueTemplates.length || templateConfig.contact_links.length) {
         showChooser = true;
       } else {
-        startCreate();
+        chooseTemplate();
       }
-    } catch {
-      // Templates/config unreadable — degrade to defaults and surface the
-      // validation error so the admin can fix .github/ISSUE_TEMPLATE/config.yml.
-      issueTemplates = [];
-      templateConfig = { blank_issues_enabled: true, contact_links: [] };
-      configWarning = await loadConfigError();
-      showChooser = true;
+    } finally {
+      if (current()) loadingTemplates = false;
     }
   }
 
-  async function loadConfigError(): Promise<string> {
+  async function loadConfigError(reqOwner: string, reqRepo: string, signal: AbortSignal): Promise<string> {
     try {
-      const result = await issues.validateTemplateConfig(owner, repo);
-      if (!result.valid && result.message) return result.message;
+      const result = await issues.validateTemplateConfig(reqOwner, reqRepo, signal);
+      if (!result.valid && result.message) return `${t('issues.templates.invalid_config')} ${result.message}`;
     } catch {
       // validate endpoint itself unavailable — generic message
     }
@@ -234,25 +255,19 @@
     draftTitle = template?.title || '';
     draftBody = template?.content || '';
     draftLabels = template?.labels?.join(', ') || '';
-    draftAssignees = template?.assignees?.join(', ') || '';
+    const canApplyAssignees = !template?.form || repoContext?.repoInfo?.viewer_can_write;
+    draftAssignees = canApplyAssignees ? template?.assignees?.join(', ') || '' : '';
+    draftForm = template?.form ? { file_name: template.file_name, form: template.form } : undefined;
     draftKey += 1;
     showChooser = false;
     showCreate = true;
   }
 
-  function startCreate() {
-    draftTitle = '';
-    draftBody = '';
-    draftLabels = '';
-    draftAssignees = '';
-    draftKey += 1;
-    showCreate = true;
-  }
-
   function handleFormCancel() {
     showCreate = false;
-    // 有模板/链接时退回选择器，否则直接关闭
-    if (issueTemplates.length > 0 || templateConfig.contact_links.length > 0) {
+    if (draftForm) {
+      void openCreate();
+    } else if (issueTemplates.length > 0 || templateConfig.contact_links.length > 0) {
       showChooser = true;
     }
   }
@@ -303,7 +318,9 @@
   <div class="issue-actions">
     <a class="btn-outline" href={`/${owner}/${repo}/labels`}>{t('settings.labels')}</a>
     <a class="btn-outline" href={`/${owner}/${repo}/milestones`}>{t('settings.milestones')}</a>
-    <button class="btn-primary" onclick={openCreate}>{t('issues.new')}</button>
+    <button class="btn-primary" disabled={loadingTemplates} onclick={openCreate}>
+      {loadingTemplates ? t('common.loading') : t('issues.new')}
+    </button>
   </div>
 </div>
 
@@ -345,6 +362,7 @@
       initialBody={draftBody}
       initialLabels={draftLabels}
       initialAssignees={draftAssignees}
+      templateForm={draftForm}
       onCreated={handleCreated}
       onCancel={handleFormCancel}
     />

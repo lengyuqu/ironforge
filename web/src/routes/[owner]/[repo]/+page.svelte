@@ -8,6 +8,7 @@
   import { goto } from '$app/navigation';
   import { repos } from '$lib/api/client.svelte';
   import { getRepoContext } from '$lib/stores/repoContext.svelte';
+  import { isLoggedIn } from '$lib/stores/auth.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { toErrorMessage } from '$lib/utils/error';
@@ -164,6 +165,7 @@
     {branches}
     {tags}
     {currentRefLabel}
+    canApplyPatch={isLoggedIn() && repoInfo?.viewer_can_write === true}
     onSelectBranch={selectBranch}
   />
 

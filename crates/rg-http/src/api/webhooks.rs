@@ -22,6 +22,42 @@ pub struct ChannelRequest<T> {
     channel: Option<Channel>,
 }
 
+impl ChannelRequest<CreateWebhookRequest> {
+    pub(crate) fn into_create(mut self) -> Result<CreateWebhookRequest, AppError> {
+        super::validation::validate_webhook_url(&self.webhook.url)?;
+        if let Some(channel) = self.channel {
+            self.webhook.content_type =
+                Some(channel.format(self.webhook.content_type.as_deref().unwrap_or("json"))?);
+        }
+        Ok(self.webhook)
+    }
+}
+
+impl ChannelRequest<UpdateWebhookRequest> {
+    pub(crate) fn into_update(
+        mut self,
+        stored_format: &str,
+    ) -> Result<UpdateWebhookRequest, AppError> {
+        if let Some(url) = &self.webhook.url {
+            super::validation::validate_webhook_url(url)?;
+        }
+        let current = Format::stored(stored_format);
+        if self.channel.is_some()
+            || matches!(self.webhook.content_type.as_deref(), Some("json" | "form"))
+        {
+            let channel = self.channel.unwrap_or(current.channel);
+            let encoding = if channel == current.channel {
+                current.content_type()
+            } else {
+                "json"
+            };
+            self.webhook.content_type =
+                Some(channel.format(self.webhook.content_type.as_deref().unwrap_or(encoding))?);
+        }
+        Ok(self.webhook)
+    }
+}
+
 // An incoming webhook URL is often a credential. Only its origin is returned,
 // including on writes, so the channel can be identified without revealing the
 // endpoint's path, query, or embedded credentials.
@@ -93,27 +129,17 @@ pub async fn create_webhook(
     State(state): State<AppState>,
     Path((owner, repo)): Path<(String, String)>,
     headers: HeaderMap,
-    Json(ChannelRequest {
-        mut webhook,
-        channel,
-    }): Json<ChannelRequest<CreateWebhookRequest>>,
+    Json(body): Json<ChannelRequest<CreateWebhookRequest>>,
 ) -> impl IntoResponse {
     let (repo_model, _user_id) = match require_write(&state, &headers, &owner, &repo).await {
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
 
-    // Input validation
-    if let Err(e) = super::validation::validate_webhook_url(&webhook.url) {
-        return e.into_response();
-    }
-    if let Some(channel) = channel {
-        match channel.format(webhook.content_type.as_deref().unwrap_or("json")) {
-            Ok(format) => webhook.content_type = Some(format),
-            Err(error) => return AppError::from(error).into_response(),
-        }
-    }
-
+    let webhook = match body.into_create() {
+        Ok(webhook) => webhook,
+        Err(error) => return error.into_response(),
+    };
     match rg_core::webhook::service::create_webhook(&state.db, repo_model.id, &webhook).await {
         Ok(hook) => (StatusCode::CREATED, Json(webhook_response(hook))).into_response(),
         Err(e) => AppError::from(e).into_response(),
@@ -173,10 +199,7 @@ pub async fn update_webhook(
     State(state): State<AppState>,
     Path((owner, repo, id)): Path<(String, String, i64)>,
     headers: HeaderMap,
-    Json(ChannelRequest {
-        mut webhook,
-        channel,
-    }): Json<ChannelRequest<UpdateWebhookRequest>>,
+    Json(body): Json<ChannelRequest<UpdateWebhookRequest>>,
 ) -> impl IntoResponse {
     let (repo_model, _user_id) = match require_write(&state, &headers, &owner, &repo).await {
         Ok(r) => r,
@@ -188,24 +211,10 @@ pub async fn update_webhook(
         Err(e) => return e.into_response(),
     };
 
-    if let Some(url) = &webhook.url {
-        if let Err(error) = super::validation::validate_webhook_url(url) {
-            return error.into_response();
-        }
-    }
-    let current = Format::stored(&existing.content_type);
-    if channel.is_some() || matches!(webhook.content_type.as_deref(), Some("json" | "form")) {
-        let channel = channel.unwrap_or(current.channel);
-        let encoding = if channel == current.channel {
-            current.content_type()
-        } else {
-            "json"
-        };
-        match channel.format(webhook.content_type.as_deref().unwrap_or(encoding)) {
-            Ok(format) => webhook.content_type = Some(format),
-            Err(error) => return AppError::from(error).into_response(),
-        }
-    }
+    let webhook = match body.into_update(&existing.content_type) {
+        Ok(webhook) => webhook,
+        Err(error) => return error.into_response(),
+    };
     match rg_core::webhook::service::update_webhook(&state.db, &existing, &webhook).await {
         Ok(hook) => Json(webhook_response(hook)).into_response(),
         Err(e) => AppError::from(e).into_response(),

@@ -9,17 +9,23 @@ vi.mock('$lib/i18n', () => ({
 }));
 
 const createMock = vi.fn();
+const createFromFormMock = vi.fn();
 const milestonesListMock = vi.fn();
 vi.mock('$lib/api/client.svelte', () => ({
-  issues: { create: (...a: unknown[]) => createMock(...a) },
+  issues: {
+    create: (...a: unknown[]) => createMock(...a),
+    createFromForm: (...a: unknown[]) => createFromFormMock(...a),
+  },
   milestones: { list: (...a: unknown[]) => milestonesListMock(...a) },
 }));
 
 import IssueCreateForm from './IssueCreateForm.svelte';
+import { ApiError } from '$lib/api/_base.svelte';
 
 describe('IssueCreateForm.svelte', () => {
   beforeEach(() => {
     createMock.mockReset();
+    createFromFormMock.mockReset();
     milestonesListMock.mockReset();
     createMock.mockResolvedValue({ number: 7 });
     milestonesListMock.mockResolvedValue([]);
@@ -100,6 +106,41 @@ describe('IssueCreateForm.svelte', () => {
 
     await fireEvent.click(screen.getByText('issues.create_form.cancel'));
     expect(onCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it('re-enables and focuses a structured field rejected by the server', async () => {
+    createFromFormMock.mockRejectedValue(
+      new ApiError('Reference: invalid format', 400, 'INVALID_ISSUE_FORM', { field: 'reference' })
+    );
+    const onCreated = vi.fn();
+    render(IssueCreateForm, {
+      owner: 'acme',
+      repo: 'web',
+      initialTitle: 'Report',
+      templateForm: {
+        file_name: '.gitea/ISSUE_TEMPLATE/report.yaml',
+        form: {
+          version: 'current',
+          fields: [{
+            id: 'reference', type: 'input', label: 'Reference', description: '',
+            placeholder: '', value: '', required: true, is_number: false,
+            render: '', show_on_form: true, hide_label: false, multiple: false,
+            options: [], default: null,
+          }],
+        },
+      },
+      onCreated,
+      onCancel: vi.fn(),
+    });
+    const field = screen.getByRole('textbox', { name: 'Reference' });
+    await fireEvent.input(field, { target: { value: 'invalid' } });
+    await fireEvent.click(screen.getByText('issues.create_form.submit'));
+    expect(await screen.findByText('Reference: invalid format')).toBeInTheDocument();
+    await waitFor(() => expect(field).toHaveFocus());
+    expect(field).toBeEnabled();
+    expect(field).toHaveValue('invalid');
+    expect(createMock).not.toHaveBeenCalled();
+    expect(onCreated).not.toHaveBeenCalled();
   });
 
   it('still requires a title when it is only whitespace', async () => {

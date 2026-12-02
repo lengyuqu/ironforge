@@ -1,7 +1,8 @@
 <script lang="ts">
+  import { onDestroy } from 'svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { confirmDialog } from '$lib/components/confirm.svelte';
-  import { webhooks, type RepositoryWebhook } from '$lib/api/client.svelte';
+  import type { Webhook, WebhookClient } from '$lib/api/webhooks';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createT } from '$lib/i18n';
@@ -9,47 +10,52 @@
   const t = createT();
 
   let {
-    owner,
-    repo,
+    client,
+    historyBase,
     hooks,
     onChanged,
     onEdit,
   }: {
-    owner: string;
-    repo: string;
-    hooks: RepositoryWebhook[];
+    client: Pick<WebhookClient, 'update' | 'remove'>;
+    historyBase?: string;
+    hooks: Webhook[];
     onChanged: () => void | Promise<void>;
-    onEdit?: (hook: RepositoryWebhook) => void;
+    onEdit?: (hook: Webhook) => void;
   } = $props();
+
+  let mounted = true;
+  onDestroy(() => { mounted = false; });
 
   let deletingId = $state<number | null>(null);
 
-  async function setActive(hook: RepositoryWebhook, nextActive: boolean) {
+  async function setActive(hook: Webhook, nextActive: boolean) {
     try {
-      await webhooks.update(owner, repo, hook.id, { active: nextActive });
+      await client.update(hook.id, { active: nextActive });
+      if (!mounted) return;
       toast.success(t('settings.webhooks.updated', 'Webhook updated.'));
       await onChanged();
     } catch (e) {
-      toast.error(toErrorMessage(e, t('settings.webhooks.update_failed', 'Failed to update webhook')));
+      if (mounted) toast.error(toErrorMessage(e, t('settings.webhooks.update_failed', 'Failed to update webhook')));
     }
   }
 
-  async function removeWebhook(hook: RepositoryWebhook) {
-    if (!(await confirmDialog({ variant: 'danger', message: t('settings.webhooks.delete_confirm', `Delete webhook ${hook.url}?`) }))) return;
+  async function removeWebhook(hook: Webhook) {
+    if (!(await confirmDialog({ variant: 'danger', message: t('settings.webhooks.delete_confirm', `Delete webhook ${hook.url}?`) })) || !mounted) return;
 
     deletingId = hook.id;
     try {
-      await webhooks.remove(owner, repo, hook.id);
+      await client.remove(hook.id);
+      if (!mounted) return;
       toast.success(t('settings.webhooks.deleted', 'Webhook deleted.'));
       await onChanged();
     } catch (e) {
-      toast.error(toErrorMessage(e, t('settings.webhooks.delete_failed', 'Failed to delete webhook')));
+      if (mounted) toast.error(toErrorMessage(e, t('settings.webhooks.delete_failed', 'Failed to delete webhook')));
     } finally {
       deletingId = null;
     }
   }
 
-  function eventList(hook: RepositoryWebhook) {
+  function eventList(hook: Webhook) {
     return hook.events.split(',').map((event) => event.trim()).filter(Boolean).join(', ');
   }
 </script>
@@ -69,9 +75,11 @@
           </div>
         </div>
         <div class="hook-actions">
-          <a class="btn-outline" href={`/${owner}/${repo}/settings/webhooks/${hook.id}/deliveries`}>
-            {t('settings.webhooks.delivery_history')}
-          </a>
+          {#if historyBase}
+            <a class="btn-outline" href={`${historyBase}/${hook.id}/deliveries`}>
+              {t('settings.webhooks.delivery_history')}
+            </a>
+          {/if}
           {#if onEdit}
             <button class="btn-outline" type="button" onclick={() => onEdit?.(hook)}>{t('common.edit')}</button>
           {/if}

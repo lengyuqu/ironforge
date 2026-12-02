@@ -15,10 +15,11 @@
     branches: Branch[];
     tags?: { name: string }[];
     currentRefLabel: string;
+    canApplyPatch?: boolean;
     onSelectBranch: (branchName: string) => void;
   }
 
-  let { owner, repo, ref, path, branches, tags = [], currentRefLabel, onSelectBranch }: Props = $props();
+  let { owner, repo, ref, path, branches, tags = [], currentRefLabel, canApplyPatch = false, onSelectBranch }: Props = $props();
 
   const t = createT();
   let search = $state('');
@@ -90,6 +91,9 @@
     <a href={`/${owner}/${repo}/search`} class="btn-outline btn-sm">{t('repo.code_search.title')}</a>
     <a href={`/${owner}/${repo}/branches`} class="btn-outline btn-sm">{t('repo.browser.branches')}</a>
     <a href={`/${owner}/${repo}/tags`} class="btn-outline btn-sm">{t('repo.browser.tags')}</a>
+    {#if canApplyPatch && branches.length}
+      <a href={`/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/apply-patch`} class="btn-outline btn-sm">{t('repo.patch.title')}</a>
+    {/if}
     {#if isBranchBrowseRef(ref)}
       <a href={newFileHref} class="btn-outline btn-sm">➕ {t('repo.new_file')}</a>
     {/if}

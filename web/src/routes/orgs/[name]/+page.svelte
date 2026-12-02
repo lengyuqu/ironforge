@@ -187,6 +187,9 @@
         <p class="org-meta">@{org.name} · {t(`orgs.visibility_${org.visibility}`)} · {t('common.created', { date: formatDate(org.created_at) })}</p>
         {#if org.description}<p class="org-desc">{org.description}</p>{/if}
       </div>
+      {#if org.can_edit}
+        <a class="btn-secondary" href={`/orgs/${encodeURIComponent(org.name)}/webhooks`}>{t('settings.webhooks.title')}</a>
+      {/if}
       {#if org.can_edit || org.can_delete}
         <button type="button" class="btn-secondary org-settings" onclick={() => (showSettings = true)}>
           {t('orgs.settings')}

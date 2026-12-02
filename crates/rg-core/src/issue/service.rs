@@ -2,7 +2,7 @@
 
 use crate::error::{CoreContext, CoreError, CoreResult};
 use chrono::Utc;
-use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set, TransactionTrait};
+use sea_orm::{DatabaseConnection, EntityTrait, Set};
 
 use rg_db::entities::issue::{self, Model as Issue};
 use rg_db::entities::issue_comment::{self, Model as Comment};
@@ -53,9 +53,9 @@ pub async fn create_issue(
     };
 
     // FTS sync is handled by database triggers created in the migration chain.
-    let txn = db.begin().await.context("db: begin transaction")?;
-
-    let issue = model.insert(&txn).await.context("db: create issue")?;
+    let (txn, issue) = rg_db::insert_in_transaction(db, model)
+        .await
+        .context("db: create issue")?;
 
     // Trigger issue.opened webhook. The event is written on the **same**
     // transaction as the issue (#15, step 1), so the two commit or roll back

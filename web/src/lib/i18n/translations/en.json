@@ -661,6 +661,21 @@
       "view_history": "View commit history",
       "no_diff": "No diff available."
     },
+    "patch": {
+      "title": "Apply patch",
+      "requires_write": "Repository write access is required to apply a patch.",
+      "choose_file": "Patch file (optional)",
+      "diff": "Unified diff",
+      "preview": "Preview patch",
+      "preview_title": "Patch preview",
+      "preview_base": "{branch} at {sha}",
+      "apply": "Apply patch and create commit",
+      "created": "Created commit",
+      "too_large": "The patch exceeds 1 MiB.",
+      "file_error": "Choose a UTF-8 patch file.",
+      "unexpected_result": "The server response did not match the requested patch. Check the branch before retrying.",
+      "status": { "added": "Added", "modified": "Modified", "deleted": "Deleted", "type_changed": "Type changed" }
+    },
     "refs": {
       "navigation": "Repository branches and tags",
       "no_branches": "No branches yet.",
@@ -670,7 +685,27 @@
       "delete_branch_named": "Delete branch {branch}",
       "delete_branch_confirm": "Delete branch {branch} at commit {sha}?",
       "invalid_delete_preview": "The branch preview was incomplete. Retry to check its current commit.",
-      "branch_moved": "The branch has moved. Choose Delete again to review its new commit."
+      "branch_moved": "The branch has moved. Choose Delete again to review its new commit.",
+      "create_branch": "Create branch",
+      "create_tag": "Create tag",
+      "branch_name": "Branch name",
+      "new_branch_name": "New branch name",
+      "tag_name": "Tag name",
+      "source_ref": "Start from",
+      "choose_source": "Choose a starting point",
+      "commit_id": "Full commit ID",
+      "source_load_failed": "Some references could not be loaded. You can still enter a full commit ID.",
+      "rename_branch": "Rename branch",
+      "rename_branch_named": "Rename branch {branch}",
+      "rename": "Rename",
+      "preview_rename": "Preview rename",
+      "rename_preview": "Rename {branch} to {target} at commit {sha}.",
+      "delete_tag": "Delete tag",
+      "delete_tag_named": "Delete tag {tag}",
+      "delete_tag_confirm": "Delete tag {tag} at Git object {sha}?",
+      "invalid_change_preview": "The reference preview was incomplete. Try again.",
+      "reference_moved": "The reference changed. Preview the operation again.",
+      "save_failed": "Could not update the reference."
     },
     "code_search": {
       "title": "Search code",
@@ -745,6 +780,8 @@
     }
   },
   "issues": {
+    "edit_labels": "Edit labels",
+    "labels_changed": "The issue labels have changed. Close and reopen the editor to load the latest labels.",
     "milestones": {
       "back": "Back to issues",
       "filters": "Milestone status",
@@ -783,7 +820,14 @@
       "open_blank": "Open blank issue",
       "open_link": "Open link",
       "invalid_config": "Issue template config is invalid:",
+      "empty": "This repository has no available issue templates.",
       "load_failed": "Failed to load issue templates."
+    },
+    "forms": {
+      "select_option": "Select an option",
+      "required": "This field is required.",
+      "required_checkboxes": "Select the required checkboxes.",
+      "changed": "This template changed. Go back to the template chooser and open the form again."
     },
     "create_form": {
       "title": "Title",
@@ -846,6 +890,7 @@
     }
   },
   "pulls": {
+    "download_json": "Download PR JSON",
     "compare": {
       "action": "Compare branches",
       "short_action": "Compare",
@@ -1414,6 +1459,13 @@
       "source_event": "Source event",
       "receiver_rejected": "Receiver rejected the event",
       "delivery_history": "Delivery history",
+      "source_repository": "Repository {repository}",
+      "organization_title": "Organization webhooks",
+      "organization_desc": "Receive events from repositories owned by this organization.",
+      "system_title": "System webhooks",
+      "system_desc": "Receive repository events across this instance.",
+      "default_title": "Default webhooks",
+      "default_desc": "Copy these webhook settings into each newly created repository.",
       "back_to_hooks": "Back to webhooks",
       "refresh_deliveries": "Refresh deliveries",
       "no_deliveries": "No deliveries recorded yet.",

@@ -7,9 +7,8 @@ export const WEBHOOK_CHANNELS = [
 export type WebhookChannel = (typeof WEBHOOK_CHANNELS)[number];
 export const WEBHOOK_TEST_EVENT = 'webhook.test';
 
-export interface RepositoryWebhook {
+export interface Webhook {
   id: number;
-  repo_id: number;
   url: string;
   channel?: WebhookChannel;
   content_type: 'json' | 'form' | string;
@@ -24,6 +23,7 @@ export interface RepositoryWebhook {
 export interface WebhookDelivery {
   id: number;
   webhook_id: number;
+  source_repository?: string;
   event: string;
   delivery_id: string;
   response_status: number | null;
@@ -42,30 +42,21 @@ export interface WebhookPayload {
   events: string[];
 }
 
-export const webhooks = {
-  list: (owner: string, repo: string) =>
-    request<RepositoryWebhook[]>(`/repos/${owner}/${repo}/hooks`),
-  create: (owner: string, repo: string, payload: WebhookPayload) =>
-    request<RepositoryWebhook>(`/repos/${owner}/${repo}/hooks`, {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  get: (owner: string, repo: string, id: number, options?: RequestOptions) =>
-    request<RepositoryWebhook>(`/repos/${owner}/${repo}/hooks/${id}`, options),
-  update: (owner: string, repo: string, id: number, payload: Partial<WebhookPayload>) =>
-    request<RepositoryWebhook>(`/repos/${owner}/${repo}/hooks/${id}`, {
-      method: 'PATCH',
-      body: JSON.stringify(payload),
-    }),
-  remove: (owner: string, repo: string, id: number) =>
-    request<void>(`/repos/${owner}/${repo}/hooks/${id}`, { method: 'DELETE' }),
-  deliveries: (owner: string, repo: string, id: number, options?: RequestOptions) =>
-    request<WebhookDelivery[]>(`/repos/${owner}/${repo}/hooks/${id}/deliveries`, options),
-  testDelivery: (owner: string, repo: string, id: number) =>
-    request<WebhookDelivery>(`/repos/${owner}/${repo}/hooks/${id}/test`, {
-      method: 'POST',
-      timeoutMs: 45_000,
-    }),
-  redeliver: (owner: string, repo: string, id: number, deliveryId: number) =>
-    request<{ message: string }>(`/repos/${owner}/${repo}/hooks/${id}/deliveries/${deliveryId}/redeliver`, { method: 'POST' }),
-};
+export function createWebhookClient(path: string) {
+  return {
+    list: (options?: RequestOptions) => request<Webhook[]>(path, options),
+    create: (payload: WebhookPayload) =>
+      request<Webhook>(path, { method: 'POST', body: JSON.stringify(payload) }),
+    get: (id: number, options?: RequestOptions) => request<Webhook>(`${path}/${id}`, options),
+    update: (id: number, payload: Partial<WebhookPayload>) =>
+      request<Webhook>(`${path}/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
+    remove: (id: number) => request<void>(`${path}/${id}`, { method: 'DELETE' }),
+    deliveries: (id: number, options?: RequestOptions) => request<WebhookDelivery[]>(`${path}/${id}/deliveries`, options),
+    testDelivery: (id: number) =>
+      request<WebhookDelivery>(`${path}/${id}/test`, { method: 'POST', timeoutMs: 45_000 }),
+    redeliver: (id: number, deliveryId: number) =>
+      request<{ message: string }>(`${path}/${id}/deliveries/${deliveryId}/redeliver`, { method: 'POST' }),
+  };
+}
+
+export type WebhookClient = ReturnType<typeof createWebhookClient>;

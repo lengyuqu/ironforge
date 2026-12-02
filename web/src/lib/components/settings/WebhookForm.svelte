@@ -1,8 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import FormField from '$lib/components/FormField.svelte';
-  import { webhooks } from '$lib/api/client.svelte';
-  import { WEBHOOK_CHANNELS, type RepositoryWebhook, type WebhookChannel } from '$lib/api/webhooks';
+  import { WEBHOOK_CHANNELS, type Webhook, type WebhookChannel, type WebhookClient } from '$lib/api/webhooks';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
   import { createT } from '$lib/i18n';
@@ -11,15 +10,13 @@
   const formId = $props.id();
 
   let {
-    owner,
-    repo,
+    client,
     hook,
     onCreated,
     onCancel,
   }: {
-    owner: string;
-    repo: string;
-    hook?: RepositoryWebhook;
+    client: Pick<WebhookClient, 'create' | 'update'>;
+    hook?: Webhook;
     onCreated: () => void | Promise<void>;
     onCancel?: () => void;
   } = $props();
@@ -155,9 +152,9 @@
         events: selectedEvents,
       };
       if (initial) {
-        await webhooks.update(owner, repo, initial.id, { ...payload, url: target });
+        await client.update(initial.id, { ...payload, url: target });
       } else if (target) {
-        await webhooks.create(owner, repo, { ...payload, url: target });
+        await client.create({ ...payload, url: target });
       }
       if (mounted) {
         if (!initial) {

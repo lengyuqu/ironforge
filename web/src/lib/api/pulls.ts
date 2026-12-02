@@ -1,4 +1,4 @@
-import { request, qs, type PaginatedResponse } from './_base.svelte';
+import { downloadApiFile, request, qs, type PaginatedResponse } from './_base.svelte';
 import type { PullRequest, RepoCommitEntry, ReviewComment, PrTimelineEvent, RequestedReviewer, PrReview } from '$lib/types/entities';
 
 export type DiffLine = {
@@ -72,6 +72,8 @@ export interface AutoMergeOutcome {
 
 
 export const pulls = {
+  downloadExport: (owner: string, repo: string, number: number) =>
+    downloadApiFile(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/export`, `${repo}-pr-${number}.json`),
   template: (owner: string, repo: string) =>
     request<{ content: string; file_name: string } | undefined>(`/repos/${owner}/${repo}/pull_request_template`),
   list: (owner: string, repo: string, state?: string, page?: number, perPage?: number) => {

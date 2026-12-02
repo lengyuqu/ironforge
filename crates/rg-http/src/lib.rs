@@ -1489,6 +1489,22 @@ fn build_routes(
             "/repos/{owner}/{name}/tags",
             get(api::repo_content::list_tags),
         )
+        .route(
+            "/repos/{owner}/{name}/refs/branches",
+            post(api::repo_refs::create_branch),
+        )
+        .route(
+            "/repos/{owner}/{name}/refs/branches/rename",
+            post(api::repo_refs::rename_branch),
+        )
+        .route(
+            "/repos/{owner}/{name}/refs/tags",
+            post(api::repo_refs::create_tag),
+        )
+        .route(
+            "/repos/{owner}/{name}/refs/tags/delete",
+            post(api::repo_refs::delete_tag),
+        )
         // GPG Signatures
         .route(
             "/repos/{owner}/{name}/commits/{sha}/signature",
@@ -1637,6 +1653,26 @@ fn build_routes(
         .route(
             "/orgs/{name}/members/{user_id}",
             delete(api::orgs::remove_org_member),
+        )
+        .route(
+            "/orgs/{org}/hooks",
+            get(api::scoped_webhooks::list).post(api::scoped_webhooks::create),
+        )
+        .route(
+            "/orgs/{org}/hooks/{id}",
+            get(api::scoped_webhooks::get).patch(api::scoped_webhooks::update).delete(api::scoped_webhooks::remove),
+        )
+        .route(
+            "/orgs/{org}/hooks/{id}/test",
+            post(api::scoped_webhooks::test_delivery),
+        )
+        .route(
+            "/orgs/{org}/hooks/{id}/deliveries",
+            get(api::scoped_webhooks::deliveries),
+        )
+        .route(
+            "/orgs/{org}/hooks/{id}/deliveries/{delivery_id}/redeliver",
+            post(api::scoped_webhooks::redeliver),
         )
         .route(
             "/orgs/{name}/teams",
@@ -1999,6 +2035,26 @@ fn build_routes(
             get(api::audit::list_login_attempts),
         )
         // Admin instance settings
+        .route(
+            "/admin/hooks/{kind}",
+            get(api::scoped_webhooks::list).post(api::scoped_webhooks::create),
+        )
+        .route(
+            "/admin/hooks/{kind}/{id}",
+            get(api::scoped_webhooks::get).patch(api::scoped_webhooks::update).delete(api::scoped_webhooks::remove),
+        )
+        .route(
+            "/admin/hooks/{kind}/{id}/test",
+            post(api::scoped_webhooks::test_delivery),
+        )
+        .route(
+            "/admin/hooks/{kind}/{id}/deliveries",
+            get(api::scoped_webhooks::deliveries),
+        )
+        .route(
+            "/admin/hooks/{kind}/{id}/deliveries/{delivery_id}/redeliver",
+            post(api::scoped_webhooks::redeliver),
+        )
         .route(
             "/admin/settings",
             get(api::admin::get_settings).patch(api::admin::update_settings),

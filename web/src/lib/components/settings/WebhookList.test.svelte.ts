@@ -11,12 +11,7 @@ import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 const webhookUpdate = vi.fn();
 const webhookRemove = vi.fn();
 
-vi.mock('$lib/api/client.svelte', () => ({
-  webhooks: {
-    update: (...a: unknown[]) => webhookUpdate(...a),
-    remove: (...a: unknown[]) => webhookRemove(...a),
-  },
-}));
+const client = { update: webhookUpdate, remove: webhookRemove };
 
 const toastSuccess = vi.fn();
 const toastError = vi.fn();
@@ -31,14 +26,13 @@ vi.mock('$lib/i18n', () => ({
 }));
 
 import WebhookList from './WebhookList.svelte';
-import type { RepositoryWebhook } from '$lib/api/webhooks';
+import type { Webhook } from '$lib/api/webhooks';
 
 const confirmMock = vi.fn(() => true);
 
-function makeHook(overrides: Partial<RepositoryWebhook> = {}): RepositoryWebhook {
+function makeHook(overrides: Partial<Webhook> = {}): Webhook {
   return {
     id: 1,
-    repo_id: 10,
     url: 'https://hooks.example/cb',
     content_type: 'json',
     secret: null,
@@ -53,8 +47,8 @@ function makeHook(overrides: Partial<RepositoryWebhook> = {}): RepositoryWebhook
 function renderList(overrides: Record<string, unknown> = {}) {
   const onChanged = vi.fn().mockResolvedValue(undefined);
   const props = {
-    owner: 'alice',
-    repo: 'demo',
+    client,
+    historyBase: '/alice/demo/settings/webhooks',
     hooks: [makeHook()],
     onChanged,
     ...overrides,
@@ -90,6 +84,17 @@ describe('WebhookList.svelte', () => {
     expect(screen.getByText('push, issue')).toBeInTheDocument();
   });
 
+  it('uses the supplied delivery history route', () => {
+    renderList({ historyBase: '/admin/webhooks/system' });
+    expect(screen.getByRole('link', { name: 'settings.webhooks.delivery_history' }))
+      .toHaveAttribute('href', '/admin/webhooks/system/1/deliveries');
+  });
+
+  it('omits the delivery history link when the list has no history route', () => {
+    renderList({ historyBase: undefined });
+    expect(screen.queryByRole('link', { name: 'settings.webhooks.delivery_history' })).toBeNull();
+  });
+
   it('toggles a webhook through the API, toasting success and refreshing', async () => {
     const { onChanged } = renderList();
 
@@ -98,7 +103,7 @@ describe('WebhookList.svelte', () => {
 
     await fireEvent.change(checkbox, { target: { checked: false } });
     await waitFor(() =>
-      expect(webhookUpdate).toHaveBeenCalledWith('alice', 'demo', 1, { active: false })
+      expect(webhookUpdate).toHaveBeenCalledWith(1, { active: false })
     );
     expect(toastSuccess).toHaveBeenCalledWith('Webhook updated.');
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
@@ -110,7 +115,7 @@ describe('WebhookList.svelte', () => {
 
     await fireEvent.click(screen.getByText('common.delete'));
     expect(confirmMock).toHaveBeenCalled();
-    await waitFor(() => expect(webhookRemove).toHaveBeenCalledWith('alice', 'demo', 1));
+    await waitFor(() => expect(webhookRemove).toHaveBeenCalledWith(1));
     await waitFor(() => expect(onChanged).toHaveBeenCalledTimes(1));
     expect(toastSuccess).toHaveBeenCalledWith('Webhook deleted.');
   });

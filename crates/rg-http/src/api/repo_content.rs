@@ -228,7 +228,7 @@ pub(crate) fn validate_owner_repo(owner: &str, repo: &str) -> Result<(), AppErro
 /// If the database row exists but the directory is gone, that is a storage
 /// inconsistency on the server, not a missing resource for the caller: answer
 /// with a sanitised 500 and keep the filesystem path in the server log only.
-fn existing_repo_path(
+pub(crate) fn existing_repo_path(
     state: &AppState,
     owner: &str,
     repo: &str,
@@ -673,7 +673,7 @@ pub struct DeleteBranchQuery {
 }
 
 /// Turn a refused branch delete into the REST error, with a stable `reason`.
-fn delete_branch_error(error: rg_core::repo::branch::DeleteBranchError) -> AppError {
+pub(crate) fn delete_branch_error(error: rg_core::repo::branch::DeleteBranchError) -> AppError {
     use rg_core::repo::branch::DeleteBranchError as E;
     match error {
         E::InvalidName(message) => AppError::bad_request(message),

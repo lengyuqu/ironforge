@@ -1,9 +1,12 @@
-//! Gitea-compatible Markdown issue and pull-request template discovery.
+//! Gitea-compatible issue and pull-request template discovery.
 
 use crate::error::{CoreError, CoreResult};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
+
+mod form;
+pub use form::{read_issue_form, FormAnswer, FormAnswerError, IssueForm};
 
 const MAX_TEMPLATE_SIZE: usize = 1024 * 1024;
 
@@ -49,6 +52,8 @@ pub struct IssueTemplate {
     pub git_ref: String,
     pub content: String,
     pub file_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub form: Option<IssueForm>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
@@ -107,16 +112,31 @@ pub fn discover_issue_templates(
 
     for directory in ISSUE_TEMPLATE_DIRS {
         for filename in list_directory(repository_path, &commit_ref, directory)? {
-            if !filename.to_ascii_lowercase().ends_with(".md") {
+            let lower = filename.to_ascii_lowercase();
+            let is_markdown = lower.ends_with(".md");
+            if !is_markdown && !form::is_form_filename(&lower) {
                 continue;
             }
             let path = format!("{directory}/{filename}");
-            match read_text_blob(repository_path, &commit_ref, &path)
-                .and_then(|content| parse_markdown_template(&path, &content))
-            {
+            let template = if is_markdown {
+                read_text_blob(repository_path, &commit_ref, &path)
+                    .and_then(|content| parse_markdown_template(&path, &content))
+            } else {
+                form::read_form_at(repository_path, &commit_ref, &path)
+                    .and_then(|template| template.context("template disappeared while reading"))
+            };
+            match template {
                 Ok(template) => discovery.templates.push(template),
                 Err(error) => discovery.errors.push((path, error.to_string())),
             }
+        }
+    }
+
+    for path in form::SINGLE_FORMS {
+        match form::read_form_at(repository_path, &commit_ref, path) {
+            Ok(Some(template)) => discovery.templates.push(template),
+            Ok(None) => {}
+            Err(error) => discovery.errors.push((path.to_string(), error.to_string())),
         }
     }
 
@@ -266,6 +286,7 @@ fn parse_markdown_template(path: &str, source: &str) -> Result<IssueTemplate> {
         git_ref: front_matter.git_ref,
         content: body.to_string(),
         file_name: path.to_string(),
+        form: None,
     })
 }
 
