@@ -13,6 +13,7 @@
   import IssueMilestonePanel from '$lib/components/issues/IssueMilestonePanel.svelte';
   import IssueTimePanel from '$lib/components/issues/IssueTimePanel.svelte';
   import IssueHeader from '$lib/components/issues/IssueHeader.svelte';
+  import IssueLabelsEditor from '$lib/components/issues/IssueLabelsEditor.svelte';
   import IssueCommentForm from '$lib/components/issues/IssueCommentForm.svelte';
 
   const t = createT();
@@ -109,6 +110,10 @@
 {:else if issue}
   <div class="issue-detail">
     <IssueHeader {issue} />
+
+    {#key `${owner}/${repo}/${number}`}
+      <IssueLabelsEditor {owner} {repo} {number} onSaved={(labels) => { if (issue) issue.labels = labels; }} />
+    {/key}
 
     <AssigneesPanel {owner} {repo} issueNumber={number} />
 

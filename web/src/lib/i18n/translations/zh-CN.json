@@ -745,6 +745,8 @@
     }
   },
   "issues": {
+    "edit_labels": "编辑标签",
+    "labels_changed": "议题标签已更新，请重新打开编辑器以加载最新标签。",
     "milestones": {
       "back": "返回议题",
       "filters": "里程碑状态",

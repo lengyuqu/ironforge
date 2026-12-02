@@ -745,6 +745,8 @@
     }
   },
   "issues": {
+    "edit_labels": "Edit labels",
+    "labels_changed": "The issue labels have changed. Close and reopen the editor to load the latest labels.",
     "milestones": {
       "back": "Back to issues",
       "filters": "Milestone status",
