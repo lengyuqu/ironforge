@@ -1,3 +1,4 @@
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
 
 pub use rg_db;
@@ -43,6 +44,46 @@ impl rg_core::ci::CiTrigger for NoopCiEngine {
 /// Editing a migration changes the key, so a stale schema cannot be picked up.
 static MIGRATED_TEMPLATE: tokio::sync::OnceCell<std::path::PathBuf> =
     tokio::sync::OnceCell::const_new();
+
+// The repository permission cache in rg-core is process-global and keyed by
+// repository/user ids. Grouped HTTP test targets each open a fresh SQLite copy,
+// so ordinary AUTOINCREMENT ids would repeat across source modules and let one
+// fixture's cache entries affect another. Reserve a disjoint repository-id
+// range per SQLite fixture only in those grouped targets. Backend tests keep
+// their real database ids, and production auth/cache behavior is unchanged.
+static NEXT_GROUPED_SQLITE_REPO_ID_RANGE: AtomicI64 = AtomicI64::new(1_000_000_000_000);
+const GROUPED_HTTP_TEST_TARGETS: &[&str] = &[
+    "http_accounts",
+    "http_admin",
+    "http_ai",
+    "http_ci",
+    "http_git",
+    "http_issues",
+    "http_packages",
+    "http_prs",
+    "http_orgs",
+    "http_repositories",
+    "http_platform",
+];
+
+async fn reserve_grouped_sqlite_repo_id_range(db: &rg_db::DatabaseConnection) {
+    if !GROUPED_HTTP_TEST_TARGETS.contains(&env!("CARGO_CRATE_NAME")) {
+        return;
+    }
+
+    use rg_db::sea_orm::ConnectionTrait;
+
+    const RANGE_SIZE: i64 = 1_000_000;
+    let first_id = NEXT_GROUPED_SQLITE_REPO_ID_RANGE.fetch_add(RANGE_SIZE, Ordering::Relaxed);
+    db.execute_unprepared("DELETE FROM sqlite_sequence WHERE name = 'repositories'")
+        .await
+        .expect("clear copied SQLite repository sequence");
+    db.execute_unprepared(&format!(
+        "INSERT INTO sqlite_sequence (name, seq) VALUES ('repositories', {first_id})"
+    ))
+    .await
+    .expect("reserve grouped SQLite repository ID range");
+}
 
 /// Hash of everything under `rg-db/src` (paths and contents, sorted): the schema
 /// is defined there, so any change to it yields a new template.
@@ -151,6 +192,7 @@ pub async fn setup_test_db() -> (rg_db::DatabaseConnection, tempfile::TempDir) {
     let db = rg_db::connect_with_pool(&db_url, 5, 60, 2)
         .await
         .expect("failed to connect");
+    reserve_grouped_sqlite_repo_id_range(&db).await;
     (db, dir)
 }
 

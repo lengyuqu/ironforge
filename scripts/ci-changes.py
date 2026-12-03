@@ -10,6 +10,7 @@ only. Prints `key=value` lines (also appended to $GITHUB_OUTPUT when set):
   db_smoke       true  -> the PostgreSQL / MySQL smoke jobs run
   git_protocol   true  -> the real Git client protocol matrix runs
   deploy         true  -> the Docker compose check runs
+  http_contracts true  -> rg-http's bounded `http_contracts` target runs
   packages       cargo test arguments when full is false: "-p a -p b", or
                  "--workspace --exclude rg-http"; empty when full is true
   reason         one line saying why
@@ -27,10 +28,10 @@ Rules (see classify()):
     that depends on them, found from the Cargo manifests (no hard-coded
     graph). Cargo.toml / Cargo.lock, .github/, scripts/, deploy/ and any file
     not recognised -> every crate's tests.
-  * rg-http holds the heaviest integration suite (about 13 of the 24 minutes of
-    a full Rust job), so a pull request runs it only when a file of rg-http
-    itself changed. When it is merely downstream of the change it is left out
-    and a notice says so; start the workflow by hand to run it.
+  * rg-http holds the heaviest integration suite. A scoped pull request runs
+    the entire suite when rg-http itself changes. When rg-core or rg-db changes it
+    runs the bounded `http_contracts` target; other downstream changes leave
+    rg-http out and a notice says so.
 
 Usage:
   ci-changes.py --event pull_request --base origin/main      # real run
@@ -49,7 +50,8 @@ except ImportError:  # Python < 3.11: fall back to `cargo metadata`
     tomllib = None
 
 # The crate with the heavy integration suite: tested on a pull request only when
-# its own files changed.
+# its own files changed. rg-core/rg-db changes also select the bounded contract
+# target, without building rg-http's other integration binaries.
 HEAVY_CRATE = "rg-http"
 # Crates that hold the database code: a change there also runs the PostgreSQL and
 # MySQL smoke jobs.
@@ -162,7 +164,7 @@ def full(reason):
     return {
         "full": True, "rust": True, "frontend": True, "db_smoke": True,
         "git_protocol": True, "deploy": True, "packages": [], "workspace_wide": False,
-        "skipped_heavy": False, "reason": reason,
+        "http_contracts": False, "skipped_heavy": False, "reason": reason,
     }
 
 
@@ -197,6 +199,7 @@ def classify(files, graph):
             wide = True
     affected = set(graph) if wide else reverse_closure(graph, crates)
     heavy_changed = HEAVY_CRATE in crates
+    http_contracts = bool(crates & DB_CRATES) and not heavy_changed
     tested = sorted(affected - (set() if heavy_changed else {HEAVY_CRATE}))
     skipped_heavy = HEAVY_CRATE in affected and not heavy_changed
     if not affected:
@@ -218,7 +221,10 @@ def classify(files, graph):
     if affected:
         parts.append("test " + ", ".join(tested))
     if skipped_heavy:
-        parts.append(f"{HEAVY_CRATE} integration tests NOT run (start the workflow by hand to run them)")
+        if http_contracts:
+            parts.append(f"{HEAVY_CRATE} full integration suite NOT run (bounded http_contracts target selected)")
+        else:
+            parts.append(f"{HEAVY_CRATE} integration tests NOT run (start the workflow by hand to run them)")
     return {
         "full": False,
         "rust": bool(affected),
@@ -226,6 +232,7 @@ def classify(files, graph):
         "db_smoke": bool(crates & DB_CRATES) or cargo_files,
         "git_protocol": "rg-cli" in affected,
         "deploy": deploy,
+        "http_contracts": http_contracts,
         "packages": packages,
         "workspace_wide": wide,
         "skipped_heavy": skipped_heavy,
@@ -263,6 +270,7 @@ def render(result):
         f"db_smoke={flag(result['db_smoke'])}",
         f"git_protocol={flag(result['git_protocol'])}",
         f"deploy={flag(result['deploy'])}",
+        f"http_contracts={flag(result['http_contracts'])}",
         "packages=" + " ".join(result["packages"]),
         "reason=" + result["reason"].replace("\n", " "),
     ]
@@ -287,21 +295,24 @@ def self_test(root):
         (["web/src/a.svelte"], dict(full=False, rust=False, frontend=True, packages=[])),
         (["web/src/a.svelte", "CLAUDE.md"], dict(full=False, rust=False, frontend=True, packages=[])),
         # rg-http itself changed: its integration suite runs
-        (["crates/rg-http/src/lib.rs"], dict(full=False, rust=True, packages=["-p", "rg-cli", "-p", "rg-http"],
+        (["crates/rg-http/src/lib.rs"], dict(full=False, rust=True, packages=["-p", "rg-ci", "-p", "rg-cli", "-p", "rg-http"],
                                             skipped_heavy=False)),
         # rg-mcp feeds rg-http, but rg-http's own files did not change: left out
-        (["crates/rg-mcp/src/lib.rs"], dict(full=False, rust=True, packages=["-p", "rg-cli", "-p", "rg-mcp"],
+        (["crates/rg-mcp/src/lib.rs"], dict(full=False, rust=True, packages=["-p", "rg-ci", "-p", "rg-cli", "-p", "rg-mcp"],
                                            skipped_heavy=True)),
         (["crates/rg-ssh/src/lib.rs"], dict(full=False, rust=True, packages=["-p", "rg-cli", "-p", "rg-ssh"],
-                                           skipped_heavy=False)),
-        (["crates/rg-runner/src/main.rs"], dict(full=False, rust=True, packages=["-p", "rg-runner"])),
+                                           http_contracts=False, skipped_heavy=False)),
+        (["crates/rg-runner/src/main.rs"], dict(full=False, rust=True, packages=["-p", "rg-cli", "-p", "rg-runner"])),
         (["crates/rg-ci-isolation/src/lib.rs"], dict(full=False, rust=True, packages=[
-            "-p", "rg-ci", "-p", "rg-ci-isolation", "-p", "rg-cli", "-p", "rg-runner"], skipped_heavy=False)),
+            "-p", "rg-ci", "-p", "rg-ci-isolation", "-p", "rg-cli", "-p", "rg-core",
+            "-p", "rg-db", "-p", "rg-runner", "-p", "rg-ssh"], skipped_heavy=True)),
         (["crates/rg-http/README.md"], dict(full=False, rust=True)),
-        # core crates: everything downstream, minus rg-http, plus the database smoke jobs
+        # Core/database crates: downstream tests minus rg-http, plus DB smoke
+        # and the bounded rg-http HTTP contract target.
         (["crates/rg-core/src/lib.rs"], dict(full=False, rust=True, db_smoke=True, git_protocol=True,
-                                            skipped_heavy=True)),
-        (["crates/rg-db/src/migration/x.rs"], dict(full=False, rust=True, db_smoke=True)),
+                                            http_contracts=True, skipped_heavy=True)),
+        (["crates/rg-db/src/migration/x.rs"], dict(full=False, rust=True, db_smoke=True,
+                                                  http_contracts=True, skipped_heavy=True)),
         (["crates/rg-git/src/lib.rs"], dict(full=False, rust=True, db_smoke=False, git_protocol=True)),
         # workspace-wide files: every crate except rg-http
         (["Cargo.lock"], dict(full=False, rust=True, db_smoke=True, deploy=False,
@@ -317,7 +328,7 @@ def self_test(root):
         (["docs-only.md", "unknown.bin"], dict(full=False, rust=True)),
         # rg-http changed AND something workspace-wide: the whole workspace, heavy suite included
         (["crates/rg-http/src/lib.rs", "Cargo.lock"], dict(full=False, rust=True, packages=["--workspace"],
-                                                           skipped_heavy=False)),
+                                                           http_contracts=False, skipped_heavy=False)),
         ([], dict(full=False, rust=False, frontend=False, packages=[])),
     ]
     for files, expect in cases:
@@ -326,8 +337,12 @@ def self_test(root):
             assert got[key] == value, f"{files}: {key} = {got[key]!r}, expected {value!r}"
     # rg-cli is in a scoped set only through its dependencies, and so is the protocol matrix
     assert classify(["crates/rg-http/src/lib.rs"], graph)["git_protocol"] is True
+    assert classify(["crates/rg-http/src/lib.rs"], graph)["http_contracts"] is False
+    assert classify(["crates/rg-core/src/lib.rs", "Cargo.lock"], graph)["http_contracts"] is True
+    assert classify(["crates/rg-core/src/lib.rs", "crates/rg-http/src/lib.rs"], graph)["http_contracts"] is False
     assert full("x")["full"] is True and full("x")["packages"] == []
-    assert classify(["crates/rg-runner/src/main.rs"], graph)["git_protocol"] is False
+    assert full("x")["http_contracts"] is False
+    assert classify(["crates/rg-runner/src/main.rs"], graph)["git_protocol"] is True
     assert decide("push", None, root)["full"] is True
     assert decide("workflow_dispatch", None, root)["full"] is True
     assert decide("schedule", None, root)["full"] is True
@@ -359,8 +374,13 @@ def main():
     lines = render(result)
     print("\n".join(lines))
     if result.get("skipped_heavy"):
-        print(f"::notice::{HEAVY_CRATE} integration tests are not part of this run; "
-              "start the workflow by hand (workflow_dispatch) to run them")
+        if result.get("http_contracts"):
+            print(f"::notice::{HEAVY_CRATE} full integration suite is not part of this run; "
+                  "the bounded http_contracts target runs, or start the workflow by hand "
+                  "(workflow_dispatch) to run the full suite")
+        else:
+            print(f"::notice::{HEAVY_CRATE} integration tests are not part of this run; "
+                  "start the workflow by hand (workflow_dispatch) to run them")
     target = os.environ.get("GITHUB_OUTPUT")
     if target:
         with open(target, "a", encoding="utf-8") as fh:

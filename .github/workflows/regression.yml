@@ -21,11 +21,12 @@ name: Regression
 #     workspace and the tests of those crates and of the crates that depend on
 #     them (read from the Cargo manifests); Cargo.toml / Cargo.lock, .github/,
 #     scripts/, deploy/ or a file the script does not recognise -> every crate.
-#     The heavy rg-http integration suite is part of a pull request's run only
-#     when a file of rg-http itself changed; otherwise a notice says it was left
-#     out. If the script cannot work out the scope it says so (`::warning::`) and
-#     runs everything. Jobs the scope leaves out are skipped, not green-by-default
-#     steps.
+#     The full rg-http integration suite is part of a pull request's run only
+#     when a file of rg-http itself changed. Scoped rg-core / rg-db PRs also run
+#     the bounded `http_contracts` target; other downstream changes leave rg-http
+#     out and a notice says so. If the script cannot work out the scope it says so
+#     (`::warning::`) and runs everything. Jobs the scope leaves out are skipped,
+#     not green-by-default steps.
 #   * A new push to a pull request cancels that pull request's run that is still
 #     going (`concurrency`); runs of any other kind (push to main, schedule,
 #     manual) each get their own group and are never cancelled this way, so every
@@ -79,6 +80,7 @@ jobs:
       db_smoke: ${{ steps.scope.outputs.db_smoke }}
       git_protocol: ${{ steps.scope.outputs.git_protocol }}
       deploy: ${{ steps.scope.outputs.deploy }}
+      http_contracts: ${{ steps.scope.outputs.http_contracts }}
       packages: ${{ steps.scope.outputs.packages }}
     steps:
       - name: Checkout (full history, to find the merge base)
@@ -110,6 +112,7 @@ jobs:
               echo "db_smoke=true"
               echo "git_protocol=true"
               echo "deploy=true"
+              echo "http_contracts=false"
               echo "packages="
             } >> "$GITHUB_OUTPUT"
           fi
@@ -235,6 +238,12 @@ jobs:
         run: |
           db_path="${RUNNER_TEMP}/ironforge-ci-migration.db"
           cargo run -p rg-cli -- migrate --db-url "sqlite://${db_path}?mode=rwc"
+
+      # This focused target restores critical HTTP integration coverage for
+      # rg-core / rg-db changes without building the rest of rg-http's binaries.
+      - name: Run scoped HTTP contract tests
+        if: ${{ needs.changes.outputs.http_contracts == 'true' }}
+        run: cargo nextest run -p rg-http --test http_contracts --no-fail-fast --status-level fail
 
   security-audit:
     name: Security audit
