@@ -448,8 +448,9 @@ async fn load_tls_config(
     // Name the crypto provider instead of relying on a process-wide default:
     // `ring` and `aws-lc-rs` are both compiled in (the SSH stack brings the
     // latter), so rustls cannot choose one itself and `ServerConfig::builder()`
-    // panics on the first call.
-    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    // panics on the first call. `ring::default_provider` is deprecated because
+    // it has no post-quantum key exchange; the HTTPS listener uses aws-lc-rs.
+    let provider = Arc::new(tokio_rustls::rustls::crypto::aws_lc_rs::default_provider());
     let server_config = ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .context("failed to select TLS protocol versions")?

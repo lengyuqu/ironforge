@@ -146,7 +146,7 @@ cargo test -p <crate>      # 单 crate
 | jsonwebtoken | 12.0.0 | `rust_crypto`；密钥构造返回 `Result`（空密钥被拒） |
 | ed25519-dalek / curve25519-dalek | 3.0.0 / 5.1.0 | OIDC 与 SSH 共用的 Ed25519 依赖链 |
 | argon2 / password-hash | 0.5 / 0.5 | |
-| lettre | 0.11.24 | rustls |
+| lettre | 0.11.26 | rustls |
 | utoipa | 5 | Swagger UI 已 vendored |
 | clap / reqwest | 4 / 0.12 | |
 
