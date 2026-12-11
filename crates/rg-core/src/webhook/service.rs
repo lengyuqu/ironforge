@@ -828,7 +828,7 @@ async fn deliver(
         Channel::Ironforge | Channel::Gitea | Channel::Gogs
     ) {
         if let Some(secret) = target.secret {
-            use hmac::{Hmac, Mac};
+            use hmac::{Hmac, KeyInit, Mac};
             let mut mac = Hmac::<sha2::Sha256>::new_from_slice(secret.as_bytes())
                 .context("HMAC init failed")?;
             mac.update(request.body.as_bytes());

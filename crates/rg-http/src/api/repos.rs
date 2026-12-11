@@ -638,7 +638,7 @@ async fn update_repo_settings_inner(
             let locked = repository::Entity::update_many()
                 .col_expr(
                     repository::Column::Id,
-                    sea_orm::sea_query::Expr::col(repository::Column::Id).into(),
+                    sea_orm::sea_query::Expr::col(repository::Column::Id),
                 )
                 .filter(repository::Column::Id.eq(repo.id))
                 .filter(repository::Column::DeletedAt.is_null())

@@ -78,7 +78,7 @@ fn fingerprint(method: &Method, target: &str, dry_run: &str, body: &[u8]) -> Str
     hasher.update(dry_run.as_bytes());
     hasher.update(b"\n");
     hasher.update(body);
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 fn is_write(method: &Method) -> bool {

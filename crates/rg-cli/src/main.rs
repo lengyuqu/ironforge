@@ -683,7 +683,7 @@ async fn backup_sqlite_db(db_url: &str, output: &PathBuf, force: bool) -> anyhow
         .ok_or_else(|| anyhow::anyhow!("backup output path is not valid UTF-8"))?;
 
     use rg_db::sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         DatabaseBackend::Sqlite,
         "VACUUM INTO ?",
         [output_str.into()],
@@ -844,7 +844,7 @@ async fn verify_sqlite_file(path: &std::path::Path) -> anyhow::Result<()> {
             .await
             .context("the database file in the backup cannot be opened")?;
         let rows = db
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "PRAGMA integrity_check".to_string(),
             ))
@@ -861,7 +861,7 @@ async fn verify_sqlite_file(path: &std::path::Path) -> anyhow::Result<()> {
             );
         }
         let recorded = db
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "SELECT version FROM seaql_migrations".to_string(),
             ))
@@ -1208,7 +1208,7 @@ async fn quiesce_restored_database(db_url: &str) -> anyhow::Result<QuiesceReport
         let db = &db;
         async move {
             let rows = db
-                .query_all(Statement::from_string(
+                .query_all_raw(Statement::from_string(
                     DatabaseBackend::Sqlite,
                     format!("SELECT 1 FROM sqlite_master WHERE type='table' AND name='{name}'"),
                 ))
@@ -1221,7 +1221,7 @@ async fn quiesce_restored_database(db_url: &str) -> anyhow::Result<QuiesceReport
 
     if has_table("agent_sessions").await? {
         report.sessions_ended = db
-            .execute(sql(format!(
+            .execute_raw(sql(format!(
                 "UPDATE agent_sessions SET ended_at = '{now}' WHERE ended_at IS NULL"
             )))
             .await
@@ -1230,14 +1230,14 @@ async fn quiesce_restored_database(db_url: &str) -> anyhow::Result<QuiesceReport
     }
     if has_table("password_reset_tokens").await? {
         report.reset_tokens_deleted = db
-            .execute(sql("DELETE FROM password_reset_tokens".to_string()))
+            .execute_raw(sql("DELETE FROM password_reset_tokens".to_string()))
             .await
             .context("deleting password-reset tokens")?
             .rows_affected();
     }
     if has_table("background_jobs").await? {
         report.jobs_abandoned = db
-            .execute(sql(format!(
+            .execute_raw(sql(format!(
                 "UPDATE background_jobs SET status = 'dead', locked_by = NULL, locked_at = NULL, \
                  last_error = 'abandoned at restore: may already have been delivered', \
                  updated_at = '{now}' \
@@ -1253,7 +1253,7 @@ async fn quiesce_restored_database(db_url: &str) -> anyhow::Result<QuiesceReport
         // instance already did, including deploy jobs. Same statements as
         // deploy/post-restore-quiesce.sql (a test keeps them in step).
         report.pipelines_cancelled = db
-            .execute(sql(
+            .execute_raw(sql(
                 "UPDATE pipelines SET status = 'canceled', finished_at = CURRENT_TIMESTAMP \
                  WHERE status IN ('pending','running')"
                     .to_string(),
@@ -1263,7 +1263,7 @@ async fn quiesce_restored_database(db_url: &str) -> anyhow::Result<QuiesceReport
             .rows_affected();
         for table in ["pipeline_stages", "pipeline_jobs"] {
             if has_table(table).await? {
-                db.execute(sql(format!(
+                db.execute_raw(sql(format!(
                     "UPDATE {table} SET status = 'failed', finished_at = CURRENT_TIMESTAMP \
                      WHERE status IN ('pending','running')"
                 )))
@@ -1274,7 +1274,7 @@ async fn quiesce_restored_database(db_url: &str) -> anyhow::Result<QuiesceReport
     }
     if has_table("access_tokens").await? {
         let rows = db
-            .query_all(sql("SELECT COUNT(*) FROM access_tokens".to_string()))
+            .query_all_raw(sql("SELECT COUNT(*) FROM access_tokens".to_string()))
             .await?;
         report.access_tokens_restored = rows
             .first()
@@ -3177,7 +3177,7 @@ mod backup_verify_tests {
         let db = rg_db::connect(&url).await.unwrap();
         {
             use rg_db::sea_orm::{ConnectionTrait, DatabaseBackend, Statement};
-            db.execute(Statement::from_string(
+            db.execute_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "INSERT INTO seaql_migrations (version, applied_at) VALUES ('m29990101_000001_future', 0)"
                     .to_string(),
@@ -3185,7 +3185,7 @@ mod backup_verify_tests {
             .await
             .unwrap();
             // Fold the write-ahead log into the file: a backup is one plain file.
-            db.execute(Statement::from_string(
+            db.execute_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "PRAGMA wal_checkpoint(TRUNCATE)".to_string(),
             ))
@@ -3460,7 +3460,7 @@ mod backup_verify_tests {
                 "SELECT COUNT(*) FROM password_reset_tokens",
             ] {
                 let rows = db
-                    .query_all(Statement::from_string(
+                    .query_all_raw(Statement::from_string(
                         DatabaseBackend::Sqlite,
                         q.to_string(),
                     ))

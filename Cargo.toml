@@ -26,13 +26,13 @@ homepage = "https://github.com/lengyuqu/ironforge"
 # HTTP
 axum = { version = "0.8", features = ["ws", "macros", "multipart"] }
 tower = "0.5"
-tower-http = { version = "0.6", features = ["cors", "trace", "fs", "limit"] }
+tower-http = { version = "0.7", features = ["cors", "trace", "fs", "limit"] }
 
 # API documentation
-utoipa = { version = "5", features = ["chrono"] }
+utoipa = { version = "6", features = ["chrono"] }
 
 # SSH
-russh = "0.65"
+russh = "0.66"
 
 # Database — SeaORM's default features already bundle all three sqlx backends
 # (sqlite + postgres + mysql) plus with-chrono/with-uuid, so IronForge can select
@@ -40,7 +40,7 @@ russh = "0.65"
 # Database — keep SeaORM default features (with-chrono/with-uuid/…) and enable
 # all three sqlx backends so the backend is chosen at runtime via the
 # `database_url` scheme (sqlite:// / postgres:// / mysql://).
-sea-orm = { version = "1.1", features = ["sqlx-sqlite", "sqlx-postgres", "sqlx-mysql", "runtime-tokio-rustls", "macros"] }
+sea-orm = { version = "2.0", features = ["sqlx-sqlite", "sqlx-postgres", "sqlx-mysql", "runtime-tokio-rustls", "macros"] }
 
 # CLI
 clap = { version = "4", features = ["derive"] }
@@ -52,7 +52,7 @@ futures = "0.3"
 # Serialization
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-serde-saphyr = "2"
+serde-saphyr = "3"
 
 # Logging
 tracing = "0.1"
@@ -63,39 +63,39 @@ anyhow = "1"
 thiserror = "2"
 
 # Auth
-argon2 = "0.5"
+argon2 = "0.6"
 jsonwebtoken = { version = "=12.0.0", features = ["rust_crypto"] }
-password-hash = "0.5"
-rand_core = "0.6"
+password-hash = "0.6"
+rand_core = "0.10"
 
-# HTTP client
-reqwest = { version = "0.12", features = ["json"] }
+# HTTP client. `query` and `form` were default in 0.12 and are opt-in in 0.13.
+reqwest = { version = "0.13", features = ["json", "query", "form"] }
 
 # Email
 lettre = { version = "0.11", default-features = false, features = ["tokio1-rustls-tls", "builder", "hostname", "smtp-transport"] }
 
 # Crypto
-hmac = "0.12"
-sha2 = "0.10"
+hmac = "0.13"
+sha2 = "0.11"
 hex = "0.4"
-base64 = "0.22"
-aes-gcm = "0.10"
+base64 = "0.23"
+aes-gcm = "0.11"
 ed25519-dalek = { version = "3.0", features = ["pkcs8", "pem"] }
 
 # TOTP / 2FA
-totp-rs = { version = "5", features = ["gen_secret", "otpauth"] }
-qrcode = "0.14"
-rand = "0.8"
+totp-rs = { version = "6", features = ["gen_secret", "otpauth"] }
+qrcode = "0.15"
+rand = "0.10"
 
 # LDAP
-ldap3 = { version = "0.11", features = ["tls"] }
+ldap3 = { version = "0.12", features = ["tls"] }
 
 # TLS
 tokio-rustls = "0.26"
-axum-server = { version = "0.8", features = ["tls-rustls"] }
+axum-server = { version = "0.9", features = ["tls-rustls"] }
 
 # Config
-toml = "0.8"
+toml = "1"
 
 # Log rotation
 tracing-appender = "0.2"
@@ -140,7 +140,8 @@ uuid = { version = "1", features = ["v4", "serde"] }
 home = "0.5"
 
 # DB migration
-sea-orm-migration = { version = "1.1", features = ["sqlx-sqlite", "sqlx-postgres", "sqlx-mysql", "runtime-tokio-rustls"] }
+# `cli` is on by default in 2.0 and pulls sea-orm-cli into the server build.
+sea-orm-migration = { version = "2.0", default-features = false, features = ["sqlx-sqlite", "sqlx-postgres", "sqlx-mysql", "runtime-tokio-rustls"] }
 
 # rg-http alone has ~70 integration-test files, each linked into its own debug
 # binary. With full debug info those were ~170 MB apiece, and linking them all
@@ -151,7 +152,7 @@ sea-orm-migration = { version = "1.1", features = ["sqlx-sqlite", "sqlx-postgres
 debug = "line-tables-only"
 
 # Optimize the HTTP password hashing dependency in development and tests.
-[profile.dev.package."argon2:0.5.3"]
+[profile.dev.package."argon2:0.6.0"]
 opt-level = 3
 
 [profile.release]

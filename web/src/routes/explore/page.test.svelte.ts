@@ -72,10 +72,10 @@ describe('/explore/+page.svelte', () => {
     expect(screen.getByText('2 / 3')).toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole('button', { name: /explore\.next/ }));
-    expect(gotoMock).toHaveBeenCalledWith('/explore?page=3', { keepFocus: true });
+    expect(gotoMock).toHaveBeenCalledWith('/explore?page=3', { reset: false });
 
     await fireEvent.click(screen.getByRole('button', { name: /explore\.prev/ }));
-    expect(gotoMock).toHaveBeenCalledWith('/explore', { keepFocus: true });
+    expect(gotoMock).toHaveBeenCalledWith('/explore', { reset: false });
   });
 
   it('redirects back to /explore when an out-of-range page returns empty data', async () => {
@@ -90,8 +90,7 @@ describe('/explore/+page.svelte', () => {
     await waitFor(() =>
       expect(gotoMock).toHaveBeenCalledWith('/explore', {
         replaceState: true,
-        keepFocus: true,
-        noScroll: true,
+        reset: false,
       }),
     );
   });

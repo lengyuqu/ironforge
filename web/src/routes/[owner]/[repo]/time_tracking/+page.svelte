@@ -68,7 +68,7 @@
 
   function selectIssue(issue: number) {
     if (issue === number) return;
-    void goto(buildQueryHref(page.url, { issue, page: null }), { keepFocus: true });
+    void goto(buildQueryHref(page.url, { issue, page: null }), { reset: false });
   }
 
   function openIssue(event: SubmitEvent & { currentTarget: HTMLFormElement }) {

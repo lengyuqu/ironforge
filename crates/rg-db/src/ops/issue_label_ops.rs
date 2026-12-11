@@ -102,7 +102,7 @@ pub async fn find_issues_with_all_labels(
     );
     let backend = db.get_database_backend();
     let total: i64 = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             backend,
             crate::prepare_sql(backend, &count_sql),
             [],
@@ -118,7 +118,7 @@ pub async fn find_issues_with_all_labels(
         where_clause, label_ids.len(), limit, offset
     );
     let rows = db
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             backend,
             crate::prepare_sql(backend, &sql),
             [],

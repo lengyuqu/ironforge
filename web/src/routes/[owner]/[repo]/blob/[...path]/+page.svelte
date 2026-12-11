@@ -79,21 +79,21 @@
     event.preventDefault();
     const anchor = event.shiftKey ? selectedLines?.start ?? line : line;
     const hash = buildFileLineHash({ start: Math.min(anchor, line), end: Math.max(anchor, line) });
-    void goto(`${page.url.pathname}${page.url.search}${hash}`, { noScroll: true, keepFocus: true });
+    void goto(`${page.url.pathname}${page.url.search}${hash}`, { reset: false });
   }
 
   function toggleView() {
     preferredView = viewMode === 'rendered' ? 'source' : 'rendered';
     if (preferredView === 'rendered' && selectedLines) {
-      void goto(`${page.url.pathname}${page.url.search}`, { replaceState: true, noScroll: true, keepFocus: true });
+      void goto(`${page.url.pathname}${page.url.search}`, { replaceState: true, reset: false });
     }
   }
 
   function toggleBlame() {
-    const url = new URL(page.url);
+    const url = new URL(page.url.href);
     if (blameMode) url.searchParams.delete('blame');
     else url.searchParams.set('blame', '1');
-    goto(`${url.pathname}${url.search}`, { replaceState: true, noScroll: true, keepFocus: true });
+    goto(`${url.pathname}${url.search}`, { replaceState: true, reset: false });
   }
 
   function handleDeleted() {

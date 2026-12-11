@@ -222,7 +222,7 @@ pub async fn find_symbols(
     params.push(Value::from(limit as i64));
 
     let rows = db
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             backend,
             rg_db::prepare_sql(backend, &sql),
             params,
@@ -282,7 +282,7 @@ async fn commit_stats_of(
 ) -> CoreResult<CommitStats> {
     let backend = db.get_database_backend();
     let row = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             backend,
             rg_db::prepare_sql(
                 backend,
@@ -391,7 +391,7 @@ mod tests {
         // `symbol_commits.repo_id` references `repositories.id`, so the parent
         // rows must exist; nothing else about a repository matters here.
         seed_repository(db, REPO).await;
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             backend,
             "INSERT INTO symbol_commits (id, repo_id, commit_sha, created_at) VALUES (?, ?, ?, ?)",
             [
@@ -412,7 +412,7 @@ mod tests {
             ("index_like", "const", "c.rs", 12, 12),
         ];
         for (name, kind, path, start, end) in rows {
-            db.execute(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 backend,
                 "INSERT INTO symbol_definitions \
                  (repo_id, commit_id, path, name, kind, start_line, end_line, signature) \
@@ -585,7 +585,7 @@ mod tests {
 
     /// Overwrite the counters of the seeded commit row (id 1).
     async fn set_stats(db: &DatabaseConnection, total: i32, failed: i32, truncated: i32) {
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             db.get_database_backend(),
             "UPDATE symbol_commits SET files_total = ?, files_failed = ?, \
              files_truncated = ? WHERE id = 1",

@@ -226,7 +226,7 @@ mod tests {
     }
 
     async fn exec(db: &DatabaseConnection, sql: &str) {
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             DatabaseBackend::Sqlite,
             sql.to_string(),
         ))

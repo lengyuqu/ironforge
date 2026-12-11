@@ -7,8 +7,8 @@ use rg_db::{
     ops::{repo_ops, scoped_webhook_ops as db_hooks},
 };
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseConnection, DbBackend, EntityTrait,
-    QueryFilter, QueryOrder, Set,
+    ActiveModelTrait, ColumnTrait, DatabaseConnection, DbBackend, EntityTrait, QueryFilter,
+    QueryOrder, Set,
 };
 use serde_json::{json, Value};
 

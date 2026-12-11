@@ -1,12 +1,9 @@
 //! AES-256-GCM encryption utilities for sensitive data at rest.
 
 use crate::error::{CoreError, CoreResult};
-use aes_gcm::{
-    aead::{Aead, OsRng},
-    Aes256Gcm, Key, KeyInit, Nonce,
-};
+use aes_gcm::{aead::Aead, Aes256Gcm, Key, KeyInit, Nonce};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 
 pub fn derive_key(secret: &str) -> [u8; 32] {
@@ -23,7 +20,7 @@ pub fn encrypt(plaintext: &str, key: &[u8; 32]) -> CoreResult<String> {
     // array conversions below are the replacement (both sides are fixed-size).
     let cipher = Aes256Gcm::new(&Key::<Aes256Gcm>::from(*key));
     let mut nonce_bytes = [0u8; 12];
-    OsRng.fill_bytes(&mut nonce_bytes);
+    rand::rng().fill_bytes(&mut nonce_bytes);
     let nonce = Nonce::from(nonce_bytes);
 
     let ciphertext = cipher

@@ -56,7 +56,7 @@ async fn hash_plaintext_tokens(manager: &SchemaManager<'_>) -> Result<(), DbErr>
     let backend = manager.get_database_backend();
 
     let rows = connection
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             backend,
             "SELECT id, token FROM runners".to_string(),
         ))

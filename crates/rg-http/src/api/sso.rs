@@ -141,7 +141,7 @@ fn verify_state_cookie(headers: &HeaderMap, name: &str, jwt_secret: &str) -> Opt
 /// can compute a valid signature for `value ‖ padding ‖ suffix` without
 /// knowing the secret. HMAC is the construction that closes this.
 fn sign_cookie_value(value: &str, secret: &str) -> String {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
 
     let mut mac =
@@ -156,7 +156,7 @@ fn sign_cookie_value(value: &str, secret: &str) -> String {
 /// first differing byte, so repeated invalid attempts cannot be used as a
 /// timing oracle to recover the expected signature prefix.
 fn verify_cookie_signature(value: &str, sig: &str, secret: &str) -> bool {
-    use hmac::{Hmac, Mac};
+    use hmac::{Hmac, KeyInit, Mac};
     use sha2::Sha256;
 
     let Ok(expected) = hex::decode(sig) else {

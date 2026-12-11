@@ -272,7 +272,7 @@ mod tests {
 
     async fn count(db: &sea_orm::DatabaseConnection, sql: &str) -> i64 {
         let row = db
-            .query_one(Statement::from_string(db.get_database_backend(), sql))
+            .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .unwrap()
             .unwrap();
@@ -349,14 +349,14 @@ mod tests {
     async fn a_repository_may_have_only_one_push_target() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
         crate::migrations::Migrator::up(&db, None).await.unwrap();
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             db.get_database_backend(),
             "INSERT INTO users(id, username, email, password_hash, is_admin, is_active, created_at, updated_at) \
              VALUES(1, 'u', 'u@x.io', 'x', 0, 1, '2024-01-01 00:00:00', '2024-01-01 00:00:00')",
         ))
         .await
         .unwrap();
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             db.get_database_backend(),
             "INSERT INTO repositories(id, owner_id, name, is_private, default_branch, stars_count, forks_count, created_at, updated_at) \
              VALUES(1, 1, 'r', 0, 'main', 0, 0, '2024-01-01 00:00:00', '2024-01-01 00:00:00')",
@@ -371,14 +371,14 @@ mod tests {
                  '2026-11-23 00:00:00+00:00', '2026-11-23 00:00:00+00:00')"
             )
         };
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             db.get_database_backend(),
             insert("https://a.example/x.git"),
         ))
         .await
         .unwrap();
         assert!(
-            db.execute(Statement::from_string(
+            db.execute_raw(Statement::from_string(
                 db.get_database_backend(),
                 insert("https://b.example/x.git")
             ))

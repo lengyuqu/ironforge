@@ -111,7 +111,7 @@ mod tests {
             "SELECT COUNT(*) FROM pragma_table_info('sso_providers') WHERE name = '{column}'"
         );
         let row = db
-            .query_one(Statement::from_string(db.get_database_backend(), sql))
+            .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .unwrap()
             .unwrap();
@@ -142,7 +142,7 @@ mod tests {
 
         // An existing provider row must survive the migration untouched: a
         // nullable column addition must not require a backfill.
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             db.get_database_backend(),
             "INSERT INTO sso_providers (name, slug, provider_type, enabled, created_at, updated_at) \
              VALUES ('corp', 'corp', 'ldap', 1, '2026-01-01 00:00:00+00:00', '2026-01-01 00:00:00+00:00')",
@@ -150,7 +150,7 @@ mod tests {
         .await
         .unwrap();
         let row = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 db.get_database_backend(),
                 "SELECT ldap_group_base_dn, ldap_group_filter, ldap_group_team_org_id FROM sso_providers",
             ))

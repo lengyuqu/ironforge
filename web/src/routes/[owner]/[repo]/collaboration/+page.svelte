@@ -163,8 +163,7 @@
   function onFilterChange() {
     void goto(buildQueryHref(page.url, { status: statusFilter || null }), {
       replaceState: true,
-      keepFocus: true,
-      noScroll: true,
+      reset: false,
     });
   }
 

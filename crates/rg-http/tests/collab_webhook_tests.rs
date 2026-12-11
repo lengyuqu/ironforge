@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use axum::{extract::State, http::HeaderMap, routing::post, Router};
 use collab_common::{Env, Sess};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use reqwest::Method;
 use serde_json::{json, Value};
 use sha2::Sha256;

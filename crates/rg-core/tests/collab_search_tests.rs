@@ -12,7 +12,7 @@ use sea_orm::{ActiveModelTrait, ConnectionTrait, Database, DbBackend, Schema, Se
 #[tokio::test]
 async fn search_is_scoped_paginated_live_and_cursor_bound() {
     let db = Database::connect("sqlite::memory:").await.unwrap();
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DbBackend::Sqlite,
         "PRAGMA foreign_keys = OFF".to_string(),
     ))
@@ -27,7 +27,7 @@ async fn search_is_scoped_paginated_live_and_cursor_bound() {
         schema.create_table_from_entity(collab_message::Entity),
         schema.create_table_from_entity(collab_work_package::Entity),
     ] {
-        db.execute(db.get_database_backend().build(&table))
+        db.execute_raw(db.get_database_backend().build(&table))
             .await
             .unwrap();
     }

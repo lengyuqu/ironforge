@@ -69,7 +69,7 @@ impl MigrationTrait for Migration {
             ),
         ] {
             let rows = connection
-                .query_all(Statement::from_string(backend, sql))
+                .query_all_raw(Statement::from_string(backend, sql))
                 .await?;
             for row in rows {
                 let ns: i64 = row.try_get_by_index(0)?;

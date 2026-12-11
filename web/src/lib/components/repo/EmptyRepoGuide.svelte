@@ -1,7 +1,7 @@
 <script lang="ts">
   // Empty-repo setup guidance — shown when a repository has no commits.
   // Self-contained: computes the HTTP/SSH clone URLs and manages copy state.
-  import { browser } from '$app/environment';
+  import { browser } from '$app/env';
   import { buildSshCloneUrl, withBackendBase } from '$lib/api/_base.svelte';
   import { createT } from '$lib/i18n';
 

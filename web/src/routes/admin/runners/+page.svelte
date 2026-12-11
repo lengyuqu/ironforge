@@ -67,13 +67,13 @@
   function prevPage() {
     if (currentPage > 1) {
       const next = currentPage - 1;
-      void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
+      void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { reset: false });
     }
   }
 
   function nextPage() {
     if (currentPage < totalPages) {
-      void goto(buildQueryHref(page.url, { page: currentPage + 1 }), { keepFocus: true });
+      void goto(buildQueryHref(page.url, { page: currentPage + 1 }), { reset: false });
     }
   }
 </script>

@@ -46,7 +46,7 @@
       const result = await repos.forks(owner, repo, pageNumber, perPage, { signal: isCurrent.signal });
       if (!isCurrent()) return;
       if (pageNumber > result.pagination.total_pages) {
-        await goto(pageHref(result.pagination.total_pages), { replaceState: true, keepFocus: true });
+        await goto(pageHref(result.pagination.total_pages), { replaceState: true, reset: false });
         return;
       }
       forks = result.data;
@@ -97,7 +97,7 @@
       {/each}
     </ul>
     <Pagination {total} {perPage} page={request.pageNumber}
-      onPageChange={(next) => void goto(pageHref(next), { keepFocus: true })} />
+      onPageChange={(next) => void goto(pageHref(next), { reset: false })} />
   {/if}
 </section>
 

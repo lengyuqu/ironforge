@@ -95,7 +95,7 @@
     if (href === page.url.pathname + page.url.search) {
       void loadComparison(request);
     } else {
-      void goto(href, { keepFocus: true });
+      void goto(href, { reset: false });
     }
   }
 </script>

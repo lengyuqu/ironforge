@@ -2,26 +2,19 @@
 
 use crate::error::{CoreContext, CoreError, CoreResult};
 use qrcode::QrCode;
-use totp_rs::{Algorithm, Secret, TOTP};
+use totp_rs::Secret;
 
 /// Generate a new TOTP secret. Returns (secret_string, otpauth_url, qr_text).
 pub fn generate_secret(username: &str, issuer: &str) -> CoreResult<(String, String, String)> {
-    // Secret::generate_secret() returns Secret directly in totp-rs v5
-    let secret = Secret::generate_secret();
-
-    let totp = TOTP::new(
-        Algorithm::SHA1,
-        6,
-        1,
-        30,
-        secret.to_bytes().unwrap_or_default(),
-        Some(issuer.to_string()),
-        username.to_string(),
-    )
-    .map_err(|e| CoreError::internal(format!("TOTP config error: {}", e)))?;
-
-    let url = totp.get_url();
-    let secret_str = secret.to_string();
+    let totp = totp_rs::Builder::new()
+        .with_account_name(username)
+        .with_issuer(Some(issuer))
+        .build()
+        .map_err(|e| CoreError::internal(format!("TOTP config error: {}", e)))?;
+    let secret_str = totp.secret().to_base32();
+    let url = totp
+        .to_url()
+        .map_err(|e| CoreError::internal(format!("TOTP URL error: {}", e)))?;
 
     let qr = QrCode::new(&url).context("QR code generation failed")?;
     let qr_text = qr
@@ -35,20 +28,15 @@ pub fn generate_secret(username: &str, issuer: &str) -> CoreResult<(String, Stri
 
 /// Verify a TOTP code for a given secret.
 pub fn verify_code(secret_str: &str, code: &str) -> CoreResult<bool> {
-    let secret = Secret::Raw(secret_str.to_string().into_bytes());
+    let secret = Secret::try_from_base32(secret_str)
+        .unwrap_or_else(|_| Secret::new(secret_str.as_bytes().to_vec().into_boxed_slice()));
 
-    let totp = TOTP::new(
-        Algorithm::SHA1,
-        6,
-        1,
-        30,
-        secret.to_bytes().unwrap_or_default(),
-        None,
-        "".to_string(),
-    )
-    .map_err(|e| CoreError::internal(format!("TOTP parse error: {}", e)))?;
+    let totp = totp_rs::Builder::new()
+        .with_secret(secret)
+        .build()
+        .map_err(|e| CoreError::internal(format!("TOTP parse error: {}", e)))?;
 
-    Ok(totp.check_current(code).unwrap_or(false))
+    Ok(totp.check_current(code).is_some())
 }
 
 /// Generate QR code as SVG for web display.
@@ -103,7 +91,12 @@ mod tests {
 
     #[test]
     fn test_generate_secret() {
-        let (secret, _url, _qr) = generate_secret("testuser", "IronForge").unwrap();
+        let (secret, url, _qr) = generate_secret("testuser", "IronForge").unwrap();
         assert!(!secret.is_empty());
+        let code = totp_rs::Totp::from_url(&url)
+            .unwrap()
+            .generate_current()
+            .to_string();
+        assert!(verify_code(&secret, &code).unwrap());
     }
 }

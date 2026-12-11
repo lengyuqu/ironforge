@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { render } from '@testing-library/svelte';
-import type { BeforeNavigate } from '@sveltejs/kit';
+import type { BeforeNavigate } from '$app/navigation';
 import type { UnsavedChangesGuard } from './unsavedChanges.svelte';
 
 let navCallback: ((nav: BeforeNavigate) => void) | undefined;
@@ -29,6 +29,7 @@ function makeNavigation(opts: { url?: string; willUnload?: boolean; type?: 'link
     from: null,
     to: { url: new URL(opts.url ?? 'http://localhost/x?y=1'), params: null, route: { id: null }, scroll: null },
     willUnload: opts.willUnload ?? false,
+    shallow: false,
     delta: undefined,
     complete: Promise.resolve(),
     cancel: vi.fn(),

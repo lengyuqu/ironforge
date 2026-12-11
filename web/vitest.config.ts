@@ -3,7 +3,14 @@ import { defineConfig } from 'vitest/config';
 import { resolve } from 'node:path';
 
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [
+    svelte({
+      compilerOptions: {
+        runes: ({ filename }) =>
+          filename.split(/[/\\]/).includes('node_modules') ? undefined : true,
+      },
+    }),
+  ],
   resolve: {
     alias: {
       $lib: resolve(import.meta.dirname, './src/lib'),
@@ -12,7 +19,7 @@ export default defineConfig({
       // kit runtime re-export; tests still mock it, nothing executes).
       '$app/navigation': resolve(
         import.meta.dirname,
-        './node_modules/@sveltejs/kit/src/runtime/app/navigation.js'
+        './node_modules/@sveltejs/kit/src/runtime/app/navigation/index.js'
       ),
       // Same reasoning for the state module: components that read `$app/state`
       // (route pages, Navbar) can then be rendered in tests, with
@@ -21,7 +28,7 @@ export default defineConfig({
         import.meta.dirname,
         './node_modules/@sveltejs/kit/src/runtime/app/state/index.js'
       ),
-      '$app/environment': resolve(import.meta.dirname, './src/test-stubs/app-environment.ts'),
+      '$app/env': resolve(import.meta.dirname, './src/test-stubs/app-environment.ts'),
     },
     // Force Svelte 5 to resolve the client build (mount() available) even
     // when the entry is a plain .svelte.ts file. Vitest with happy-dom
@@ -44,7 +51,7 @@ export default defineConfig({
     },
     deps: {
       optimizer: {
-        web: {
+        client: {
           include: ['svelte'],
         },
       },

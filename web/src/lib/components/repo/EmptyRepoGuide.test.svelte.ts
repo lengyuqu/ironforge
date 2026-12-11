@@ -6,7 +6,7 @@ vi.mock('$lib/i18n', () => ({
     typeof fallbackOrParams === 'string' ? fallbackOrParams : key,
 }));
 
-vi.mock('$app/environment', () => ({ browser: true, dev: false }));
+vi.mock('$app/env', () => ({ browser: true, dev: false }));
 
 const writeText = vi.fn().mockResolvedValue(undefined);
 beforeEach(() => {

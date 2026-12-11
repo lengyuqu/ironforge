@@ -82,7 +82,7 @@
   </div>
   <div class="activity-controls">
     <label for="event-type">{t('repo.activity.filter')}</label>
-    <select id="event-type" value={filter} onchange={(event) => goto(buildQueryHref(page.url, { type: event.currentTarget.value === 'all' ? null : event.currentTarget.value }), { keepFocus: true })}>
+    <select id="event-type" value={filter} onchange={(event) => goto(buildQueryHref(page.url, { type: event.currentTarget.value === 'all' ? null : event.currentTarget.value }), { reset: false })}>
       {#each filters as option}
         <option value={option}>{t(`repo.activity.filters.${option}`)}</option>
       {/each}

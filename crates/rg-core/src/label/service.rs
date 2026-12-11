@@ -227,7 +227,7 @@ mod tests {
             "INSERT INTO users(id, username, email, password_hash, is_admin, is_active, created_at, updated_at) VALUES(1, 'u', 'u@x.io', 'x', 0, 1, '2024-01-01 00:00:00', '2024-01-01 00:00:00')",
             "INSERT INTO repositories(id, owner_id, name, is_private, default_branch, stars_count, forks_count, created_at, updated_at) VALUES(1, 1, 'r', 0, 'main', 0, 0, '2024-01-01 00:00:00', '2024-01-01 00:00:00')",
         ] {
-            db.execute(Statement::from_string(sea_orm::DatabaseBackend::Sqlite, sql))
+            db.execute_raw(Statement::from_string(sea_orm::DatabaseBackend::Sqlite, sql))
                 .await
                 .unwrap();
         }

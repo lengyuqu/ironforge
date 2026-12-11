@@ -9,15 +9,15 @@ pub use crate::entities::mfa_backup_code::Entity;
 pub fn hash_code(code: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(code.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 /// Generate n random backup codes (6-digit numbers as strings).
 pub fn generate_codes(n: usize) -> Vec<String> {
-    use rand::Rng;
-    let mut rng = rand::thread_rng();
+    use rand::RngExt;
+    let mut rng = rand::rng();
     (0..n)
-        .map(|_| format!("{:06}", rng.gen_range(0..1_000_000)))
+        .map(|_| format!("{:06}", rng.random_range(0..1_000_000)))
         .collect()
 }
 

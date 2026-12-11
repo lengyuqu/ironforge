@@ -17,6 +17,7 @@ impl MigrationTrait for Migration {
             DatabaseBackend::Sqlite => sqlite_stmts(),
             DatabaseBackend::Postgres => postgres_stmts(),
             DatabaseBackend::MySql => mysql_stmts(),
+            _ => Vec::new(),
         };
         for s in stmts {
             manager.get_connection().execute_unprepared(&s).await?;
@@ -30,6 +31,7 @@ impl MigrationTrait for Migration {
             DatabaseBackend::Sqlite => "DROP TABLE IF EXISTS code_fts".to_string(),
             DatabaseBackend::Postgres => "DROP TABLE IF EXISTS code_fts".to_string(),
             DatabaseBackend::MySql => "DROP TABLE IF EXISTS code_fts".to_string(),
+            _ => String::new(),
         };
         manager.get_connection().execute_unprepared(&stmt).await?;
         Ok(())

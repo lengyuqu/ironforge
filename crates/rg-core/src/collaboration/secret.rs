@@ -5,8 +5,7 @@
 //! read does not yield usable credentials and a digest cannot be replayed for
 //! another session.
 
-use rand::rngs::OsRng;
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 
 /// Prefix that makes the secret recognisable to secret scanners and log filters.
@@ -17,7 +16,7 @@ const DIGEST_DOMAIN: &[u8] = b"ironforge.collab.session-secret.v1\0";
 /// (fail closed, like PAT generation: never mint a guessable credential).
 pub fn generate() -> String {
     let mut bytes = [0u8; 32];
-    OsRng.fill_bytes(&mut bytes);
+    rand::rng().fill_bytes(&mut bytes);
     format!("{SECRET_PREFIX}{}", hex::encode(bytes))
 }
 

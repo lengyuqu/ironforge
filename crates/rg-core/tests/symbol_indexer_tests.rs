@@ -104,7 +104,7 @@ async fn seed_database() -> (DatabaseConnection, TempDir, i64) {
 
 async fn count(db: &DatabaseConnection, sql: &str) -> i64 {
     let row = db
-        .query_one(Statement::from_string(db.get_database_backend(), sql))
+        .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
         .await
         .expect("query")
         .expect("row");
@@ -114,7 +114,7 @@ async fn count(db: &DatabaseConnection, sql: &str) -> i64 {
 /// `(files_total, files_failed, files_truncated)` of the only commit row.
 async fn stats(db: &DatabaseConnection) -> (i64, i64, i64) {
     let row = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             db.get_database_backend(),
             "SELECT files_total, files_failed, files_truncated FROM symbol_commits".to_string(),
         ))
@@ -263,7 +263,7 @@ async fn a_row_without_stats_stays_partial_and_says_why() {
         .await
         .expect("index");
 
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         db.get_database_backend(),
         "UPDATE symbol_commits SET files_total = -1, files_failed = 0, files_truncated = 0"
             .to_string(),
@@ -491,7 +491,7 @@ async fn measure_this_repository_symbols() {
     println!("elapsed: {:.2?}", elapsed);
 
     if let Ok(rows) = db
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             db.get_database_backend(),
             "SELECT name, SUM(pgsize) FROM dbstat GROUP BY name ORDER BY 2 DESC".to_string(),
         ))
@@ -565,7 +565,7 @@ async fn write_path_round_trip_on_the_backend_from_the_environment() {
         format!("DELETE FROM repositories WHERE id = {repo_id}"),
         format!("DELETE FROM users WHERE id = {user_id}"),
     ] {
-        db.execute(Statement::from_string(db.get_database_backend(), sql))
+        db.execute_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .expect("cleanup");
     }
@@ -618,7 +618,7 @@ async fn symbol_query_round_trip_on_the_backend_from_the_environment() {
         format!("DELETE FROM repositories WHERE id = {repo_id}"),
         format!("DELETE FROM users WHERE id = {user_id}"),
     ] {
-        db.execute(Statement::from_string(db.get_database_backend(), sql))
+        db.execute_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .expect("cleanup");
     }
@@ -661,7 +661,7 @@ async fn seed_repository_rows(db: &DatabaseConnection, prefix: &str) -> (i64, i6
 }
 
 async fn page_bytes(db: &DatabaseConnection) -> u64 {
-    db.query_one(Statement::from_string(
+    db.query_one_raw(Statement::from_string(
         db.get_database_backend(),
         "SELECT page_count * page_size FROM pragma_page_count(), pragma_page_size()",
     ))

@@ -124,7 +124,7 @@ async fn scope_permissions_dispatch_default_copies_and_redelivery() {
         StatusCode::CREATED,
     )
     .await;
-    use sea_orm::{ConnectionTrait, DbBackend};
+    use sea_orm::DbBackend;
     if db.get_database_backend() == DbBackend::MySql {
         let oversized_url = format!("{endpoint}/{}", "a".repeat(256));
         checked(

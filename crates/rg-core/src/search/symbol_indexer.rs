@@ -242,7 +242,7 @@ pub async fn index_commit(
 }
 
 async fn execute<C: ConnectionTrait>(conn: &C, sql: &str, values: Vec<Value>) -> CoreResult<u64> {
-    conn.execute(Statement::from_sql_and_values(
+    conn.execute_raw(Statement::from_sql_and_values(
         conn.get_database_backend(),
         rg_db::prepare_sql(conn.get_database_backend(), sql),
         values,

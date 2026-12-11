@@ -94,7 +94,7 @@ pub fn sign_action_url(
     oid: &str,
     expires_at: i64,
 ) -> String {
-    let mut mac = HmacSha256::new_from_slice(secret)
+    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(secret)
         .expect("HMAC-SHA256 accepts keys of any non-negative length");
     mac.update(action_signature_payload(action, repo_id, oid, expires_at).as_bytes());
     hex::encode(mac.finalize().into_bytes())
@@ -115,7 +115,7 @@ pub fn verify_action_url(
         return Err(LfsActionSignatureError::Expired);
     }
     let signature = hex::decode(signature).map_err(|_| LfsActionSignatureError::Invalid)?;
-    let mut mac = HmacSha256::new_from_slice(secret)
+    let mut mac = <HmacSha256 as hmac::KeyInit>::new_from_slice(secret)
         .expect("HMAC-SHA256 accepts keys of any non-negative length");
     mac.update(action_signature_payload(action, repo_id, oid, expires_at).as_bytes());
     mac.verify_slice(&signature)

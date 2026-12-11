@@ -838,7 +838,7 @@ pub async fn ai_search_code(
     );
     let check_result = state
         .db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             backend,
             check_sql,
             [repo.id.into()],

@@ -62,7 +62,7 @@
     if (nextQuery === appliedQuery && currentPage === 1) {
       if (!loading) void load(owner, repo, nextQuery, 1);
     } else {
-      void goto(buildQueryHref(page.url, { q: nextQuery, page: null }), { keepFocus: true });
+      void goto(buildQueryHref(page.url, { q: nextQuery, page: null }), { reset: false });
     }
   }
 </script>

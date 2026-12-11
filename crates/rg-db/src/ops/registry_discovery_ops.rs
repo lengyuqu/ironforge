@@ -6,7 +6,7 @@
 //! per candidate, so that a page is built from what the caller may see and not
 //! trimmed afterwards (see `rg_core::package_registry::discovery`).
 
-use sea_orm::{ConnectionTrait, DatabaseConnection, DbErr, FromQueryResult, Statement, Value};
+use sea_orm::{DatabaseConnection, DbErr, FromQueryResult, Statement, Value};
 
 use super::like_pattern;
 

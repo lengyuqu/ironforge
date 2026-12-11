@@ -336,7 +336,7 @@ async fn search_repos(
     let sql = rg_db::prepare_sql(backend, &sql);
 
     let rows = db
-        .query_all(Statement::from_sql_and_values(backend, &sql, params))
+        .query_all_raw(Statement::from_sql_and_values(backend, &sql, params))
         .await
         .context("fts: search repos")?;
 
@@ -372,7 +372,7 @@ async fn search_repos(
     let count_params = search_params(&query_values, &filter_params, false);
     let count_sql = rg_db::prepare_sql(backend, &count_sql);
     let count_rows = db
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             backend,
             &count_sql,
             count_params,
@@ -438,7 +438,7 @@ async fn search_issues(
     let sql = rg_db::prepare_sql(backend, &sql);
 
     let rows = db
-        .query_all(Statement::from_sql_and_values(backend, &sql, params))
+        .query_all_raw(Statement::from_sql_and_values(backend, &sql, params))
         .await
         .context("fts: search issues")?;
 
@@ -478,7 +478,7 @@ async fn search_issues(
     let count_params = search_params(&query_values, &common_params, false);
     let count_sql = rg_db::prepare_sql(backend, &count_sql);
     let count_rows = db
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             backend,
             &count_sql,
             count_params,
@@ -541,7 +541,7 @@ async fn search_wiki(
     let sql = rg_db::prepare_sql(backend, &sql);
 
     let rows = db
-        .query_all(Statement::from_sql_and_values(backend, &sql, params))
+        .query_all_raw(Statement::from_sql_and_values(backend, &sql, params))
         .await
         .context("fts: search wiki")?;
 
@@ -586,7 +586,7 @@ async fn search_wiki(
     let count_params = search_params(&query_values, &filter_params, false);
     let count_sql = rg_db::prepare_sql(backend, &count_sql);
     let count_rows = db
-        .query_all(Statement::from_sql_and_values(
+        .query_all_raw(Statement::from_sql_and_values(
             backend,
             &count_sql,
             count_params,

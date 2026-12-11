@@ -325,8 +325,7 @@
   function selectTab(next: TaskTab) {
     void goto(buildQueryHref(page.url, { tab: next === 'overview' ? null : next }), {
       replaceState: true,
-      noScroll: true,
-      keepFocus: true,
+      reset: false,
     });
   }
 

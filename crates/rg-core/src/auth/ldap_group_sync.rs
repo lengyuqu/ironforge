@@ -669,7 +669,7 @@ mod tests {
         assert!(with_extra.is_noop());
         assert_eq!(with_extra.extra_members.len(), 1);
         let rows = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DbBackend::Sqlite,
                 format!(
                     "SELECT COUNT(*) FROM team_members WHERE team_id = {}",

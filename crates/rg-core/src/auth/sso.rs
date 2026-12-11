@@ -8,7 +8,7 @@
 
 use crate::error::{CoreContext, CoreError, CoreResult};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use rand::Rng;
+use rand::RngExt;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 
@@ -75,8 +75,8 @@ pub async fn oauth2_authorize_url(
     config: &SsoProviderConfig,
 ) -> CoreResult<(String, String, String)> {
     // PKCE: generate code_verifier (43-128 URL-safe chars per RFC 7636)
-    let code_verifier: String = rand::thread_rng()
-        .sample_iter(&rand::distributions::Alphanumeric)
+    let code_verifier: String = rand::rng()
+        .sample_iter(&rand::distr::Alphanumeric)
         .take(64)
         .map(char::from)
         .collect();
@@ -84,8 +84,8 @@ pub async fn oauth2_authorize_url(
     let code_challenge = pkce_s256_challenge(&code_verifier);
 
     // CSRF state: 32-char random
-    let csrf_state: String = rand::thread_rng()
-        .sample_iter(&rand::distributions::Alphanumeric)
+    let csrf_state: String = rand::rng()
+        .sample_iter(&rand::distr::Alphanumeric)
         .take(32)
         .map(char::from)
         .collect();

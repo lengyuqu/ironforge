@@ -67,12 +67,12 @@
     if (href === page.url.pathname + page.url.search) {
       void load(request);
     } else {
-      void goto(href, { keepFocus: true });
+      void goto(href, { reset: false });
     }
   }
 
   function changePage(pageNumber: number, replaceState = false) {
-    return goto(buildQueryHref(page.url, { page: pageNumber > 1 ? pageNumber : null }), { keepFocus: true, replaceState });
+    return goto(buildQueryHref(page.url, { page: pageNumber > 1 ? pageNumber : null }), { reset: false, replaceState });
   }
 
   function issueHref(id: number, state: typeof states[number]) {

@@ -11,7 +11,7 @@ use rg_db::entities::{
     issue, issue_assignee, pipeline, pr_review, pr_reviewer_request, pull_request,
 };
 use rg_db::ops::repo_ops::{self, RepositoryCollection};
-use sea_orm::sea_query::{Expr, Query};
+use sea_orm::sea_query::{Expr, ExprTrait, Query};
 use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
 use serde::{Deserialize, Serialize};
 

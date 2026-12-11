@@ -2252,7 +2252,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
     // DB ping
     let db_ok = state
         .db
-        .execute(Statement::from_string(
+        .execute_raw(Statement::from_string(
             state.db.get_database_backend(),
             "SELECT 1".to_string(),
         ))
@@ -2403,7 +2403,7 @@ async fn resolve_pat(
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
-    let hash = format!("{:x}", hasher.finalize());
+    let hash = hex::encode(hasher.finalize());
 
     let tok = rg_db::ops::token_ops::find_by_hash(db, &hash)
         .await
