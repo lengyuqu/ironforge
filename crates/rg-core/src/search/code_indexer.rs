@@ -241,7 +241,7 @@ impl CodeIndexer {
     async fn clear_index_for_repo(&self, repo_id: i64) -> Result<()> {
         let backend = self.db.get_database_backend();
         self.db
-            .execute(Statement::from_sql_and_values(
+            .execute_raw(Statement::from_sql_and_values(
                 backend,
                 rg_db::prepare_sql(backend, "DELETE FROM code_fts WHERE repo_id = ?"),
                 [repo_id.into()],
@@ -359,7 +359,7 @@ impl CodeIndexer {
             ),
             );
             self.db
-                .execute(Statement::from_sql_and_values(backend, &sql, params))
+                .execute_raw(Statement::from_sql_and_values(backend, &sql, params))
                 .await?;
         }
         Ok(())
@@ -420,7 +420,7 @@ impl CodeIndexer {
         );
         let count_result = self
             .db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 backend,
                 &count_sql,
                 count_params,
@@ -441,7 +441,7 @@ impl CodeIndexer {
         );
         let rows = self
             .db
-            .query_all(Statement::from_sql_and_values(
+            .query_all_raw(Statement::from_sql_and_values(
                 backend,
                 &results_sql,
                 params,

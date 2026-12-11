@@ -31,11 +31,11 @@ axum-server = { workspace = true }
 utoipa = { workspace = true }
 # `vendored`: use the Swagger UI bundled in the crate instead of downloading it from
 # GitHub at build time (the build fails on runners that cannot reach GitHub).
-utoipa-swagger-ui = { version = "8", features = ["vendored"] }
+utoipa-swagger-ui = { version = "10", features = ["vendored"] }
 uuid = { workspace = true }
 rand = { workspace = true }
 base64 = { workspace = true }
-prometheus = { version = "0.13", default-features = false }
+prometheus = { version = "0.14", default-features = false }
 tokio-util = { version = "0.7", features = ["io"] }
 http-body-util = "0.1"
 tokio-stream = "0.1"
@@ -43,15 +43,15 @@ zstd = { workspace = true }
 http-body = "1"
 
 [dev-dependencies]
-reqwest = { version = "0.12", features = ["json", "multipart"] }
+reqwest = { workspace = true, features = ["multipart"] }
 serde_urlencoded = "0.7"
 tokio = { workspace = true, features = ["rt-multi-thread", "macros"] }
 tempfile = "3"
 tar = "0.4"
 flate2 = "1"
 zip = { workspace = true }
-socket2 = "0.5"
+socket2 = "0.6"
 jsonwebtoken = { workspace = true }
-tokio-tungstenite = "0.29"
+tokio-tungstenite = "0.30"
 tracing-subscriber = { workspace = true }
 rg-mcp = { path = "../rg-mcp" }

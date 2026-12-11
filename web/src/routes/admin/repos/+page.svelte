@@ -63,11 +63,11 @@
       void load(q, draftVisibility, 1);
       return;
     }
-    void goto(buildQueryHref(page.url, { q, visibility: draftVisibility === 'all' ? null : draftVisibility, page: null }), { keepFocus: true });
+    void goto(buildQueryHref(page.url, { q, visibility: draftVisibility === 'all' ? null : draftVisibility, page: null }), { reset: false });
   }
 
   function changePage(next: number, replaceState = false) {
-    return goto(buildQueryHref(page.url, { page: next > 1 ? next : null }), { keepFocus: true, replaceState });
+    return goto(buildQueryHref(page.url, { page: next > 1 ? next : null }), { reset: false, replaceState });
   }
 </script>
 

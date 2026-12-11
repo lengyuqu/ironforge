@@ -24,7 +24,7 @@ async fn connect() -> DatabaseConnection {
     let db = rg_db::sea_orm::Database::connect(options)
         .await
         .expect("connect SQLite");
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Sqlite,
         "PRAGMA foreign_keys = ON".to_string(),
     ))
@@ -96,16 +96,17 @@ async fn seed_stage_in_repo(db: &DatabaseConnection, repo_id: i64) -> (i64, i64)
     } else {
         "?"
     };
-    db.execute(Statement::from_sql_and_values(backend,
+    db.execute_raw(Statement::from_sql_and_values(backend,
         format!("INSERT INTO pipeline_stages (pipeline_id, name, stage_order, status) VALUES ({pipeline_id}, {marker}, 0, 'pending')"),
         [name.clone().into()])).await.expect("seed stage");
     let cast = match backend {
         DatabaseBackend::Postgres => "CAST(id AS BIGINT)",
         DatabaseBackend::MySql => "CAST(id AS SIGNED)",
         DatabaseBackend::Sqlite => "CAST(id AS INTEGER)",
+        _ => panic!("unsupported database backend: {backend:?}"),
     };
     let id = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             backend,
             format!("SELECT {cast} AS id FROM pipeline_stages WHERE name = {marker}"),
             [name.into()],
@@ -131,15 +132,16 @@ async fn seed_job(db: &DatabaseConnection, stage_id: i64) -> i64 {
     } else {
         "?"
     };
-    db.execute(Statement::from_sql_and_values(backend,
+    db.execute_raw(Statement::from_sql_and_values(backend,
         format!("INSERT INTO pipeline_jobs (stage_id, name, script, status) VALUES ({stage_id}, {marker}, 'true', 'pending')"),
         [name.clone().into()])).await.expect("seed job");
     let cast = match backend {
         DatabaseBackend::Postgres => "CAST(id AS BIGINT)",
         DatabaseBackend::MySql => "CAST(id AS SIGNED)",
         DatabaseBackend::Sqlite => "CAST(id AS INTEGER)",
+        _ => panic!("unsupported database backend: {backend:?}"),
     };
-    db.query_one(Statement::from_sql_and_values(
+    db.query_one_raw(Statement::from_sql_and_values(
         backend,
         format!("SELECT {cast} AS id FROM pipeline_jobs WHERE name = {marker}"),
         [name.into()],
@@ -425,7 +427,7 @@ async fn approval_read() {
     let (job_id, environment_id, user_id) = approval_fixture(&db).await;
     let backend = db.get_database_backend();
     let sql = format!("INSERT INTO ci_environment_approvals (job_id, environment_id, approved_by, created_at) VALUES ({job_id}, {environment_id}, {user_id}, CURRENT_TIMESTAMP)");
-    db.execute(Statement::from_string(backend, sql))
+    db.execute_raw(Statement::from_string(backend, sql))
         .await
         .expect("seed approval");
     let approvals = ci_environment_ops::list_approvals(&db, job_id)
@@ -698,7 +700,7 @@ async fn postgres_assignment_preserves_utc_in_non_utc_session() {
         return;
     }
     let db = rg_db::connect_with_pool(&url, 20, 60, 1).await.unwrap();
-    db.execute(Statement::from_string(
+    db.execute_raw(Statement::from_string(
         DatabaseBackend::Postgres,
         "SET TIME ZONE 'Asia/Shanghai'".to_string(),
     ))

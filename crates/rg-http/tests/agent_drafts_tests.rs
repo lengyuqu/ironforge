@@ -768,7 +768,7 @@ async fn sql_set_expiry(app: &App, id: i64, at: chrono::DateTime<chrono::Utc>) {
         ),
         [at.into(), id.into()],
     );
-    app.db.execute(statement).await.unwrap();
+    app.db.execute_raw(statement).await.unwrap();
 }
 
 // ── the guard the cleanup deliberately bypasses ──────────────────────────

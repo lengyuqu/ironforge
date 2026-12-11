@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { buildSshCloneUrl, downloadApiFile, withBackendBase } from '$lib/api/_base.svelte';
-  import { browser } from '$app/environment';
+  import { browser } from '$app/env';
   import { createT } from '$lib/i18n';
   import { buildArchiveApiPath } from '$lib/utils/repoUrls';
   import { toast } from './toast.svelte';

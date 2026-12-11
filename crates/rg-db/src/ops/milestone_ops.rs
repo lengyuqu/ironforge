@@ -85,10 +85,10 @@ pub async fn list_workspace_milestones(
             Expr::expr(Func::lower(value))
                 .like(LikeExpr::new(super::like_pattern(term)).escape('!'))
         };
-        let repository_name: SimpleExpr = Expr::col((repository::Entity, RepoColumn::Name)).into();
+        let repository_name: SimpleExpr = Expr::col((repository::Entity, RepoColumn::Name));
         let mut matching = Condition::any()
             .add(contains(
-                Expr::col((MilestoneEntity, MilestoneColumn::Title)).into(),
+                Expr::col((MilestoneEntity, MilestoneColumn::Title)),
                 search,
             ))
             .add(contains(repository_name.clone(), search))

@@ -45,6 +45,7 @@ impl MigrationTrait for Migration {
             DatabaseBackend::Sqlite => sqlite_up(manager).await,
             DatabaseBackend::Postgres => postgres_up(manager).await,
             DatabaseBackend::MySql => mysql_up(manager).await,
+            _ => Err(DbErr::Custom("unsupported database backend".into())),
         }
     }
 
@@ -61,6 +62,7 @@ impl MigrationTrait for Migration {
             // MySQL dropped its original index; the fully-unique constraint is
             // not restored because that would require another table rebuild.
             DatabaseBackend::MySql => Ok(()),
+            _ => Err(DbErr::Custom("unsupported database backend".into())),
         }
     }
 }
@@ -163,7 +165,7 @@ where
 
     let pool = match manager.get_connection() {
         SchemaManagerConnection::Connection(db) => db.get_sqlite_connection_pool(),
-        SchemaManagerConnection::Transaction(_) => {
+        SchemaManagerConnection::Transaction(_) | SchemaManagerConnection::OwnedTransaction(_) => {
             return Err(DbErr::Custom(
                 "repositories rebuild must not run inside a transaction \
                  (PRAGMA foreign_keys cannot be disabled there)"
@@ -257,7 +259,8 @@ async fn run_rebuild(
                     "unexpected repositories DDL: cannot derive the replacement table".into(),
                 ));
             }
-            query(&create)
+            // `create` is this table's own sqlite_master DDL with the name rewritten.
+            query(sea_orm::sqlx::AssertSqlSafe(create.as_str()))
                 .execute(&mut **conn)
                 .await
                 .map_err(|e| custom("create repositories_new", e))?;
@@ -285,14 +288,14 @@ async fn run_rebuild(
                 .await
                 .map_err(|e| custom("rename repositories_new", e))?;
             for sql in attached {
-                query(sql)
+                query(sea_orm::sqlx::AssertSqlSafe(sql.as_str()))
                     .execute(&mut **conn)
                     .await
                     .map_err(|e| custom("recreate index/trigger", e))?;
             }
         }
         for sql in after {
-            query(sql)
+            query(sea_orm::sqlx::AssertSqlSafe(sql.as_str()))
                 .execute(&mut **conn)
                 .await
                 .map_err(|e| custom("post-rebuild statement", e))?;
@@ -363,7 +366,7 @@ async fn mysql_up(manager: &SchemaManager<'_>) -> Result<(), DbErr> {
     }
     let connection = manager.get_connection();
     let rows = connection
-        .query_all(Statement::from_string(
+        .query_all_raw(Statement::from_string(
             DatabaseBackend::MySql,
             "SELECT INDEX_NAME FROM information_schema.STATISTICS \
              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'repositories' \

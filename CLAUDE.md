@@ -12,7 +12,7 @@
 评估新功能先问「是否让 Agent 更省 token、更可控、更可追溯」，而不是「Gitea 有没有」。Gitea 差距清单只作参考，不是目标。
 
 - 阶段：Phase 1~21 全部完成
-- 技术栈：Rust（Axum 0.8 / SeaORM 1.1）+ SvelteKit 5，SQLite / PostgreSQL / MySQL，gix 0.91 + Git CLI gateway（仅测试与 mirror）
+- 技术栈：Rust（Axum 0.8 / SeaORM 2.0）+ SvelteKit 5，SQLite / PostgreSQL / MySQL，gix 0.91 + Git CLI gateway（仅测试与 mirror）
 
 ---
 
@@ -117,7 +117,7 @@ cargo test -p <crate>      # 单 crate
 5. **SQLite FTS5 触发器**：删除要走 `INSERT INTO fts(fts, ...) VALUES('delete', ...)`，直接 `DELETE` 会报错或留残缺索引。
 6. **迁移 `#[derive(Iden)]` 默认是单数表名**；与实体 `table_name` 不一致时，写迁移要显式 `.table(...)`。
 7. **迁移要幂等**（`has_table` / `has_column`）；改 `AppState` 字段会打断所有测试构造器，必须一起改。
-8. **russh 0.65 的通道开启是两阶段握手**；关闭顺序要等 `channel_eof` / `channel_close`，否则客户端挂住。
+8. **russh 0.66 的通道开启是两阶段握手**；关闭顺序要等 `channel_eof` / `channel_close`，否则客户端挂住。
 9. **HTTPS 要显式装 rustls crypto provider**（`aws-lc-rs` 或 `ring`），否则启动时 panic。
 10. **YAML 统一经 `rg_core::yaml`**，不要直接依赖解析库；前端/后端对空文档、锚点的处理要一致。
 11. **MySQL 没有 `ON CONFLICT DO NOTHING`**；跨三库的 SQL 用条件插入或先查后写。
@@ -138,17 +138,17 @@ cargo test -p <crate>      # 单 crate
 | 依赖 | 版本 | 备注 |
 |---|---|---|
 | axum | 0.8.9 | `Router::nest` 类型约束严格 |
-| tower / tower-http | 0.5 / 0.6 | |
-| russh | 0.65.4 | 两阶段通道 |
-| sea-orm / sqlx | 1.1.20 / 0.8.6 | 三后端都编入，按 URL 选 |
+| tower / tower-http | 0.5 / 0.7 | |
+| russh | 0.66.1 | 两阶段通道 |
+| sea-orm / sqlx | 2.0.4 / 0.9.1 | 三后端都编入，按 URL 选 |
 | gix / gix-pack | 0.91 / 0.78 | 子 crate 成组升级 |
 | tokio | 1 | `full` |
 | jsonwebtoken | 12.0.0 | `rust_crypto`；密钥构造返回 `Result`（空密钥被拒） |
 | ed25519-dalek / curve25519-dalek | 3.0.0 / 5.1.0 | OIDC 与 SSH 共用的 Ed25519 依赖链 |
-| argon2 / password-hash | 0.5 / 0.5 | |
+| argon2 / password-hash | 0.6 / 0.6 | |
 | lettre | 0.11.26 | rustls |
-| utoipa | 5 | Swagger UI 已 vendored |
-| clap / reqwest | 4 / 0.12 | |
+| utoipa | 6 | Swagger UI 已 vendored |
+| clap / reqwest | 4 / 0.13 | |
 
 完整清单见 `Cargo.toml` 的 `[workspace.dependencies]` 与 `Cargo.lock`。
 

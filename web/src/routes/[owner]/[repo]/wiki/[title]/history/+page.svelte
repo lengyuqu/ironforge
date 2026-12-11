@@ -61,7 +61,7 @@
   }
 
   function changePage(next: number, replaceState = false) {
-    return goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true, replaceState });
+    return goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { reset: false, replaceState });
   }
 
   async function load({ owner, repo, title, pageNumber, revisionId, compareId, invalid }: typeof request) {

@@ -376,7 +376,7 @@ pub async fn record_failed_login<C: ConnectionTrait>(
     max_attempts: i32,
 ) -> Result<bool> {
     let now = chrono::Utc::now();
-    let threshold = max_attempts.max(1);
+    let threshold = std::cmp::max(max_attempts, 1);
     let locked_until = now + chrono::Duration::minutes(15);
     let result = UserEntity::update_many()
         // Keep this assignment before LoginAttempts. MySQL evaluates UPDATE

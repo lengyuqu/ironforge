@@ -390,7 +390,7 @@ pub async fn is_member_of_write_team_for_repo<C: ConnectionTrait>(
 ) -> Result<bool> {
     let backend = db.get_database_backend();
     let result = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             backend,
             crate::prepare_sql(
                 backend,
@@ -479,7 +479,7 @@ pub async fn is_member_of_admin_team<C: ConnectionTrait>(
 ) -> Result<bool> {
     let backend = db.get_database_backend();
     let result = db
-        .query_one(Statement::from_sql_and_values(
+        .query_one_raw(Statement::from_sql_and_values(
             backend,
             crate::prepare_sql(
                 backend,

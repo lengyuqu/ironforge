@@ -285,7 +285,8 @@ fn compatible_payload(data: &Value, action: Option<&str>, repository: Option<&st
 }
 
 fn sign(key: &[u8], message: &[u8]) -> String {
-    let mut mac = Hmac::<Sha256>::new_from_slice(key).expect("HMAC accepts any key length");
+    let mut mac =
+        <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(message);
     STANDARD.encode(mac.finalize().into_bytes())
 }

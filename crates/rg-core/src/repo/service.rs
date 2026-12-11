@@ -692,7 +692,7 @@ pub async fn create_repo_with_opts(
         crate::search::dialect::metadata_fts_upsert_sql(backend, "repos_fts", "name, description");
     let description = repo.description.as_deref().unwrap_or("");
     if let Err(e) = db
-        .execute(sea_orm::Statement::from_sql_and_values(
+        .execute_raw(sea_orm::Statement::from_sql_and_values(
             backend,
             rg_db::prepare_sql(backend, &fts_sql),
             [
@@ -1069,7 +1069,7 @@ pub async fn delete_repo_with_retention(
     // Manually remove from the metadata FTS table as a defensive fallback.
     let backend = db.get_database_backend();
     if let Err(e) = db
-        .execute(sea_orm::Statement::from_sql_and_values(
+        .execute_raw(sea_orm::Statement::from_sql_and_values(
             backend,
             rg_db::prepare_sql(backend, "DELETE FROM repos_fts WHERE rowid = ?"),
             [repo_id.into()],
@@ -1081,7 +1081,7 @@ pub async fn delete_repo_with_retention(
     // The code index is keyed by repo_id and is useless once the data is gone.
     // (Issue and wiki rows are excluded at query time — see `search::service`.)
     if let Err(e) = db
-        .execute(sea_orm::Statement::from_sql_and_values(
+        .execute_raw(sea_orm::Statement::from_sql_and_values(
             backend,
             rg_db::prepare_sql(backend, "DELETE FROM code_fts WHERE repo_id = ?"),
             [repo_id.into()],

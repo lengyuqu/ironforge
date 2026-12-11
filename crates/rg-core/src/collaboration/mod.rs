@@ -61,7 +61,6 @@ pub(crate) fn creation_timestamp(
     db: &sea_orm::DatabaseConnection,
     now: chrono::DateTime<chrono::Utc>,
 ) -> chrono::DateTime<chrono::Utc> {
-    use sea_orm::ConnectionTrait;
     if db.get_database_backend() == sea_orm::DatabaseBackend::MySql {
         chrono::DateTime::from_timestamp(now.timestamp(), 0).unwrap_or(now)
     } else {

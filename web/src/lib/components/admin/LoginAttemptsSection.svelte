@@ -65,7 +65,7 @@
       if (!isCurrent()) return;
       const lastPage = Math.max(1, Math.ceil(result.total / result.per_page));
       if (filters.pageNumber > lastPage) {
-        await goto(pageHref(lastPage), { replaceState: true, keepFocus: true });
+        await goto(pageHref(lastPage), { replaceState: true, reset: false });
         return;
       }
       attempts = result.attempts;
@@ -116,7 +116,7 @@
     if (href === page.url.pathname + page.url.search) {
       void loadAttempts(applied);
     } else {
-      void goto(href, { keepFocus: true });
+      void goto(href, { reset: false });
     }
   }
 </script>
@@ -192,7 +192,7 @@
       {/each}
     </div>
     <Pagination {total} {perPage} page={applied.pageNumber}
-      onPageChange={(next) => void goto(pageHref(next), { keepFocus: true })} />
+      onPageChange={(next) => void goto(pageHref(next), { reset: false })} />
   {/if}
 </div>
 

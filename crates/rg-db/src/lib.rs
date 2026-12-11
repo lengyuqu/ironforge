@@ -326,39 +326,39 @@ pub async fn rebuild_fts_indexes(db: &DatabaseConnection) -> Result<()> {
     match backend {
         DatabaseBackend::Sqlite => {
             tracing::info!("  Rebuilding repos_fts...");
-            db.execute(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 backend,
                 "DELETE FROM repos_fts",
                 [],
             ))
             .await?;
-            db.execute(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 backend,
                 "INSERT INTO repos_fts(rowid, name, description) SELECT id, name, description FROM repositories WHERE deleted_at IS NULL",
                 [],
             )).await?;
 
             tracing::info!("  Rebuilding issues_fts...");
-            db.execute(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 backend,
                 "DELETE FROM issues_fts",
                 [],
             ))
             .await?;
-            db.execute(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 backend,
                 "INSERT INTO issues_fts(rowid, title, body) SELECT id, title, COALESCE(body, '') FROM issues",
                 [],
             )).await?;
 
             tracing::info!("  Rebuilding wiki_pages_fts...");
-            db.execute(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 backend,
                 "DELETE FROM wiki_pages_fts",
                 [],
             ))
             .await?;
-            db.execute(Statement::from_sql_and_values(
+            db.execute_raw(Statement::from_sql_and_values(
                 backend,
                 "INSERT INTO wiki_pages_fts(rowid, title, content) SELECT id, title, content FROM wiki_pages",
                 [],
@@ -368,7 +368,7 @@ pub async fn rebuild_fts_indexes(db: &DatabaseConnection) -> Result<()> {
         }
         DatabaseBackend::Postgres => {
             for t in ["repos_fts", "issues_fts", "wiki_pages_fts"] {
-                db.execute(Statement::from_string(backend, format!("ANALYZE {t}")))
+                db.execute_raw(Statement::from_string(backend, format!("ANALYZE {t}")))
                     .await?;
             }
             tracing::info!(
@@ -376,12 +376,15 @@ pub async fn rebuild_fts_indexes(db: &DatabaseConnection) -> Result<()> {
             );
         }
         DatabaseBackend::MySql => {
-            db.execute(Statement::from_string(
+            db.execute_raw(Statement::from_string(
                 backend,
                 "OPTIMIZE TABLE repos_fts, issues_fts, wiki_pages_fts",
             ))
             .await?;
             tracing::info!("MySQL FULLTEXT indexes optimized.");
+        }
+        _ => {
+            tracing::warn!(?backend, "skipping FTS rebuild for an unsupported backend");
         }
     }
     Ok(())
@@ -449,7 +452,7 @@ mod tests {
         let db = connect(&url).await.expect("connect");
 
         let row = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "PRAGMA foreign_keys".to_string(),
             ))
@@ -460,7 +463,7 @@ mod tests {
         assert_eq!(fk, 1, "foreign_keys must be ON for every connection");
 
         let row = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "PRAGMA journal_mode".to_string(),
             ))
@@ -490,7 +493,7 @@ mod tests {
         let url = format!("sqlite://{}?mode=rwc", path.display());
 
         let db = connect(&url).await.expect("connect");
-        db.execute(Statement::from_string(
+        db.execute_raw(Statement::from_string(
             DatabaseBackend::Sqlite,
             "CREATE TABLE t (id INTEGER PRIMARY KEY, n INTEGER NOT NULL)".to_string(),
         ))
@@ -503,14 +506,14 @@ mod tests {
             let db = db.clone();
             handles.push(tokio::spawn(async move {
                 // Write
-                db.execute(Statement::from_string(
+                db.execute_raw(Statement::from_string(
                     DatabaseBackend::Sqlite,
                     format!("INSERT INTO t (n) VALUES ({n})"),
                 ))
                 .await
                 .expect("concurrent insert should not error");
                 // Read
-                db.query_one(Statement::from_string(
+                db.query_one_raw(Statement::from_string(
                     DatabaseBackend::Sqlite,
                     "SELECT COUNT(*) FROM t".to_string(),
                 ))
@@ -523,7 +526,7 @@ mod tests {
         }
 
         let row = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "SELECT COUNT(*) FROM t".to_string(),
             ))
@@ -604,7 +607,7 @@ mod table_name_tests {
         run_migrations(&db).await.expect("run migrations");
 
         let rows = db
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "SELECT name FROM sqlite_master WHERE type = 'table'".to_string(),
             ))
@@ -656,7 +659,7 @@ mod soft_delete_tests {
     /// column) cannot be used.
     async fn owner(db: &DatabaseConnection, name: &str) -> i64 {
         let now = chrono::Utc::now().to_rfc3339();
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             "INSERT INTO users \
              (username, email, password_hash, display_name, is_admin, is_active, created_at, updated_at) \
@@ -671,7 +674,7 @@ mod soft_delete_tests {
         ))
         .await
         .expect("insert user");
-        db.query_one(Statement::from_sql_and_values(
+        db.query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             "SELECT id FROM users WHERE username = ?",
             [name.into()],
@@ -691,7 +694,7 @@ mod soft_delete_tests {
     /// must be able to write to.
     async fn repository(db: &DatabaseConnection, owner_id: i64, name: &str) -> i64 {
         let now = chrono::Utc::now();
-        db.query_one(Statement::from_sql_and_values(
+        db.query_one_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             "INSERT INTO repositories \
              (owner_id, name, default_branch, is_private, stars_count, forks_count, created_at, updated_at) \
@@ -720,7 +723,7 @@ mod soft_delete_tests {
     ) -> Result<i64, sea_orm::DbErr> {
         let now = chrono::Utc::now();
         let row = db
-            .query_one(Statement::from_sql_and_values(
+            .query_one_raw(Statement::from_sql_and_values(
                 DatabaseBackend::Sqlite,
                 "INSERT INTO repositories \
                  (owner_id, org_id, name, default_branch, is_private, stars_count, forks_count, created_at, updated_at) \
@@ -889,7 +892,7 @@ mod soft_delete_tests {
         // The operator resolves it; the migration then goes through. Raw SQL
         // again: the schema at this point still lacks columns later migrations
         // add, and the entity would name all of them.
-        db.execute(Statement::from_sql_and_values(
+        db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Sqlite,
             "UPDATE repositories SET deleted_at = ? WHERE id = ?",
             [chrono::Utc::now().into(), second.into()],
@@ -914,7 +917,7 @@ mod soft_delete_tests {
     }
 
     async fn scalar(db: &DatabaseConnection, sql: &str) -> i64 {
-        db.query_one(Statement::from_string(
+        db.query_one_raw(Statement::from_string(
             DatabaseBackend::Sqlite,
             sql.to_string(),
         ))
@@ -1090,7 +1093,7 @@ mod soft_delete_tests {
 
         // The partial index must exist after migration.
         let index = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "SELECT group_concat(name) FROM (SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'uq_repositories_%' ORDER BY name)",
             ))
@@ -1106,7 +1109,7 @@ mod soft_delete_tests {
         // The rebuild must preserve every column the entity declares, and the
         // `ON DELETE CASCADE` clause that the copy would otherwise drop.
         let ddl = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'repositories'",
             ))
@@ -1230,7 +1233,7 @@ mod runner_token_migration_tests {
             .expect("run token-hashing migration");
 
         let stored: String = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "SELECT token FROM runners WHERE name = 'legacy-runner'".to_string(),
             ))
@@ -1260,7 +1263,7 @@ mod runner_token_migration_tests {
             .await
             .expect("second run");
         let after: String = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 DatabaseBackend::Sqlite,
                 "SELECT token FROM runners WHERE name = 'legacy-runner'".to_string(),
             ))
@@ -1293,7 +1296,7 @@ where
     A: sea_orm::ActiveModelTrait + sea_orm::ActiveModelBehavior + Send,
     <A::Entity as sea_orm::EntityTrait>::Model: sea_orm::IntoActiveModel<A>,
 {
-    use sea_orm::{ConnectionTrait, TransactionTrait};
+    use sea_orm::TransactionTrait;
 
     let sqlite = db.get_database_backend() == sea_orm::DatabaseBackend::Sqlite;
     let mut attempts = 0;
@@ -1315,12 +1318,14 @@ where
 /// with a busy timeout. Only retry before any application mutation has run.
 pub fn is_sqlite_busy(error: &sea_orm::DbErr) -> bool {
     match error {
-        sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(sea_orm::sqlx::Error::Database(
-            db,
-        ))) => db
-            .code()
-            .and_then(|c| c.parse::<u32>().ok())
-            .is_some_and(|c| c & 0xff == 5),
+        sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(error)) => {
+            let sea_orm::sqlx::Error::Database(db) = error.as_ref() else {
+                return false;
+            };
+            db.code()
+                .and_then(|c| c.parse::<u32>().ok())
+                .is_some_and(|c| c & 0xff == 5)
+        }
         _ => false,
     }
 }

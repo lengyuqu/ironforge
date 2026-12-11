@@ -94,7 +94,7 @@ pub async fn add_approval(
     if db.get_database_backend() == DatabaseBackend::Postgres {
         // Do not decode a RETURNING row after the insert has committed: older
         // schemas store job_id as INTEGER while the model exposes i64.
-        let result = db.execute(Statement::from_sql_and_values(
+        let result = db.execute_raw(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             "INSERT INTO ci_environment_approvals (job_id, environment_id, approved_by, created_at) VALUES ($1::bigint, $2, $3, $4)",
             [job_id.into(), environment_id.into(), approved_by.into(), chrono::Utc::now().into()],

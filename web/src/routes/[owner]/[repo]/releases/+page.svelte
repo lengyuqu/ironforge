@@ -79,7 +79,7 @@
 
   function goToPage(nextPage: number) {
     void goto(buildQueryHref(page.url, { page: nextPage <= 1 ? null : nextPage }), {
-      keepFocus: true,
+      reset: false,
     });
   }
 </script>

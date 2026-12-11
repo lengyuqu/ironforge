@@ -145,7 +145,7 @@ mod tests {
 
     async fn scalar(db: &sea_orm::DatabaseConnection, sql: &str) -> i64 {
         let row = db
-            .query_one(Statement::from_string(db.get_database_backend(), sql))
+            .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .unwrap()
             .unwrap();
@@ -224,7 +224,7 @@ mod tests {
         // The value is the row's own `created_at`, not "now": the state says
         // "this predates the column", which is what the sweep reasons about.
         let row = db
-            .query_one(Statement::from_string(
+            .query_one_raw(Statement::from_string(
                 db.get_database_backend(),
                 "SELECT CAST(created_at AS TEXT), CAST(dispatched_at AS TEXT) \
                  FROM repo_events WHERE repo_id = 1",

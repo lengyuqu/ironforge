@@ -24,7 +24,7 @@ pub async fn find_by_id_for_update(
     PrEntity::update_many()
         .col_expr(
             pull_request::Column::UpdatedAt,
-            Expr::col(pull_request::Column::UpdatedAt).into(),
+            Expr::col(pull_request::Column::UpdatedAt),
         )
         .filter(pull_request::Column::Id.eq(id))
         .exec(txn)

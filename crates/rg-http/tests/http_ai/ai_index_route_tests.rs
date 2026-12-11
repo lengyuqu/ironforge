@@ -97,7 +97,7 @@ async fn ai_index_route_is_mounted_and_indexes_a_repository() {
     use sea_orm::{ConnectionTrait, Statement};
     let backend = db.get_database_backend();
     let row = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             backend,
             "SELECT COUNT(*) AS cnt FROM code_fts WHERE file_path LIKE '%hello.rs'".to_string(),
         ))
@@ -163,7 +163,7 @@ async fn seed_repository(
 async fn scalar(db: &rg_db::DatabaseConnection, sql: &str) -> i64 {
     use sea_orm::{ConnectionTrait, Statement};
     let row = db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             db.get_database_backend(),
             sql.to_string(),
         ))

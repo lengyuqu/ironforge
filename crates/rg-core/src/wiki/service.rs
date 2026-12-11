@@ -63,7 +63,7 @@ pub async fn create_page(
     let backend = db.get_database_backend();
     let sql = metadata_fts_upsert_sql(backend, "wiki_pages_fts", "title, content");
     if let Err(e) = db
-        .execute(sea_orm::Statement::from_sql_and_values(
+        .execute_raw(sea_orm::Statement::from_sql_and_values(
             backend,
             rg_db::prepare_sql(backend, &sql),
             [page_id.into(), page_title.into(), page_content.into()],
@@ -147,7 +147,7 @@ pub async fn update_page(
             let locked = wiki_page::Entity::update_many()
                 .col_expr(
                     wiki_page::Column::Id,
-                    sea_orm::sea_query::Expr::col(wiki_page::Column::Id).into(),
+                    sea_orm::sea_query::Expr::col(wiki_page::Column::Id),
                 )
                 .filter(wiki_page::Column::RepoId.eq(repo_id))
                 .filter(wiki_page::Column::Title.eq(title))
@@ -275,7 +275,7 @@ pub async fn delete_page(db: &DatabaseConnection, repo_id: i64, title: &str) -> 
     // Delete from the cross-backend metadata FTS index (non-fatal).
     let backend = db.get_database_backend();
     if let Err(e) = db
-        .execute(sea_orm::Statement::from_sql_and_values(
+        .execute_raw(sea_orm::Statement::from_sql_and_values(
             backend,
             rg_db::prepare_sql(backend, "DELETE FROM wiki_pages_fts WHERE rowid = ?"),
             [page_id.into()],

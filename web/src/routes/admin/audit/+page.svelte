@@ -64,7 +64,7 @@
       if (!isCurrent()) return;
       const last = Math.max(1, Math.ceil(result.total / result.per_page));
       if (reqPage > last) {
-        await goto(buildQueryHref(page.url, { page: last <= 1 ? null : last }), { replaceState: true, keepFocus: true });
+        await goto(buildQueryHref(page.url, { page: last <= 1 ? null : last }), { replaceState: true, reset: false });
         return;
       }
       logs = result.logs;
@@ -85,7 +85,7 @@
     if (href === page.url.pathname + page.url.search) {
       void loadLogs(1, next);
     } else {
-      void goto(href, { keepFocus: true });
+      void goto(href, { reset: false });
     }
   }
 
@@ -111,13 +111,13 @@
   function prevPage() {
     if (currentPage > 1) {
       const next = currentPage - 1;
-      void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
+      void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { reset: false });
     }
   }
 
   function nextPage() {
     if (currentPage < totalPages) {
-      void goto(buildQueryHref(page.url, { page: currentPage + 1 }), { keepFocus: true });
+      void goto(buildQueryHref(page.url, { page: currentPage + 1 }), { reset: false });
     }
   }
 </script>

@@ -288,7 +288,7 @@ fn repository_name_matches(namespace: SimpleExpr, text: &str) -> Condition {
     let contains = |expr: SimpleExpr, value: &str| {
         Expr::expr(Func::lower(expr)).like(LikeExpr::new(super::like_pattern(value)).escape('!'))
     };
-    let name = Expr::col((RepoEntity, repository::Column::Name)).into();
+    let name = Expr::col((RepoEntity, repository::Column::Name));
     match text.split_once('/') {
         Some((owner, repo)) => Condition::all()
             .add(contains(namespace, owner.trim()))
@@ -449,7 +449,7 @@ pub async fn soft_delete(db: &DatabaseConnection, id: i64) -> Result<()> {
 pub async fn update_stars_count(db: &DatabaseConnection, id: i64) -> Result<()> {
     let count = crate::ops::repo_star_ops::count_by_repo(db, id).await?;
     let backend = db.get_database_backend();
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         backend,
         crate::prepare_sql(
             backend,
@@ -472,7 +472,7 @@ pub async fn update_forks_count(db: &DatabaseConnection, id: i64) -> Result<()> 
         .await
         .context("db: count forks")? as i64;
     let backend = db.get_database_backend();
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         backend,
         crate::prepare_sql(
             backend,

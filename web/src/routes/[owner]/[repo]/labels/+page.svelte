@@ -58,7 +58,7 @@
     const fields = new FormData(event.currentTarget);
     const q = String(fields.get('q') ?? '').trim();
     const sort = fields.get('sort') === 'most_open' ? 'most_open' : null;
-    void goto(buildQueryHref(page.url, { q, sort }), { keepFocus: true });
+    void goto(buildQueryHref(page.url, { q, sort }), { reset: false });
   }
 
   function issueHref(id: number, state: 'open' | 'closed' | 'all') {

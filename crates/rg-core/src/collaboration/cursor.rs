@@ -31,7 +31,8 @@ struct Payload {
 }
 
 fn mac(key: &[u8], body: &[u8]) -> Hmac<Sha256> {
-    let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC accepts any key length");
+    let mut mac =
+        <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key).expect("HMAC accepts any key length");
     mac.update(KEY_DOMAIN);
     mac.update(body);
     mac

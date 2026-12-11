@@ -21,7 +21,7 @@ chrono = { workspace = true }
 uuid = { workspace = true }
 argon2 = { workspace = true }
 password-hash = { workspace = true }
-rand_core = { workspace = true, features = ["std"] }
+rand_core = { workspace = true }
 jsonwebtoken = { workspace = true }
 sea-orm = { workspace = true }
 reqwest = { workspace = true }

@@ -141,7 +141,7 @@ async fn reject_existing_duplicates(connection: &impl ConnectionTrait) -> Result
         ),
     ] {
         let rows = connection
-            .query_all(Statement::from_string(DatabaseBackend::MySql, sql))
+            .query_all_raw(Statement::from_string(DatabaseBackend::MySql, sql))
             .await?;
         for row in rows {
             let ns: i64 = row.try_get_by_index(0)?;

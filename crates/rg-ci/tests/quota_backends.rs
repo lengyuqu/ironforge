@@ -23,7 +23,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use rg_ci::quota;
 use rg_core::error::CoreError;
-use rg_db::sea_orm::{ConnectionTrait, NotSet, Set};
+use rg_db::sea_orm::{NotSet, Set};
 use rg_db::DatabaseConnection;
 
 /// Migrations must not race when several tests open the same server database.

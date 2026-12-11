@@ -95,7 +95,7 @@
       if (!response && !loading) void load(repository);
       return;
     }
-    void goto(buildQueryHref(page.url, { repository }), { keepFocus: true });
+    void goto(buildQueryHref(page.url, { repository }), { reset: false });
   }
 
   function key(eventType: string, channel: NotificationChannel) {

@@ -78,7 +78,7 @@ describe('LoginAttemptsSection.svelte', () => {
     await fireEvent.click(screen.getByRole('button', { name: 'Apply' }));
     expect(navigation).toHaveBeenCalledWith(
       '/admin/login-attempts?username=bob&status=failure',
-      { keepFocus: true },
+      { reset: false },
     );
   });
 
@@ -98,7 +98,7 @@ describe('LoginAttemptsSection.svelte', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'Next page' }));
     expect(navigation).toHaveBeenCalledWith(
       '/admin/login-attempts?username=bob&status=failure&page=2',
-      { keepFocus: true },
+      { reset: false },
     );
   });
 

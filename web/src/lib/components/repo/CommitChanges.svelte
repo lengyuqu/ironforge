@@ -43,7 +43,7 @@
   }
 
   function changeParent(number: number) {
-    void goto(buildQueryHref(page.url, { parent: number > 1 ? number : null }), { keepFocus: true, noScroll: true });
+    void goto(buildQueryHref(page.url, { parent: number > 1 ? number : null }), { reset: false });
   }
 </script>
 

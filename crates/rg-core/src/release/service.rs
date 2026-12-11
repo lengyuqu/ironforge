@@ -223,7 +223,7 @@ pub async fn upload_asset(
         use sha2::Digest;
         let mut hasher = sha2::Sha256::new();
         hasher.update(data);
-        format!("{:x}", hasher.finalize())
+        hex::encode(hasher.finalize())
     };
 
     // Create DB record first to get asset ID

@@ -292,7 +292,7 @@ mod tests {
 
     async fn count(db: &sea_orm::DatabaseConnection, sql: &str) -> i64 {
         let row = db
-            .query_one(Statement::from_string(db.get_database_backend(), sql))
+            .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .unwrap()
             .unwrap();
@@ -395,7 +395,7 @@ mod tests {
         let exec = |sql: String| {
             let db = db.clone();
             async move {
-                db.execute(Statement::from_string(db.get_database_backend(), sql))
+                db.execute_raw(Statement::from_string(db.get_database_backend(), sql))
                     .await
             }
         };

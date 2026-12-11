@@ -71,7 +71,7 @@ mod tests {
         let sql =
             format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = '{column}'");
         let row = db
-            .query_one(Statement::from_string(db.get_database_backend(), sql))
+            .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .unwrap()
             .unwrap();
@@ -87,7 +87,7 @@ mod tests {
         let sql =
             format!("SELECT dflt_value FROM pragma_table_info('{table}') WHERE name = '{column}'");
         let row = db
-            .query_one(Statement::from_string(db.get_database_backend(), sql))
+            .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .unwrap()
             .unwrap();

@@ -128,7 +128,7 @@ describe('/admin/audit/+page.svelte', () => {
     expect(applied.searchParams.has('page')).toBe(false);
 
     await fireEvent.click(screen.getByRole('button', { name: 'admin.audit.clear_filters' }));
-    expect(gotoMock).toHaveBeenCalledWith('/admin/audit', { keepFocus: true });
+    expect(gotoMock).toHaveBeenCalledWith('/admin/audit', { reset: false });
   });
 
   it('can filter directly by the represented user in the audit record', async () => {
@@ -144,6 +144,6 @@ describe('/admin/audit/+page.svelte', () => {
     await fireEvent.click(await screen.findByRole('button', { name: 'admin.audit.fields.details' }));
     expect(await screen.findByText('operator (#9)')).toBeInTheDocument();
     await fireEvent.click(screen.getByRole('button', { name: 'admin.audit.filter_subject' }));
-    expect(gotoMock).toHaveBeenCalledWith('/admin/audit?action=user.login&on_behalf_of_user_id=9', { keepFocus: true });
+    expect(gotoMock).toHaveBeenCalledWith('/admin/audit?action=user.login&on_behalf_of_user_id=9', { reset: false });
   });
 });

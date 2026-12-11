@@ -131,8 +131,7 @@
       if (reqPage > lastPage) {
         void goto(buildQueryHref(page.url, { page: lastPage > 1 ? lastPage : null }), {
           replaceState: true,
-          keepFocus: true,
-          noScroll: true,
+          reset: false,
         });
         return;
       }
@@ -162,13 +161,13 @@
     if (href === page.url.pathname + page.url.search) {
       void loadPipelines();
     } else {
-      void goto(href, { keepFocus: true });
+      void goto(href, { reset: false });
     }
   }
 
   function changePage(nextPage: number) {
     void goto(buildQueryHref(page.url, { page: nextPage === 1 ? null : nextPage }), {
-      keepFocus: true,
+      reset: false,
     });
   }
 
@@ -184,7 +183,7 @@
   }
 
   function updateSelection(updates: Parameters<typeof buildQueryHref>[1], replaceState = false) {
-    return goto(buildQueryHref(page.url, updates), { noScroll: true, keepFocus: true, replaceState });
+    return goto(buildQueryHref(page.url, updates), { reset: false, replaceState });
   }
 
   function selectPipeline(id: number) {

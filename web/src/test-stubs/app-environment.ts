@@ -1,4 +1,4 @@
-// Test stub for the SvelteKit virtual module $app/environment.
+// Test stub for the SvelteKit virtual module $app/env.
 // The real module re-exports from '__sveltekit/environment', which cannot
 // resolve under vitest. happy-dom simulates a browser, so browser=true.
 export const browser = true;

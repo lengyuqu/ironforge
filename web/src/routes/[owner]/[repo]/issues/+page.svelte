@@ -154,37 +154,32 @@
 
   function changeFilter(next: string) {
     void goto(buildQueryHref(page.url, { state: next === 'open' ? null : next, page: null }), {
-      keepFocus: true,
-      noScroll: true,
+      reset: false,
     });
   }
 
   function changeMilestone(next: string) {
     void goto(buildQueryHref(page.url, { milestone: next || null, page: null }), {
-      keepFocus: true,
-      noScroll: true,
+      reset: false,
     });
   }
 
   function changeLabel(next: string) {
     void goto(buildQueryHref(page.url, { label_id: next || null, page: null }), {
-      keepFocus: true,
-      noScroll: true,
+      reset: false,
     });
   }
 
   function changeAssignee(checked: boolean) {
     void goto(buildQueryHref(page.url, { assignee: checked ? viewer : null, page: null }), {
-      keepFocus: true,
-      noScroll: true,
+      reset: false,
     });
   }
 
   function changePage(nextPage: number, replaceState = false) {
     return goto(buildQueryHref(page.url, { page: nextPage === 1 ? null : nextPage }), {
-      keepFocus: true,
       replaceState,
-      noScroll: replaceState,
+      reset: false,
     });
   }
 
@@ -200,7 +195,7 @@
     if (href === page.url.pathname + page.url.search) {
       void loadIssues();
     } else {
-      void goto(href, { keepFocus: true, noScroll: true });
+      void goto(href, { reset: false });
     }
   }
 

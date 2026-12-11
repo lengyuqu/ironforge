@@ -133,7 +133,7 @@ fn job_updated_at_value<C: ConnectionTrait>(
 /// concurrent writer commits. Acquire its writer lock before any reads; the
 /// predicate matches no rows, so it neither mutates data nor fires row triggers.
 async fn lock_sqlite_ci_writer(txn: &DatabaseTransaction) -> Result<()> {
-    if txn.get_database_backend() == DatabaseBackend::Sqlite {
+    if ConnectionTrait::get_database_backend(txn) == DatabaseBackend::Sqlite {
         txn.execute_unprepared("UPDATE pipeline_stages SET id = id WHERE 0")
             .await
             .context("db: acquire SQLite CI writer lock")?;
@@ -219,7 +219,7 @@ pub async fn list_by_repo_and_commit<C: ConnectionTrait>(
         return pipeline::Model::find_by_statement(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             format!("SELECT {PG_PIPELINE_COLUMNS} FROM pipelines WHERE repo_id = $1 AND commit_sha = $2 ORDER BY id DESC LIMIT $3"),
-            [repo_id.into(), commit_sha.into(), (limit.min(i64::MAX as u64) as i64).into()],
+            [repo_id.into(), commit_sha.into(), (std::cmp::min(limit, i64::MAX as u64) as i64).into()],
         )).all(db).await.context("db: list pipelines by commit");
     }
     pipeline::Entity::find()
@@ -287,7 +287,7 @@ pub async fn list_pipelines_by_repo_paginated<C: ConnectionTrait>(
         let column: SimpleExpr = if backend == DatabaseBackend::MySql {
             column.cast_as(Alias::new("BINARY"))
         } else {
-            column.into()
+            column
         };
         query = if reference.starts_with("refs/") {
             query.filter(Expr::expr(column).eq(reference))

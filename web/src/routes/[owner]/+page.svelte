@@ -41,8 +41,7 @@
       if (reqPage > 1 && result.data.length === 0 && total > 0) {
         void goto(buildQueryHref(page.url, { page: null }), {
           replaceState: true,
-          keepFocus: true,
-          noScroll: true,
+          reset: false,
         });
       }
     } catch (e) {
@@ -57,7 +56,7 @@
 
   function changePage(nextPage: number) {
     void goto(buildQueryHref(page.url, { page: nextPage === 1 ? null : nextPage }), {
-      keepFocus: true,
+      reset: false,
     });
   }
 </script>

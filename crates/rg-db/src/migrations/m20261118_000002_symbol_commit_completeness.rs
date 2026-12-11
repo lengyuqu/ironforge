@@ -141,7 +141,7 @@ mod tests {
     const SHA: &str = "0123456789abcdef0123456789abcdef01234567";
 
     async fn count(db: &DatabaseConnection, sql: &str) -> i64 {
-        db.query_one(Statement::from_string(db.get_database_backend(), sql))
+        db.query_one_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .unwrap()
             .unwrap()
@@ -162,7 +162,7 @@ mod tests {
     async fn files_total(db: &DatabaseConnection) -> i64 {
         // `files_total` is `INTEGER` (INT4 on PostgreSQL); read it at its own
         // width instead of casting, which differs between the three backends.
-        db.query_one(Statement::from_string(
+        db.query_one_raw(Statement::from_string(
             db.get_database_backend(),
             format!("SELECT files_total FROM {SYMBOL_COMMITS} LIMIT 1"),
         ))
@@ -341,7 +341,7 @@ mod tests {
             .await
             .unwrap());
         assert_eq!(
-            db.query_one(Statement::from_string(
+            db.query_one_raw(Statement::from_string(
                 db.get_database_backend(),
                 format!("SELECT files_total FROM {SYMBOL_COMMITS} WHERE repo_id = {repo_id}"),
             ))

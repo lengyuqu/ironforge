@@ -36,7 +36,7 @@
   });
 
   function changePage(next: number, replaceState = false) {
-    return goto(buildQueryHref(page.url, { [pageParam]: next > 1 ? next : null }), { keepFocus: true, noScroll: true, replaceState });
+    return goto(buildQueryHref(page.url, { [pageParam]: next > 1 ? next : null }), { reset: false, replaceState });
   }
 
   async function load() {

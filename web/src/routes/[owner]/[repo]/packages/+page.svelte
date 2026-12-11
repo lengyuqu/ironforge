@@ -67,18 +67,18 @@
 
   function handleFormatChange() {
     void goto(buildQueryHref(page.url, { format: formatFilter || null, page: null }), {
-      keepFocus: true,
+      reset: false,
     });
   }
 
   function handleSearch() {
     void goto(buildQueryHref(page.url, { q: searchQuery.trim() || null, page: null }), {
-      keepFocus: true,
+      reset: false,
     });
   }
 
   function handlePageChange(next: number) {
-    void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true });
+    void goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { reset: false });
   }
 </script>
 

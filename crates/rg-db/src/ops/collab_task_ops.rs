@@ -239,7 +239,7 @@ pub async fn update_cas(
         TaskEntity::update_many()
             .col_expr(
                 collab_task::Column::UpdatedAt,
-                Expr::col(collab_task::Column::UpdatedAt).into(),
+                Expr::col(collab_task::Column::UpdatedAt),
             )
             .filter(collab_task::Column::Id.eq(id))
             .filter(collab_task::Column::RepoId.eq(repo_id))

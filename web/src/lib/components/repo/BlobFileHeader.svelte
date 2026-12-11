@@ -2,7 +2,7 @@
   // Blob file header — filename, line/size meta and the action row
   // (rendered/source toggle, copy path/link, edit link, delete toggle).
   // Copy actions are self-contained clipboard operations.
-  import { browser } from '$app/environment';
+  import { browser } from '$app/env';
   import { createT } from '$lib/i18n';
   import { buildBlobHref, buildEditHref, buildHistoryHref } from '$lib/utils/repoUrls';
 

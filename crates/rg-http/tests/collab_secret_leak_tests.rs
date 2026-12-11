@@ -145,7 +145,7 @@ async fn t09_session_secret_never_leaves_the_registration_response() {
     ] {
         let rows = env
             .db
-            .query_all(Statement::from_string(
+            .query_all_raw(Statement::from_string(
                 env.db.get_database_backend(),
                 format!("SELECT * FROM {table}"),
             ))

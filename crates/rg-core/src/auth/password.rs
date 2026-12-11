@@ -5,17 +5,14 @@
 
 use crate::error::{CoreError, CoreResult};
 use argon2::{
-    password_hash::{PasswordHash, PasswordHasher, PasswordVerifier, SaltString},
+    password_hash::{phc::PasswordHash, PasswordHasher, PasswordVerifier},
     Argon2,
 };
-use rand_core::OsRng;
 
 /// Hash a plaintext password. Returns a PHC-format string (includes algorithm, params, salt, hash).
 pub fn hash_password(password: &str) -> CoreResult<String> {
-    let salt = SaltString::generate(&mut OsRng);
-    let argon2 = Argon2::default();
-    let hash = argon2
-        .hash_password(password.as_bytes(), &salt)
+    let hash = Argon2::default()
+        .hash_password(password.as_bytes())
         .map_err(|e| CoreError::internal(format!("password hashing failed: {}", e)))?;
     Ok(hash.to_string())
 }

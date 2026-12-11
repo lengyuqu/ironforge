@@ -64,7 +64,7 @@ pub async fn list_by_registry(
 /// Increment download count.
 pub async fn increment_download_count(db: &DatabaseConnection, id: i64) -> Result<(), DbErr> {
     let backend = db.get_database_backend();
-    db.execute(Statement::from_sql_and_values(
+    db.execute_raw(Statement::from_sql_and_values(
         backend,
         crate::prepare_sql(
             backend,

@@ -59,7 +59,7 @@
   }
 
   function changePage(next: number, replaceState = false) {
-    return goto(buildQueryHref(page.url, { page: next > 1 ? next : null }), { keepFocus: true, replaceState });
+    return goto(buildQueryHref(page.url, { page: next > 1 ? next : null }), { reset: false, replaceState });
   }
 
   function search(event: SubmitEvent & { currentTarget: HTMLFormElement }) {
@@ -67,7 +67,7 @@
     const q = String(new FormData(event.currentTarget).get('q') ?? '').trim();
     const href = buildQueryHref(page.url, { q, page: null });
     if (href === page.url.pathname + page.url.search) void load(request);
-    else void goto(href, { keepFocus: true });
+    else void goto(href, { reset: false });
   }
 </script>
 

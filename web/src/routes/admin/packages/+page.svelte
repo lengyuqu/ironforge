@@ -64,11 +64,11 @@
       void load(filters);
       return;
     }
-    void goto(buildQueryHref(page.url, { q, format, page: null }), { keepFocus: true });
+    void goto(buildQueryHref(page.url, { q, format, page: null }), { reset: false });
   }
 
   function changePage(next: number, replaceState = false) {
-    return goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { keepFocus: true, replaceState });
+    return goto(buildQueryHref(page.url, { page: next <= 1 ? null : next }), { reset: false, replaceState });
   }
 
   function packageHref(entry: AdminPackageEntry) {

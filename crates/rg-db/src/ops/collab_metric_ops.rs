@@ -78,12 +78,12 @@ pub async fn record<C: ConnectionTrait>(db: &C, event: NewEvent<'_>) -> Result<(
         // MySQL rounds fractional seconds on writes to TIMESTAMP(0). Creation
         // hooks may receive an already rounded-up object timestamp; it cannot
         // have happened after the server clock at the time we record the event.
-        let at = event.occurred_at.min(Utc::now());
+        let at = std::cmp::min(event.occurred_at, Utc::now());
         DateTime::from_timestamp(at.timestamp(), 0).unwrap_or(at)
     } else {
         event.occurred_at
     };
-    let occurred_at = newest.map_or(at, |n| n.max(at));
+    let occurred_at = newest.map_or(at, |n| std::cmp::max(n, at));
     ActiveModel {
         id: Set(uuid::Uuid::new_v4().to_string()),
         repo_id: Set(event.repo_id),
@@ -141,7 +141,7 @@ pub async fn baseline_taken_at<C: ConnectionTrait>(
         .context("db: baseline row")?
         .map(|row| row.taken_at);
     Ok(match (from_event, from_row) {
-        (Some(a), Some(b)) => Some(a.min(b)),
+        (Some(a), Some(b)) => Some(std::cmp::min(a, b)),
         (a, b) => a.or(b),
     })
 }
@@ -353,7 +353,7 @@ pub async fn take_baseline(
         TaskEntity::update_many()
             .col_expr(
                 collab_task::Column::UpdatedAt,
-                Expr::col(collab_task::Column::UpdatedAt).into(),
+                Expr::col(collab_task::Column::UpdatedAt),
             )
             .filter(collab_task::Column::Id.eq(id.as_str()))
             .filter(collab_task::Column::RepoId.eq(repo_id))
@@ -401,7 +401,7 @@ pub async fn take_baseline(
         HandoffEntity::update_many()
             .col_expr(
                 collab_handoff::Column::Version,
-                Expr::col(collab_handoff::Column::Version).into(),
+                Expr::col(collab_handoff::Column::Version),
             )
             .filter(collab_handoff::Column::Id.eq(id.as_str()))
             .filter(collab_handoff::Column::RepoId.eq(repo_id))
@@ -449,7 +449,7 @@ pub async fn take_baseline(
         QuestionEntity::update_many()
             .col_expr(
                 collab_question::Column::Version,
-                Expr::col(collab_question::Column::Version).into(),
+                Expr::col(collab_question::Column::Version),
             )
             .filter(collab_question::Column::Id.eq(id.as_str()))
             .filter(collab_question::Column::RepoId.eq(repo_id))

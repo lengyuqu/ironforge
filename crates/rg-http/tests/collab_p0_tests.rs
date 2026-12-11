@@ -1420,7 +1420,7 @@ async fn count_rows(env: &Env, table: &str, repo_id: i64) -> i64 {
     let backend = env.db.get_database_backend();
     let row = env
         .db
-        .query_one(Statement::from_string(
+        .query_one_raw(Statement::from_string(
             backend,
             format!("SELECT COUNT(*) AS n FROM {table} WHERE repo_id = {repo_id}"),
         ))
@@ -1577,7 +1577,7 @@ async fn o03a_repository_delete_is_soft_and_keeps_every_collaboration_record() {
     // Removing the repository row itself (database administration) cascades.
     use rg_db::sea_orm::{ConnectionTrait, Statement};
     env.db
-        .execute(Statement::from_string(
+        .execute_raw(Statement::from_string(
             env.db.get_database_backend(),
             format!("DELETE FROM repositories WHERE id = {}", env.repo_id),
         ))

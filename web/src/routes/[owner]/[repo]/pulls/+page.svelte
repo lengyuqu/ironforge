@@ -56,8 +56,7 @@
       if (reqPage > 1 && res.data.length === 0 && total > 0) {
         void goto(buildQueryHref(page.url, { page: null }), {
           replaceState: true,
-          keepFocus: true,
-          noScroll: true,
+          reset: false,
         });
       }
     } catch (e) {
@@ -72,14 +71,13 @@
 
   function changeFilter(next: string) {
     void goto(buildQueryHref(page.url, { state: next === 'open' ? null : next, page: null }), {
-      keepFocus: true,
-      noScroll: true,
+      reset: false,
     });
   }
 
   function changePage(nextPage: number) {
     void goto(buildQueryHref(page.url, { page: nextPage === 1 ? null : nextPage }), {
-      keepFocus: true,
+      reset: false,
     });
   }
 
@@ -91,7 +89,7 @@
   function closeCreate() {
     showCreate = false;
     if (fromComparison) {
-      void goto(buildQueryHref(page.url, { new: null, base: null, head: null }), { keepFocus: true });
+      void goto(buildQueryHref(page.url, { new: null, base: null, head: null }), { reset: false });
     }
   }
 </script>

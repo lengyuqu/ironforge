@@ -69,6 +69,7 @@ pub fn fts_match(
                 vec![raw_query.to_string(), raw_query.to_string()],
             )
         }
+        _ => panic!("unsupported database backend: {backend:?}"),
     }
 }
 
@@ -88,6 +89,7 @@ pub fn code_fts_snippet_expr(backend: DatabaseBackend, table: &str, has_query: b
         DatabaseBackend::Postgres | DatabaseBackend::MySql => {
             format!("SUBSTRING({table}.content, 1, 200)")
         }
+        _ => panic!("unsupported database backend: {backend:?}"),
     }
 }
 
@@ -143,6 +145,7 @@ pub fn metadata_fts_upsert_sql(
                 "INSERT INTO {table}(rowid, {non_key_cols}) VALUES ({placeholders}) ON DUPLICATE KEY UPDATE {set}"
             )
         }
+        _ => panic!("unsupported database backend: {backend:?}"),
     }
 }
 

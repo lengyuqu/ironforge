@@ -516,21 +516,20 @@ impl From<rg_db::entities::access_token::Model> for AccessTokenResponse {
 /// predictable fallback. The previous implementation embedded the wall clock
 /// and fell back to `(nanos << 32) | pid` when `/dev/urandom` could not be
 /// opened — both attacker-guessable, which turns a bearer credential into a
-/// brute-forceable one. `OsRng` panics if the OS entropy source is
+/// brute-forceable one. `rand::rng()` panics if the OS entropy source is
 /// unavailable: failing closed is the only safe outcome for a secret.
 fn generate_token() -> String {
-    use rand::rngs::OsRng;
-    use rand::RngCore;
+    use rand::Rng;
 
     let mut buf = [0u8; 32];
-    OsRng.fill_bytes(&mut buf);
+    rand::rng().fill_bytes(&mut buf);
     format!("ifp_{}", hex::encode(buf))
 }
 
 fn hash_token(token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(token.as_bytes());
-    format!("{:x}", hasher.finalize())
+    hex::encode(hasher.finalize())
 }
 
 /// GET /api/v1/users/tokens

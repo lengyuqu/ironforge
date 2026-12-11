@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use sea_orm::{
     sea_query::{
-        Alias, Asterisk, Expr, Func, LikeExpr, Query, SelectStatement, SimpleExpr, UnionType,
+        Alias, Asterisk, Expr, ExprTrait, Func, LikeExpr, Query, SelectStatement, SimpleExpr,
+        UnionType,
     },
     ColumnTrait, Condition, ConnectionTrait, DatabaseConnection, FromQueryResult, JoinType, Order,
 };
@@ -157,7 +158,7 @@ pub async fn list_inventory(
     let mut count = query.clone();
     count.expr_as(Func::count(Expr::col(Asterisk)), Alias::new("total"));
     let total = db
-        .query_one(backend.build(&count))
+        .query_one_raw(backend.build(&count))
         .await
         .context("db: count package inventory")?
         .context("db: package inventory count missing")?

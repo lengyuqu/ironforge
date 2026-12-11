@@ -84,7 +84,7 @@ mod tests {
             "SELECT COUNT(*) FROM pragma_table_info('pipeline_jobs') WHERE name = '{column}'"
         );
         let row = db
-            .query_one(Statement::from_string(db.get_database_backend(), sql))
+            .query_one_raw(Statement::from_string(db.get_database_backend(), sql))
             .await
             .unwrap()
             .unwrap();

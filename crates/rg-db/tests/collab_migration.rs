@@ -32,8 +32,9 @@ async fn existing_tables(db: &rg_db::DatabaseConnection) -> Vec<String> {
         DatabaseBackend::MySql => {
             "SELECT table_name FROM information_schema.tables WHERE table_schema = DATABASE()"
         }
+        _ => panic!("unsupported database backend: {backend:?}"),
     };
-    db.query_all(Statement::from_string(backend, sql.to_string()))
+    db.query_all_raw(Statement::from_string(backend, sql.to_string()))
         .await
         .unwrap()
         .iter()
@@ -92,7 +93,7 @@ async fn upgrade_rollback_and_reapply_on_the_configured_backend() {
     // And the schema is usable after the round trip: constraints still bite.
     let backend = db.get_database_backend();
     let bad = db
-        .execute(Statement::from_string(
+        .execute_raw(Statement::from_string(
             backend,
             "INSERT INTO collab_tasks (id, repo_id, title, status, paths_json, version, next_seq, created_at, updated_at) \
              VALUES ('00000000-0000-4000-8000-000000000001', 999999999, 't', 'open', '[]', 1, 0, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"

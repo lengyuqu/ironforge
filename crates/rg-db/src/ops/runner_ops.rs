@@ -22,7 +22,7 @@ pub struct RegisteredRunner {
 /// password-style KDF is needed) and keeps lookup a single indexed query.
 pub fn hash_token(token: &str) -> String {
     use sha2::{Digest, Sha256};
-    format!("{:x}", Sha256::digest(token.as_bytes()))
+    hex::encode(Sha256::digest(token.as_bytes()))
 }
 
 /// Register a new runner.
