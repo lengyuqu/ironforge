@@ -1,0 +1,7 @@
+# TS 7 support shipped in these four packages. The default 24-hour wait
+# expires for all four on 2026-12-12 at 20:31 UTC.
+minimumReleaseAgeExclude:
+  - '@sveltejs/load-config@0.2.4'
+  - '@sveltejs/ts-content-mapper@0.2.0'
+  - svelte-check@4.8.0
+  - svelte2tsx@0.7.65
