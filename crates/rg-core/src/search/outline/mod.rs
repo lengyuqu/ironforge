@@ -27,8 +27,8 @@
 //!
 //! # Svelte
 //!
-//! `tree-sitter-svelte` only ever published 0.10.2, which pins
-//! `tree-sitter ^0.20.6`. Its `Language` type is incompatible with the 0.25
+//! `tree-sitter-svelte` 0.10.2 pins `tree-sitter ^0.20.6`.
+//! Its `Language` type is incompatible with the workspace's tree-sitter
 //! runtime (two different `tree-sitter` crates would be linked), so Svelte is a
 //! documented best-effort fallback: `<script>` blocks are located textually and
 //! their contents are parsed with the TypeScript grammar. Markup is not parsed;

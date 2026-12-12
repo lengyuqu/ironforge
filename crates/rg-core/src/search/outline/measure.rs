@@ -451,7 +451,7 @@ fn count_identifiers(
     let mut longest = 0usize;
     let lines: Option<Vec<&str>> = dumper.as_ref().map(|_| source.lines().collect());
     while let Some(matched) = matches.next() {
-        for capture in matched.captures {
+        for capture in matched.captures() {
             let Ok(slice) = capture.node.utf8_text(text) else {
                 continue;
             };

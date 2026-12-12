@@ -11,22 +11,23 @@
 #     ironforge:latest
 
 # ── Stage 1: Frontend (SvelteKit SPA) ────────────────────────
-FROM node:22-alpine AS frontend-builder
+FROM node:26-alpine AS frontend-builder
 WORKDIR /build/web
 
 # Cache pnpm deps
-COPY web/package.json web/pnpm-lock.yaml ./
-RUN corepack enable && pnpm install --frozen-lockfile
+COPY web/package.json web/pnpm-lock.yaml web/pnpm-workspace.yaml ./
+RUN npm install --global "$(node -p 'require("./package.json").packageManager')" \
+    && pnpm install --frozen-lockfile --ignore-scripts
 
 # Build the SPA (static adapter, output to ./build/)
-COPY web/svelte.config.js web/tsconfig.json web/vite.config.ts ./
+COPY web/tsconfig.json web/vite.config.ts ./
 COPY web/src/ ./src/
 COPY web/static/ ./static/
-RUN pnpm run build
+RUN pnpm exec svelte-kit sync && pnpm run build
 # Output: /build/web/build/ (static adapter with fallback: index.html)
 
 # ── Stage 2: Rust builder ───────────────────────────────────
-FROM rust:1.95.0-slim-bookworm AS rust-chef
+FROM rust:1.100.1-slim-bookworm AS rust-chef
 WORKDIR /build
 RUN cargo install cargo-chef --version 0.1.78 --locked
 
