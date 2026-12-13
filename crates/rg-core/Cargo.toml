@@ -54,7 +54,6 @@ ldap3 = { workspace = true }
 aes-gcm = { workspace = true }
 ed25519-dalek = { workspace = true }
 rand = { workspace = true }
-urlencoding = "2.1"
 http = "1"
 rusty-s3 = { version = "0.12.0", features = ["full"] }
 gix-sec = "0.17"
