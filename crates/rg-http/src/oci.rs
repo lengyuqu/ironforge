@@ -1075,6 +1075,7 @@ async fn stream_body_to_file(body: Body, file_path: &std::path::Path) -> anyhow:
         let data = chunk.map_err(|e| anyhow::anyhow!("body stream error: {}", e))?;
         file.write_all(&data).await?;
     }
+    file.flush().await?;
 
     let size = file.metadata().await?.len() as i64;
     Ok(size)

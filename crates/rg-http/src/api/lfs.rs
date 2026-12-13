@@ -435,6 +435,7 @@ async fn write_body_to_file(body: Body, path: &std::path::Path) -> anyhow::Resul
         file.write_all(&data).await?;
         written += data.len();
     }
+    file.flush().await?;
 
     Ok(written)
 }
