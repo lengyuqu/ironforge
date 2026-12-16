@@ -883,6 +883,16 @@ fn is_http_url(url: &str) -> bool {
     url.starts_with("http://") || url.starts_with("https://")
 }
 
+/// Whether the clone should carry the full source-open options (installed git
+/// config + explicit token) instead of the isolated public-clone options.
+///
+/// A private target always needs them. A public target still needs them when
+/// the caller supplied source credentials, because a source instance may
+/// require authentication to clone even a repository it reports as public.
+fn clone_uses_source_options(auth: Option<&SourceAuth>, target_is_private: bool) -> bool {
+    target_is_private || auth.is_some()
+}
+
 /// Open options for the clone, optionally carrying a credential.
 ///
 /// Mirrors what `gix::prepare_clone_bare` builds internally (full trust, config
@@ -935,10 +945,14 @@ async fn clone_into_target(
         .tempdir_in(parent)?;
     let staged_repo = staging.path().join("clone.git");
     let source_url = source_url.to_owned();
-    let options = if target.is_private {
+    let options = if clone_uses_source_options(auth, target.is_private) {
+        // Explicit source credentials must reach an auth-required source even
+        // when the target repository is public (e.g. Gitea with sign-in
+        // required for git access). No credentials are written to the URL.
         source_open_options(auth, &source_url)
     } else {
-        // Public targets also exclude ambient Git credentials and URL rewrites.
+        // Public targets without an explicit source token exclude ambient Git
+        // credentials and URL rewrites.
         gix::open::Options::isolated()
     };
     let (staging, staged_repo, default_branch) = tokio::task::spawn_blocking(move || {
@@ -3649,6 +3663,21 @@ mod tests {
         );
         assert!(!is_http_url("git://example.com/a.git"));
         assert!(is_http_url("https://example.com/a.git"));
+    }
+
+    /// A public target must still use a supplied source token: auth-required
+    /// instances (e.g. Gitea with `REQUIRE_SIGNIN_VIEW`) reject anonymous
+    /// clones even for repositories reported as public.
+    #[test]
+    fn public_targets_use_explicit_source_credentials() {
+        let auth = SourceAuth {
+            username: "x-access-token".to_string(),
+            token: "token".to_string(),
+        };
+        assert!(clone_uses_source_options(Some(&auth), false));
+        assert!(clone_uses_source_options(None, true));
+        assert!(clone_uses_source_options(Some(&auth), true));
+        assert!(!clone_uses_source_options(None, false));
     }
 
     /// The column has always been named `auth_token_encrypted`, and rows written
