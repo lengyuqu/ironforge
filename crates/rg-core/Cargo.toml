@@ -58,3 +58,9 @@ http = "1"
 rusty-s3 = { version = "0.12.0", features = ["full"] }
 gix-sec = "0.17"
 tempfile = "3"
+
+# gix's curl transport does not pick a TLS backend on Linux (macOS uses the
+# system libcurl with SecureTransport). Without this, Docker/release builds on
+# Linux reject `https://` clone/import with `Protocol "https" is disabled`.
+[target.'cfg(target_os = "linux")'.dependencies]
+gix = { workspace = true, features = ["blocking-http-transport-curl-openssl"] }
