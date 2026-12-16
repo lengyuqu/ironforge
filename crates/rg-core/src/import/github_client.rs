@@ -31,6 +31,26 @@ pub struct GitHubRepo {
     pub html_url: String,
     pub clone_url: String,
     pub owner: GitHubUser,
+    /// Repository topics. Gitea omits the field on older versions.
+    #[serde(default, deserialize_with = "vec_or_null")]
+    pub topics: Vec<String>,
+    /// Homepage URL. Gitea calls the same field `website`.
+    #[serde(default, alias = "website")]
+    pub homepage: Option<String>,
+    /// License metadata. GitHub sends an object, Gitea a string or null.
+    #[serde(default, deserialize_with = "deserialize_license")]
+    pub license: Option<GitHubLicense>,
+}
+
+/// License object from a GitHub/Gitea repository response.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GitHubLicense {
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub spdx_id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
 }
 
 /// User from GitHub API.
@@ -145,11 +165,41 @@ pub struct GitHubRelease {
 pub struct GitHubAsset {
     pub id: i64,
     pub name: String,
+    #[serde(default)]
     pub content_type: String,
+    #[serde(default)]
     pub size: i64,
+    #[serde(default)]
     pub download_count: i64,
+    #[serde(default)]
     pub browser_download_url: String,
+    #[serde(default)]
     pub created_at: String,
+    /// API URL of the asset (`.../releases/assets/{id}`); optional because
+    /// Gitea sends a different shape.
+    #[serde(default)]
+    pub url: Option<String>,
+}
+
+/// Webhook configuration from a GitHub/Gitea repository response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitHubWebhook {
+    #[serde(default)]
+    pub id: i64,
+    #[serde(default)]
+    pub active: bool,
+    #[serde(default, deserialize_with = "vec_or_null")]
+    pub events: Vec<String>,
+    #[serde(default)]
+    pub config: GitHubWebhookConfig,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GitHubWebhookConfig {
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub content_type: Option<String>,
 }
 
 /// Issue/PR comment from GitHub API.
@@ -316,6 +366,58 @@ impl GitHubClient {
         .await
     }
 
+    /// List repository webhooks.
+    pub async fn list_webhooks(&self, owner: &str, repo: &str) -> Result<Vec<GitHubWebhook>> {
+        Self::paginate_all(
+            &self.client,
+            &format!(
+                "{}/repos/{}/{}/hooks?per_page=100",
+                self.base_url, owner, repo
+            ),
+        )
+        .await
+    }
+
+    /// Download one release asset. GitHub and GitHub Enterprise serve the API
+    /// asset endpoint with `Accept: application/octet-stream`; Gitea uses the
+    /// browser download URL instead.
+    pub async fn download_release_asset(
+        &self,
+        owner: &str,
+        repo: &str,
+        asset: &GitHubAsset,
+    ) -> Result<Vec<u8>> {
+        let (url, accept) = if self.base_url.contains("/api/v1") {
+            if asset.browser_download_url.is_empty() {
+                anyhow::bail!("release asset has no download URL");
+            }
+            (asset.browser_download_url.clone(), None)
+        } else {
+            (
+                format!(
+                    "{}/repos/{}/{}/releases/assets/{}",
+                    self.base_url, owner, repo, asset.id
+                ),
+                Some("application/octet-stream"),
+            )
+        };
+        let mut request = self.client.get(&url);
+        if let Some(accept) = accept {
+            request = request.header(header::ACCEPT, accept);
+        }
+        let resp = request.send().await.context("download release asset")?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(super::upstream_api_error("GitHub", status, &body));
+        }
+        let bytes = resp.bytes().await.context("read release asset")?;
+        if bytes.len() > MAX_RELEASE_ASSET_BYTES {
+            anyhow::bail!("release asset exceeds the import size limit");
+        }
+        Ok(bytes.to_vec())
+    }
+
     /// Check if the repository has a wiki.
     pub async fn has_wiki(&self, owner: &str, repo: &str) -> Result<bool> {
         let url = format!("{}/repos/{}/{}", self.base_url, owner, repo);
@@ -409,4 +511,28 @@ where
     T: serde::Deserialize<'de>,
 {
     Ok(Option::<Vec<T>>::deserialize(deserializer)?.unwrap_or_default())
+}
+
+/// Upper bound on one imported release asset held in memory.
+pub const MAX_RELEASE_ASSET_BYTES: usize = 512 * 1024 * 1024;
+
+/// GitHub sends a license object; Gitea sends a string (or null).
+fn deserialize_license<'de, D>(deserializer: D) -> Result<Option<GitHubLicense>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    Ok(match value {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::String(raw)) if raw.trim().is_empty() => None,
+        Some(serde_json::Value::String(raw)) => Some(GitHubLicense {
+            key: Some(raw.clone()),
+            spdx_id: None,
+            name: Some(raw),
+        }),
+        Some(value @ serde_json::Value::Object(_)) => {
+            serde_json::from_value::<GitHubLicense>(value).ok()
+        }
+        Some(_) => None,
+    })
 }

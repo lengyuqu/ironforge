@@ -32,6 +32,41 @@ pub struct GitLabProject {
     pub http_url_to_repo: String,
     pub owner: Option<GitLabUser>,
     pub namespace: GitLabNamespace,
+    #[serde(default)]
+    pub topics: Vec<String>,
+    #[serde(default)]
+    pub license: Option<GitLabLicense>,
+}
+
+/// License metadata from a GitLab project response.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct GitLabLicense {
+    #[serde(default)]
+    pub key: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub nickname: Option<String>,
+}
+
+/// Webhook from a GitLab project.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GitLabHook {
+    pub id: i64,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub push_events: bool,
+    #[serde(default)]
+    pub issues_events: bool,
+    #[serde(default)]
+    pub merge_requests_events: bool,
+    #[serde(default)]
+    pub note_events: bool,
+    #[serde(default)]
+    pub tag_push_events: bool,
+    #[serde(default)]
+    pub releases_events: bool,
 }
 
 /// Namespace from GitLab API.
@@ -312,6 +347,56 @@ impl GitLabClient {
             ),
         )
         .await
+    }
+
+    /// List project webhooks.
+    pub async fn list_hooks(&self, project_id: &str) -> Result<Vec<GitLabHook>> {
+        Self::paginate_all(
+            &self.client,
+            &format!(
+                "{}/projects/{}/hooks?per_page=100",
+                self.base_url,
+                urlencoding(project_id)
+            ),
+        )
+        .await
+    }
+
+    /// Download a release link. The token is only attached when the URL is on
+    /// the GitLab API origin: release links may point at arbitrary third-party
+    /// hosts, and a PRIVATE-TOKEN must never be sent to them.
+    pub async fn download_release_link(&self, url: &str) -> Result<Vec<u8>> {
+        let same_origin = reqwest::Url::parse(&self.base_url)
+            .ok()
+            .zip(reqwest::Url::parse(url).ok())
+            .is_some_and(|(base, target)| {
+                base.scheme() == target.scheme()
+                    && base.host_str() == target.host_str()
+                    && base.port_or_known_default() == target.port_or_known_default()
+            });
+        let client = if same_origin {
+            self.client.clone()
+        } else {
+            Client::builder()
+                .user_agent("IronForge/0.1")
+                .build()
+                .context("build release link client")?
+        };
+        let resp = client
+            .get(url)
+            .send()
+            .await
+            .context("download release link")?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.text().await.unwrap_or_default();
+            return Err(super::upstream_api_error("GitLab", status, &body));
+        }
+        let bytes = resp.bytes().await.context("read release link")?;
+        if bytes.len() > super::github_client::MAX_RELEASE_ASSET_BYTES {
+            anyhow::bail!("release asset exceeds the import size limit");
+        }
+        Ok(bytes.to_vec())
     }
 
     /// List all project members (for user mapping).

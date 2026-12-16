@@ -2243,6 +2243,11 @@ async fn main() -> anyhow::Result<()> {
                 !skip_releases,
                 !skip_labels,
                 !skip_milestones,
+                false,
+                true,
+                std::sync::Arc::new(rg_core::blob_storage::LocalBlobStorage::new(
+                    repo_root.clone(),
+                )),
                 &repo_root,
                 &enc_key,
             )
@@ -3237,6 +3242,8 @@ mod backup_verify_tests {
                 origin_repo_id: Set(None),
 
                 is_template: rg_db::sea_orm::ActiveValue::Set(false),
+
+                ..Default::default()
             },
         )
         .await

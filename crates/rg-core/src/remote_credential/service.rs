@@ -592,6 +592,9 @@ mod tests {
             deleted_at: None,
             origin_repo_id: None,
             is_template: false,
+            topics: None,
+            site: None,
+            license: None,
         };
         assert_eq!(Scope::for_repository(&repo), Scope::Org(7));
         repo.org_id = None;

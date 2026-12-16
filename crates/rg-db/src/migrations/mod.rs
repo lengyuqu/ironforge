@@ -112,6 +112,7 @@ pub mod m20261123_000004_add_repo_template_flag;
 pub mod m20261124_000001_add_pipeline_job_steps;
 pub mod m20261202_000001_create_scoped_webhooks;
 pub mod m20261202_000002_create_webhook_delivery_payloads;
+pub mod m20261216_000001_add_import_full_migration_fields;
 
 use sea_orm_migration::prelude::*;
 
@@ -237,6 +238,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261124_000001_add_pipeline_job_steps::Migration),
             Box::new(m20261202_000001_create_scoped_webhooks::Migration),
             Box::new(m20261202_000002_create_webhook_delivery_payloads::Migration),
+            Box::new(m20261216_000001_add_import_full_migration_fields::Migration),
         ]
     }
 }

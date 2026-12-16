@@ -108,6 +108,8 @@ async fn test_db() -> Fixture {
             origin_repo_id: sea_orm::Set(None),
 
             is_template: sea_orm::ActiveValue::Set(false),
+
+            ..Default::default()
         },
     )
     .await

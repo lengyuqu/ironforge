@@ -26,6 +26,64 @@ pub struct Model {
     pub origin_repo_id: Option<i64>,
     /// Offering this repository as a starting point for new ones.
     pub is_template: bool,
+    /// Repository topics, stored as a JSON array string (SQLite/Postgres/MySQL
+    /// share one text representation). Exposed to clients as a JSON array.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "serialize_topics",
+        deserialize_with = "deserialize_topics"
+    )]
+    pub topics: Option<String>,
+    /// Project homepage / site URL.
+    pub site: Option<String>,
+    /// License identifier (SPDX key where the source provides one).
+    pub license: Option<String>,
+}
+
+fn serialize_topics<S>(topics: &Option<String>, serializer: S) -> Result<S::Ok, S::Error>
+where
+    S: serde::Serializer,
+{
+    match topics {
+        Some(raw) => topic_list(raw).serialize(serializer),
+        None => serializer.serialize_none(),
+    }
+}
+
+fn deserialize_topics<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    match value {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(raw)) => Ok(Some(raw)),
+        Some(serde_json::Value::Array(items)) => {
+            let topics = items
+                .into_iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect::<Vec<_>>();
+            serde_json::to_string(&topics)
+                .map(Some)
+                .map_err(serde::de::Error::custom)
+        }
+        Some(_) => Err(serde::de::Error::custom("topics must be a string or array")),
+    }
+}
+
+/// Read topics from their stored form, tolerating a legacy comma-separated
+/// string as well as the JSON array written by the importer.
+pub fn topic_list(raw: &str) -> Vec<String> {
+    match serde_json::from_str::<Vec<String>>(raw) {
+        Ok(topics) => topics,
+        Err(_) => raw
+            .split(',')
+            .map(str::trim)
+            .filter(|topic| !topic.is_empty())
+            .map(str::to_string)
+            .collect(),
+    }
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

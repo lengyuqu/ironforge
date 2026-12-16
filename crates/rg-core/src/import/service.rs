@@ -19,6 +19,9 @@ use sea_orm::{
 };
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
+
+use crate::blob_storage::BlobStorage;
 
 use rg_db::entities::import_task::{self, Model as ImportTask};
 use rg_db::entities::{label, milestone, repository};
@@ -34,10 +37,11 @@ use crate::import::cnb_client::{
 };
 use crate::import::github_client::{
     GitHubClient, GitHubComment, GitHubIssue, GitHubLabel, GitHubMilestone, GitHubPR, GitHubRef,
-    GitHubRelease, GitHubReview, GitHubUser,
+    GitHubRelease, GitHubRepo, GitHubReview, GitHubUser,
 };
 use crate::import::gitlab_client::{
-    GitLabClient, GitLabIssue, GitLabLabel, GitLabMR, GitLabMilestone, GitLabNote, GitLabRelease,
+    GitLabClient, GitLabHook, GitLabIssue, GitLabLabel, GitLabMR, GitLabMilestone, GitLabNote,
+    GitLabProject, GitLabRelease,
 };
 use crate::import::target::{self, ImportTarget};
 
@@ -46,6 +50,9 @@ use crate::import::target::{self, ImportTarget};
 #[serde(default)]
 pub struct ImportStats {
     pub repo_cloned: bool,
+    /// Count of source repository fields (description, topics, site, license,
+    /// default branch) applied when the import created the target repository.
+    pub repo_metadata_fields_applied: usize,
     pub labels_imported: usize,
     pub milestones_imported: usize,
     pub issues_imported: usize,
@@ -54,6 +61,17 @@ pub struct ImportStats {
     pub pr_reviews_imported: usize,
     pub prs_skipped_unmapped_source: usize,
     pub releases_imported: usize,
+    /// Release assets downloaded from the source and stored in IronForge.
+    pub release_assets_imported: usize,
+    /// Source release assets deliberately not migrated (for example GitLab's
+    /// generated source archives, which are not stored assets).
+    pub release_assets_skipped: usize,
+    /// Webhooks recreated on the target (always without a signing secret).
+    pub webhooks_imported: usize,
+    /// Recreated webhooks whose source secret could not be read and must be
+    /// re-entered manually: source APIs never return hook secrets, so this
+    /// equals `webhooks_imported`.
+    pub webhooks_secret_reentry_required: usize,
     pub wiki_pages_imported: usize,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub failures: Vec<ImportFailure>,
@@ -62,9 +80,13 @@ pub struct ImportStats {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ImportObject {
+    Repository,
     Label,
     Issue,
     PullRequest,
+    Release,
+    ReleaseAsset,
+    Webhook,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -79,6 +101,8 @@ pub enum ImportFailureReason {
     InvalidNumber,
     MissingFromSource,
     Deferred,
+    Download,
+    Unsupported,
 }
 
 /// A user-facing diagnostic. Do not add upstream response text or SQL errors.
@@ -199,15 +223,17 @@ pub async fn run_import(
     db: &DatabaseConnection,
     task: &ImportTask,
     repo_root: &Path,
+    storage: &Arc<dyn BlobStorage>,
     enc_key: &[u8; 32],
 ) -> Result<ImportStats> {
-    run_import_attempt(db, task, repo_root, enc_key, None).await
+    run_import_attempt(db, task, repo_root, storage, enc_key, None).await
 }
 
 async fn run_import_attempt(
     db: &DatabaseConnection,
     task: &ImportTask,
     repo_root: &Path,
+    storage: &Arc<dyn BlobStorage>,
     enc_key: &[u8; 32],
     previous: Option<ImportStats>,
 ) -> Result<ImportStats> {
@@ -231,8 +257,21 @@ async fn run_import_attempt(
     let auth = resolve_source_auth(db, task, enc_key).await?;
 
     match task.platform.as_str() {
-        "github" => run_github_import(db, task, repo_root, auth.as_ref(), &mut stats, None).await?,
-        "gitlab" => run_gitlab_import(db, task, repo_root, auth.as_ref(), &mut stats).await?,
+        "github" => {
+            run_github_import(
+                db,
+                task,
+                repo_root,
+                storage,
+                auth.as_ref(),
+                &mut stats,
+                None,
+            )
+            .await?
+        }
+        "gitlab" => {
+            run_gitlab_import(db, task, repo_root, storage, auth.as_ref(), &mut stats).await?
+        }
         // Gitea's API deliberately mirrors GitHub's paths
         // (`/repos/{owner}/{repo}/issues`, `/labels`, ...), so the GitHub client
         // does the work once it is pointed at `<host>/api/v1`. Falling back to a
@@ -244,6 +283,7 @@ async fn run_import_attempt(
                 db,
                 task,
                 repo_root,
+                storage,
                 auth.as_ref(),
                 &mut stats,
                 Some(api_base),
@@ -282,7 +322,7 @@ async fn run_git_import(
     stats: &mut ImportStats,
 ) -> Result<()> {
     // A generic URL supplies no trustworthy repository visibility metadata.
-    let target = ImportTarget::prepare(db, task, repo_root, false).await?;
+    let target = ImportTarget::prepare(db, task, repo_root, false, None).await?;
 
     if task.import_repo {
         update_stage(db, task.id, "cloning", 0, "Cloning repository...").await?;
@@ -311,6 +351,7 @@ async fn run_github_import(
     db: &DatabaseConnection,
     task: &ImportTask,
     repo_root: &Path,
+    storage: &Arc<dyn BlobStorage>,
     auth: Option<&SourceAuth>,
     stats: &mut ImportStats,
     api_base: Option<String>,
@@ -322,25 +363,27 @@ async fn run_github_import(
     let (gh_owner, gh_repo) = parse_github_url(&task.source_url)?;
 
     // The built-in GitHub API proves visibility only for its own Git host.
-    let source_is_public = if api_base.is_some()
+    let may_query = api_base.is_some()
         || same_http_repo(
             &task.source_url,
             &format!("https://github.com/{gh_owner}/{gh_repo}.git"),
-        ) {
-        client
-            .get_repo(&gh_owner, &gh_repo)
-            .await
-            .is_ok_and(|source| {
-                !source.private
-                    && !source.internal
-                    && (source.visibility.as_deref() == Some("public")
-                        || (task.platform == "gitea" && source.visibility.is_none()))
-                    && same_http_repo(&task.source_url, &source.clone_url)
-            })
+        );
+    let source_repo = if may_query {
+        client.get_repo(&gh_owner, &gh_repo).await.ok()
     } else {
-        false
+        None
     };
-    let target = ImportTarget::prepare(db, task, repo_root, source_is_public).await?;
+    let source_is_public = source_repo.as_ref().is_some_and(|source| {
+        !source.private
+            && !source.internal
+            && (source.visibility.as_deref() == Some("public")
+                || (task.platform == "gitea" && source.visibility.is_none()))
+            && same_http_repo(&task.source_url, &source.clone_url)
+    });
+    let metadata = source_repo.as_ref().map(github_repo_metadata);
+    let target =
+        ImportTarget::prepare(db, task, repo_root, source_is_public, metadata.as_ref()).await?;
+    stats.repo_metadata_fields_applied += target.metadata_fields_applied;
     let repo_id = target.repo_id;
     let client = if target.is_private {
         client
@@ -374,7 +417,7 @@ async fn run_github_import(
         if incomplete {
             anyhow::bail!("failed to import one or more labels");
         }
-        stats.labels_imported = count;
+        stats.labels_imported += count;
         update_stage(
             db,
             task.id,
@@ -390,7 +433,7 @@ async fn run_github_import(
         update_stage(db, task.id, "importing", 25, "Importing milestones...").await?;
         let milestones = client.list_milestones(&gh_owner, &gh_repo).await?;
         target.check_write(db, task).await?;
-        stats.milestones_imported =
+        stats.milestones_imported +=
             import_github_milestones(db, repo_id, &milestones, &mut milestone_map).await?;
         update_stage(
             db,
@@ -409,13 +452,21 @@ async fn run_github_import(
         let total = issues.len();
 
         for (i, issue) in issues.iter().enumerate() {
-            let comments = client
-                .list_issue_comments(&gh_owner, &gh_repo, issue.number)
-                .await?;
-            target.check_write(db, task).await?;
-            import_github_issue(db, repo_id, issue, &comments, &user_map, &milestone_map).await?;
-            stats.issues_imported += 1;
-            stats.issue_comments_imported += comments.len();
+            // A retried import walks the same source list again: skip numbers
+            // that already exist so a retry imports only the missing items.
+            if issue_ops::find_by_repo_and_number(db, repo_id, issue.number)
+                .await?
+                .is_none()
+            {
+                let comments = client
+                    .list_issue_comments(&gh_owner, &gh_repo, issue.number)
+                    .await?;
+                target.check_write(db, task).await?;
+                import_github_issue(db, repo_id, issue, &comments, &user_map, &milestone_map)
+                    .await?;
+                stats.issues_imported += 1;
+                stats.issue_comments_imported += comments.len();
+            }
 
             let pct = 35 + (i as f64 / total.max(1) as f64 * 20.0) as i32;
             update_stage(
@@ -436,21 +487,26 @@ async fn run_github_import(
         let total = prs.len();
 
         for (i, pr) in prs.iter().enumerate() {
-            let mut reviews: Vec<_> = client
-                .list_issue_comments(&gh_owner, &gh_repo, pr.number)
+            if pull_request_ops::find_by_repo_and_number(db, repo_id, pr.number)
                 .await?
-                .into_iter()
-                .map(github_comment_to_review)
-                .collect();
-            reviews.extend(
-                client
-                    .list_pr_reviews(&gh_owner, &gh_repo, pr.number)
-                    .await?,
-            );
-            target.check_write(db, task).await?;
-            import_github_pr(db, repo_id, pr, &reviews, &user_map, &milestone_map).await?;
-            stats.prs_imported += 1;
-            stats.pr_reviews_imported += reviews.len();
+                .is_none()
+            {
+                let mut reviews: Vec<_> = client
+                    .list_issue_comments(&gh_owner, &gh_repo, pr.number)
+                    .await?
+                    .into_iter()
+                    .map(github_comment_to_review)
+                    .collect();
+                reviews.extend(
+                    client
+                        .list_pr_reviews(&gh_owner, &gh_repo, pr.number)
+                        .await?,
+                );
+                target.check_write(db, task).await?;
+                import_github_pr(db, repo_id, pr, &reviews, &user_map, &milestone_map).await?;
+                stats.prs_imported += 1;
+                stats.pr_reviews_imported += reviews.len();
+            }
 
             let pct = 60 + (i as f64 / total.max(1) as f64 * 15.0) as i32;
             update_stage(
@@ -464,21 +520,67 @@ async fn run_github_import(
         }
     }
 
-    // Step 6: Releases
+    // Step 6: Releases (and their assets when enabled)
     if task.import_releases {
         update_stage(db, task.id, "importing", 80, "Importing releases...").await?;
         let releases = client.list_releases(&gh_owner, &gh_repo).await?;
         target.check_write(db, task).await?;
-        stats.releases_imported =
-            import_github_releases(db, repo_id, &releases, &user_map, repo_root).await?;
+        import_github_releases(
+            db,
+            &target,
+            repo_root,
+            storage,
+            &client,
+            &gh_owner,
+            &gh_repo,
+            &releases,
+            task.import_release_assets,
+            stats,
+        )
+        .await?;
         update_stage(
             db,
             task.id,
             "importing",
             90,
-            &format!("Imported {} releases", stats.releases_imported),
+            &format!(
+                "Imported {} releases and {} release assets",
+                stats.releases_imported, stats.release_assets_imported
+            ),
         )
         .await?;
+    }
+
+    // Step 7: Webhooks (URLs and events only; secrets are never copied)
+    if task.import_webhooks {
+        update_stage(db, task.id, "importing", 92, "Importing webhooks...").await?;
+        match client.list_webhooks(&gh_owner, &gh_repo).await {
+            Ok(hooks) => {
+                target.check_write(db, task).await?;
+                let hooks = hooks
+                    .into_iter()
+                    .map(|hook| SourceWebhook {
+                        source_id: hook.id,
+                        url: hook.config.url.unwrap_or_default(),
+                        active: hook.active,
+                        events: normalize_source_events(hook.events),
+                    })
+                    .collect();
+                import_source_webhooks(db, task, &target, hooks, stats).await?;
+                update_stage(
+                    db,
+                    task.id,
+                    "importing",
+                    95,
+                    &format!("Imported {} webhooks", stats.webhooks_imported),
+                )
+                .await?;
+            }
+            Err(error) => {
+                tracing::warn!(task_id = task.id, %error, "could not list source webhooks");
+                stats.record_failure(ImportObject::Webhook, None, ImportFailureReason::FetchList);
+            }
+        }
     }
 
     Ok(())
@@ -492,6 +594,7 @@ async fn run_gitlab_import(
     db: &DatabaseConnection,
     task: &ImportTask,
     repo_root: &Path,
+    storage: &Arc<dyn BlobStorage>,
     auth: Option<&SourceAuth>,
     stats: &mut ImportStats,
 ) -> Result<()> {
@@ -529,7 +632,10 @@ async fn run_gitlab_import(
                 project.releases_access_level.as_deref(),
             )
     });
-    let target = ImportTarget::prepare(db, task, repo_root, source_is_public).await?;
+    let metadata = project.as_ref().ok().map(gitlab_project_metadata);
+    let target =
+        ImportTarget::prepare(db, task, repo_root, source_is_public, metadata.as_ref()).await?;
+    stats.repo_metadata_fields_applied += target.metadata_fields_applied;
     let repo_id = target.repo_id;
     let client = if target.is_private {
         client
@@ -576,7 +682,7 @@ async fn run_gitlab_import(
         update_stage(db, task.id, "importing", 15, "Importing labels...").await?;
         let labels = client.list_labels(&project_path).await?;
         target.check_write(db, task).await?;
-        stats.labels_imported = import_gitlab_labels(db, repo_id, &labels).await?;
+        stats.labels_imported += import_gitlab_labels(db, repo_id, &labels).await?;
         update_stage(
             db,
             task.id,
@@ -592,7 +698,7 @@ async fn run_gitlab_import(
         update_stage(db, task.id, "importing", 25, "Importing milestones...").await?;
         let milestones = client.list_milestones(&project_path).await?;
         target.check_write(db, task).await?;
-        stats.milestones_imported =
+        stats.milestones_imported +=
             import_gitlab_milestones(db, repo_id, &milestones, &mut milestone_map).await?;
         update_stage(
             db,
@@ -614,21 +720,26 @@ async fn run_gitlab_import(
         let total = issues.len();
 
         for (i, issue) in issues.iter().enumerate() {
-            let notes = client.list_issue_notes(&project_path, issue.iid).await?;
-            target.check_write(db, task).await?;
-            import_gitlab_issue(
-                db,
-                repo_id,
-                &task.target_owner,
-                &task.target_name,
-                issue,
-                &notes,
-                &user_map,
-                &milestone_map,
-            )
-            .await?;
-            stats.issues_imported += 1;
-            stats.issue_comments_imported += notes.len();
+            if issue_ops::find_by_repo_and_number(db, repo_id, issue.iid)
+                .await?
+                .is_none()
+            {
+                let notes = client.list_issue_notes(&project_path, issue.iid).await?;
+                target.check_write(db, task).await?;
+                import_gitlab_issue(
+                    db,
+                    repo_id,
+                    &task.target_owner,
+                    &task.target_name,
+                    issue,
+                    &notes,
+                    &user_map,
+                    &milestone_map,
+                )
+                .await?;
+                stats.issues_imported += 1;
+                stats.issue_comments_imported += notes.len();
+            }
 
             let pct = 35 + (i as f64 / total.max(1) as f64 * 20.0) as i32;
             update_stage(
@@ -666,11 +777,16 @@ async fn run_gitlab_import(
                 stats.prs_skipped_unmapped_source += 1;
                 continue;
             }
-            let notes = client.list_mr_notes(&project_path, mr.iid).await?;
-            target.check_write(db, task).await?;
-            import_gitlab_mr(db, repo_id, mr, &notes, &user_map, &milestone_map).await?;
-            stats.prs_imported += 1;
-            stats.pr_reviews_imported += notes.len();
+            if pull_request_ops::find_by_repo_and_number(db, repo_id, mr.iid)
+                .await?
+                .is_none()
+            {
+                let notes = client.list_mr_notes(&project_path, mr.iid).await?;
+                target.check_write(db, task).await?;
+                import_gitlab_mr(db, repo_id, mr, &notes, &user_map, &milestone_map).await?;
+                stats.prs_imported += 1;
+                stats.pr_reviews_imported += notes.len();
+            }
 
             let pct = 60 + (i as f64 / total.max(1) as f64 * 15.0) as i32;
             update_stage(
@@ -684,21 +800,66 @@ async fn run_gitlab_import(
         }
     }
 
-    // Step 6: Releases
+    // Step 6: Releases and their assets when enabled
     if task.import_releases {
         update_stage(db, task.id, "importing", 80, "Importing releases...").await?;
         let releases = client.list_releases(&project_path).await?;
         target.check_write(db, task).await?;
-        stats.releases_imported =
-            import_gitlab_releases(db, repo_id, &releases, &user_map, repo_root).await?;
+        import_gitlab_releases(
+            db,
+            &target,
+            repo_root,
+            storage,
+            &client,
+            &project_path,
+            &releases,
+            task.import_release_assets,
+            stats,
+        )
+        .await?;
         update_stage(
             db,
             task.id,
             "importing",
             90,
-            &format!("Imported {} releases", stats.releases_imported),
+            &format!(
+                "Imported {} releases and {} release assets",
+                stats.releases_imported, stats.release_assets_imported
+            ),
         )
         .await?;
+    }
+
+    // Step 7: Webhooks (URLs and mapped events only; secrets are never copied)
+    if task.import_webhooks {
+        update_stage(db, task.id, "importing", 92, "Importing webhooks...").await?;
+        match client.list_hooks(&project_path).await {
+            Ok(hooks) => {
+                target.check_write(db, task).await?;
+                let hooks = hooks
+                    .into_iter()
+                    .map(|hook| SourceWebhook {
+                        source_id: hook.id,
+                        url: hook.url.clone(),
+                        active: true,
+                        events: gitlab_hook_events(&hook),
+                    })
+                    .collect();
+                import_source_webhooks(db, task, &target, hooks, stats).await?;
+                update_stage(
+                    db,
+                    task.id,
+                    "importing",
+                    95,
+                    &format!("Imported {} webhooks", stats.webhooks_imported),
+                )
+                .await?;
+            }
+            Err(error) => {
+                tracing::warn!(task_id = task.id, %error, "could not list source webhooks");
+                stats.record_failure(ImportObject::Webhook, None, ImportFailureReason::FetchList);
+            }
+        }
     }
 
     Ok(())
@@ -1452,19 +1613,20 @@ async fn import_github_pr(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn import_github_releases(
     db: &DatabaseConnection,
-    repo_id: i64,
-    releases: &[GitHubRelease],
-    _user_map: &HashMap<String, i64>,
+    target: &ImportTarget,
     repo_root: &Path,
-) -> Result<usize> {
-    let mut count = 0;
-
+    storage: &Arc<dyn BlobStorage>,
+    client: &GitHubClient,
+    owner: &str,
+    repo: &str,
+    releases: &[GitHubRelease],
+    import_assets: bool,
+    stats: &mut ImportStats,
+) -> Result<()> {
     for release in releases {
-        let author_id = 1; // GitHub releases API doesn't expose author in the list endpoint
-                           // In a full implementation, we'd fetch release details
-
         let title = release
             .name
             .clone()
@@ -1472,28 +1634,314 @@ async fn import_github_releases(
         let is_draft = release.draft;
         let is_prerelease = release.prerelease;
 
-        match crate::release::service::create_release(
+        // Retried imports reuse a release created by the previous attempt.
+        let release_id = match rg_db::ops::release_ops::find_by_repo_and_tag(
             db,
-            repo_id,
-            author_id,
+            target.repo_id,
             &release.tag_name,
-            &title,
-            release.body.as_deref(),
-            &release.tag_name, // target_commitish defaults to tag
-            is_draft,
-            is_prerelease,
-            repo_root,
         )
-        .await
+        .await?
         {
-            Ok(_) => count += 1,
-            Err(e) => {
-                tracing::warn!("Failed to import release '{}': {e}", release.tag_name);
+            Some(existing) => existing.id,
+            None => {
+                match crate::release::service::create_release(
+                    db,
+                    target.repo_id,
+                    1, // GitHub releases API doesn't expose author in the list endpoint
+                    &release.tag_name,
+                    &title,
+                    release.body.as_deref(),
+                    &release.tag_name, // target_commitish defaults to tag
+                    is_draft,
+                    is_prerelease,
+                    repo_root,
+                )
+                .await
+                {
+                    Ok(created) => {
+                        stats.releases_imported += 1;
+                        created.id
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to import release '{}': {e}", release.tag_name);
+                        stats.record_failure(
+                            ImportObject::Release,
+                            Some(release.id),
+                            ImportFailureReason::Write,
+                        );
+                        continue;
+                    }
+                }
+            }
+        };
+
+        if !import_assets {
+            continue;
+        }
+        for asset in &release.assets {
+            match client.download_release_asset(owner, repo, asset).await {
+                Ok(data) => {
+                    let content_type = if asset.content_type.trim().is_empty() {
+                        "application/octet-stream"
+                    } else {
+                        asset.content_type.trim()
+                    };
+                    store_imported_release_asset(
+                        db,
+                        target,
+                        repo_root,
+                        storage,
+                        release_id,
+                        asset.id,
+                        &asset.name,
+                        content_type,
+                        &data,
+                        stats,
+                    )
+                    .await;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        release = %release.tag_name,
+                        asset = %asset.name,
+                        %error,
+                        "Failed to download release asset"
+                    );
+                    stats.record_failure(
+                        ImportObject::ReleaseAsset,
+                        Some(asset.id),
+                        ImportFailureReason::Download,
+                    );
+                }
             }
         }
     }
 
-    Ok(count)
+    Ok(())
+}
+
+/// Store one downloaded release asset, skipping a filename that a previous
+/// (possibly retried) attempt already uploaded to this release.
+#[allow(clippy::too_many_arguments)]
+async fn store_imported_release_asset(
+    db: &DatabaseConnection,
+    target: &ImportTarget,
+    repo_root: &Path,
+    storage: &Arc<dyn BlobStorage>,
+    release_id: i64,
+    source_id: i64,
+    filename: &str,
+    content_type: &str,
+    data: &[u8],
+    stats: &mut ImportStats,
+) {
+    let filename = safe_asset_filename(filename, source_id);
+    let existing = rg_db::ops::release_ops::list_assets(db, release_id)
+        .await
+        .unwrap_or_default();
+    if existing.iter().any(|asset| asset.filename == filename) {
+        return;
+    }
+    match crate::release::service::upload_asset(
+        db,
+        target.repo_id,
+        release_id,
+        storage.as_ref(),
+        repo_root,
+        &target.owner,
+        &target.name,
+        &filename,
+        data.len() as i64,
+        content_type,
+        1,
+        data,
+    )
+    .await
+    {
+        Ok(_) => stats.release_assets_imported += 1,
+        Err(error) => {
+            tracing::warn!(asset = %filename, %error, "Failed to store imported release asset");
+            stats.record_failure(
+                ImportObject::ReleaseAsset,
+                Some(source_id),
+                ImportFailureReason::Write,
+            );
+        }
+    }
+}
+
+/// Keep the source filename readable while making it a single valid blob key
+/// segment (no directory separators or control characters).
+fn safe_asset_filename(filename: &str, fallback_id: i64) -> String {
+    let cleaned: String = filename
+        .trim()
+        .chars()
+        .map(|c| {
+            if c == '/' || c == '\\' || c.is_control() {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    if cleaned.is_empty() {
+        format!("asset-{fallback_id}")
+    } else {
+        cleaned
+    }
+}
+
+fn clean_topics(topics: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for topic in topics {
+        let topic = topic.trim();
+        if !topic.is_empty() && !out.iter().any(|existing| existing == topic) {
+            out.push(topic.to_string());
+        }
+    }
+    out
+}
+
+fn github_repo_metadata(source: &GitHubRepo) -> target::RepoMetadata {
+    target::RepoMetadata {
+        description: source.description.clone(),
+        topics: clean_topics(source.topics.iter().cloned()),
+        site: source.homepage.clone(),
+        license: source.license.as_ref().and_then(|license| {
+            [
+                license.spdx_id.as_deref(),
+                license.key.as_deref(),
+                license.name.as_deref(),
+            ]
+            .into_iter()
+            .flatten()
+            .map(str::trim)
+            .find(|value| !value.is_empty() && !value.eq_ignore_ascii_case("NOASSERTION"))
+            .map(str::to_string)
+        }),
+        default_branch: Some(source.default_branch.clone())
+            .filter(|branch| !branch.trim().is_empty()),
+    }
+}
+
+fn gitlab_project_metadata(project: &GitLabProject) -> target::RepoMetadata {
+    target::RepoMetadata {
+        description: project.description.clone(),
+        topics: clean_topics(project.topics.iter().cloned()),
+        // GitLab project responses have no separate homepage field (`web_url`
+        // is the repository page itself).
+        site: None,
+        license: project.license.as_ref().and_then(|license| {
+            [license.key.as_deref(), license.name.as_deref()]
+                .into_iter()
+                .flatten()
+                .map(str::trim)
+                .find(|value| !value.is_empty())
+                .map(str::to_string)
+        }),
+        default_branch: Some(project.default_branch.clone())
+            .filter(|branch| !branch.trim().is_empty()),
+    }
+}
+
+/// Normalized source webhook handed to the shared importer.
+struct SourceWebhook {
+    source_id: i64,
+    url: String,
+    active: bool,
+    events: Vec<String>,
+}
+
+fn normalize_source_events(events: Vec<String>) -> Vec<String> {
+    let mut out = Vec::new();
+    for event in events {
+        let event = event.trim().to_ascii_lowercase();
+        if !event.is_empty() && !out.contains(&event) {
+            out.push(event);
+        }
+    }
+    out
+}
+
+fn gitlab_hook_events(hook: &GitLabHook) -> Vec<String> {
+    let mut events = Vec::new();
+    if hook.push_events {
+        events.push("push".to_string());
+    }
+    if hook.issues_events {
+        events.push("issues".to_string());
+    }
+    if hook.merge_requests_events {
+        events.push("pull_request".to_string());
+    }
+    if hook.note_events {
+        events.push("issue_comment".to_string());
+    }
+    if hook.tag_push_events {
+        events.push("create".to_string());
+    }
+    if hook.releases_events {
+        events.push("release".to_string());
+    }
+    events
+}
+
+/// Recreate source webhooks on the target. Source APIs never return signing
+/// secrets, so every recreated hook is created without one and counted in
+/// `webhooks_secret_reentry_required` for manual re-entry.
+async fn import_source_webhooks(
+    db: &DatabaseConnection,
+    task: &ImportTask,
+    target: &ImportTarget,
+    hooks: Vec<SourceWebhook>,
+    stats: &mut ImportStats,
+) -> Result<()> {
+    let existing = crate::webhook::service::list_webhooks(db, target.repo_id).await?;
+    for hook in hooks {
+        let url = hook.url.trim().to_string();
+        let events = normalize_source_events(hook.events);
+        if url.is_empty() || events.is_empty() {
+            stats.record_failure(
+                ImportObject::Webhook,
+                Some(hook.source_id),
+                ImportFailureReason::Unsupported,
+            );
+            continue;
+        }
+        if existing
+            .iter()
+            .any(|current| current.url == url && current.events == events.join(","))
+        {
+            continue;
+        }
+        let request = crate::webhook::service::CreateWebhookRequest {
+            url,
+            content_type: Some("json".to_string()),
+            secret: None,
+            active: Some(hook.active),
+            events,
+        };
+        match crate::webhook::service::create_webhook(db, target.repo_id, &request).await {
+            Ok(_) => {
+                stats.webhooks_imported += 1;
+                stats.webhooks_secret_reentry_required += 1;
+            }
+            Err(error) => {
+                tracing::warn!(
+                    task_id = task.id,
+                    webhook_id = hook.source_id,
+                    %error,
+                    "could not recreate source webhook"
+                );
+                stats.record_failure(
+                    ImportObject::Webhook,
+                    Some(hook.source_id),
+                    ImportFailureReason::Write,
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1542,7 +1990,7 @@ async fn run_cnb_import_with_client(
 ) -> Result<()> {
     let source = parse_cnb_url(&task.source_url)?;
     let source_is_public = client.is_public(&source).await.unwrap_or(false);
-    let target = ImportTarget::prepare(db, task, repo_root, source_is_public).await?;
+    let target = ImportTarget::prepare(db, task, repo_root, source_is_public, None).await?;
 
     if task.import_repo && retry.is_none() {
         let clone_url = format!("https://cnb.cool/{}/{}.git", source.owner, source.name);
@@ -2413,43 +2861,112 @@ async fn import_gitlab_mr(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn import_gitlab_releases(
     db: &DatabaseConnection,
-    repo_id: i64,
-    releases: &[GitLabRelease],
-    _user_map: &HashMap<String, i64>,
+    target: &ImportTarget,
     repo_root: &Path,
-) -> Result<usize> {
-    let mut count = 0;
-
+    storage: &Arc<dyn BlobStorage>,
+    client: &GitLabClient,
+    project_path: &str,
+    releases: &[GitLabRelease],
+    import_assets: bool,
+    stats: &mut ImportStats,
+) -> Result<()> {
     for release in releases {
         let title = release
             .name
             .clone()
             .unwrap_or_else(|| release.tag_name.clone());
 
-        match crate::release::service::create_release(
+        let mut created_release = false;
+        let release_id = match rg_db::ops::release_ops::find_by_repo_and_tag(
             db,
-            repo_id,
-            1, // GitLab releases don't expose author in list; default to admin
+            target.repo_id,
             &release.tag_name,
-            &title,
-            release.description.as_deref(),
-            &release.tag_name,
-            false, // is_draft — GitLab doesn't have drafts
-            false, // is_prerelease — could parse from tag name, simplified
-            repo_root,
         )
-        .await
+        .await?
         {
-            Ok(_) => count += 1,
-            Err(e) => {
-                tracing::warn!("Failed to import release '{}': {e}", release.tag_name);
+            Some(existing) => existing.id,
+            None => {
+                match crate::release::service::create_release(
+                    db,
+                    target.repo_id,
+                    1, // GitLab releases don't expose author in list; default to admin
+                    &release.tag_name,
+                    &title,
+                    release.description.as_deref(),
+                    &release.tag_name,
+                    false, // is_draft — GitLab doesn't have drafts
+                    false, // is_prerelease — could parse from tag name, simplified
+                    repo_root,
+                )
+                .await
+                {
+                    Ok(created) => {
+                        stats.releases_imported += 1;
+                        created_release = true;
+                        created.id
+                    }
+                    Err(e) => {
+                        tracing::warn!("Failed to import release '{}': {e}", release.tag_name);
+                        stats.record_failure(
+                            ImportObject::Release,
+                            None,
+                            ImportFailureReason::Write,
+                        );
+                        continue;
+                    }
+                }
+            }
+        };
+
+        if !import_assets {
+            continue;
+        }
+        // GitLab's `sources` are auto-generated archive links, not stored
+        // assets; report them as deliberately skipped rather than downloading.
+        // Count them only when the release is new, so a retry does not add the
+        // same skipped entries to the preserved stats a second time.
+        if created_release {
+            stats.release_assets_skipped += release.assets.sources.len();
+        }
+        for link in &release.assets.links {
+            match client.download_release_link(&link.url).await {
+                Ok(data) => {
+                    store_imported_release_asset(
+                        db,
+                        target,
+                        repo_root,
+                        storage,
+                        release_id,
+                        link.id,
+                        &link.name,
+                        "application/octet-stream",
+                        &data,
+                        stats,
+                    )
+                    .await;
+                }
+                Err(error) => {
+                    tracing::warn!(
+                        project = %project_path,
+                        release = %release.tag_name,
+                        link = %link.name,
+                        %error,
+                        "Failed to download GitLab release link"
+                    );
+                    stats.record_failure(
+                        ImportObject::ReleaseAsset,
+                        Some(link.id),
+                        ImportFailureReason::Download,
+                    );
+                }
             }
         }
     }
 
-    Ok(count)
+    Ok(())
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -2488,6 +3005,9 @@ pub async fn start_import(
     import_releases: bool,
     import_labels: bool,
     import_milestones: bool,
+    import_webhooks: bool,
+    import_release_assets: bool,
+    storage: Arc<dyn BlobStorage>,
     repo_root: &Path,
     enc_key: &[u8; 32],
 ) -> CoreResult<ImportTask> {
@@ -2502,6 +3022,10 @@ pub async fn start_import(
     // that never happened. Clearing beats erroring: the dialog sends these on by
     // default, so rejecting would fail every CNB import out of the box.
     let supports_metadata = matches!(platform.as_str(), "github" | "gitlab" | "gitea" | "cnb");
+    // Webhooks and release assets go through the GitHub/Gitea/GitLab clients;
+    // CNB has no hook or asset path in this importer, so the flags are cleared
+    // rather than stored and silently ignored.
+    let supports_webhooks_and_assets = matches!(platform.as_str(), "github" | "gitlab" | "gitea");
     let (import_wiki, import_releases, import_milestones) = if platform == "cnb" {
         if import_wiki || import_releases || import_milestones {
             tracing::info!(
@@ -2512,6 +3036,15 @@ pub async fn start_import(
     } else {
         (import_wiki, import_releases, import_milestones)
     };
+    if !supports_webhooks_and_assets && (import_webhooks || import_release_assets) {
+        tracing::info!(
+            platform = %platform,
+            "webhook and release-asset import are not supported for this platform; the requested flags are cleared"
+        );
+    }
+    let import_webhooks = supports_webhooks_and_assets && import_webhooks;
+    let import_release_assets =
+        supports_webhooks_and_assets && import_releases && import_release_assets;
     // The column has always been called `auth_token_encrypted`; until now the
     // caller's string went straight in.
     let auth_token = match auth_token {
@@ -2541,6 +3074,8 @@ pub async fn start_import(
         import_releases: Set(supports_metadata && import_releases),
         import_labels: Set(supports_metadata && import_labels),
         import_milestones: Set(supports_metadata && import_milestones),
+        import_webhooks: Set(import_webhooks),
+        import_release_assets: Set(import_release_assets),
         stats: Set(None),
         created_at: Set(now),
         updated_at: Set(now),
@@ -2548,15 +3083,16 @@ pub async fn start_import(
     };
 
     let task = import_task_ops::create(db, model).await?;
-    spawn_import(db, task.clone(), repo_root, enc_key, None);
+    spawn_import(db, task.clone(), storage, repo_root, enc_key, None);
     Ok(task)
 }
 
-/// Requeue the unsuccessful parts of a CNB import for the original requester.
+/// Requeue the unsuccessful parts of a partial import for the original requester.
 pub async fn retry_import(
     db: &DatabaseConnection,
     user_id: i64,
     task_id: i64,
+    storage: Arc<dyn BlobStorage>,
     repo_root: &Path,
     enc_key: &[u8; 32],
 ) -> CoreResult<ImportTask> {
@@ -2564,7 +3100,7 @@ pub async fn retry_import(
         .await?
         .filter(|task| task.user_id == user_id)
         .ok_or_else(|| CoreError::not_found("import task not found"))?;
-    if task.platform != "cnb" || task.status != "partial" {
+    if task.status != "partial" {
         return Err(CoreError::conflict(
             "the import task has no retryable partial result",
         ));
@@ -2594,13 +3130,14 @@ pub async fn retry_import(
     let queued = import_task_ops::requeue_partial(db, task.id, user_id, raw_stats)
         .await?
         .ok_or_else(|| CoreError::conflict("the import task has already changed"))?;
-    spawn_import(db, queued.clone(), repo_root, enc_key, Some(stats));
+    spawn_import(db, queued.clone(), storage, repo_root, enc_key, Some(stats));
     Ok(queued)
 }
 
 fn spawn_import(
     db: &DatabaseConnection,
     task: ImportTask,
+    storage: Arc<dyn BlobStorage>,
     repo_root: &Path,
     enc_key: &[u8; 32],
     retry: Option<ImportStats>,
@@ -2610,19 +3147,21 @@ fn spawn_import(
     let key = *enc_key;
     let previous = retry.as_ref().and(task.stats.as_deref()).map(str::to_owned);
     tokio::spawn(async move {
-        let result = match run_import_attempt(&db_clone, &task, &repo_root_clone, &key, retry).await
-        {
-            Ok(stats) => persist_import_stats(&db_clone, task.id, &stats).await,
-            Err(e) => {
-                let message = user_visible_failure(&e);
-                if let Some(previous) = previous {
-                    import_task_ops::finish(&db_clone, task.id, &previous, true, Some(&message))
-                        .await
-                } else {
-                    import_task_ops::mark_failed(&db_clone, task.id, &message).await
+        let result =
+            match run_import_attempt(&db_clone, &task, &repo_root_clone, &storage, &key, retry)
+                .await
+            {
+                Ok(stats) => persist_import_stats(&db_clone, task.id, &stats).await,
+                Err(e) => {
+                    let message = user_visible_failure(&e);
+                    if let Some(previous) = previous {
+                        import_task_ops::finish(&db_clone, task.id, &previous, true, Some(&message))
+                            .await
+                    } else {
+                        import_task_ops::mark_failed(&db_clone, task.id, &message).await
+                    }
                 }
-            }
-        };
+            };
         if let Err(error) = result {
             tracing::warn!(task_id = task.id, %error, "could not record import result");
         }

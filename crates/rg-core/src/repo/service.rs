@@ -22,6 +22,10 @@ pub struct CreateRepoOptions {
     pub owner_id: i64,
     pub name: String,
     pub description: Option<String>,
+    /// Repository topics, stored as a JSON array string.
+    pub topics: Option<String>,
+    /// Project homepage / site URL.
+    pub site: Option<String>,
     pub is_private: bool,
     pub org_id: Option<i64>,
     /// Default branch name (default: "main")
@@ -419,6 +423,8 @@ pub async fn create_repo(
             owner_id,
             name: name.to_string(),
             description: description.map(str::to_string),
+            topics: None,
+            site: None,
             is_private,
             org_id,
             default_branch: Some("main".to_string()),
@@ -654,6 +660,9 @@ pub async fn create_repo_with_opts(
         owner_id: Set(owner_id),
         name: Set(name.to_string()),
         description: Set(opts.description),
+        topics: Set(opts.topics),
+        site: Set(opts.site),
+        license: Set(opts.license),
         is_private: Set(opts.is_private),
         default_branch: Set(default_branch.to_string()),
         stars_count: Set(0),
@@ -3136,6 +3145,8 @@ mod secret_scan_tests {
             owner_id: owner.id,
             name: name.to_string(),
             description: None,
+            topics: None,
+            site: None,
             is_private: false,
             org_id: None,
             default_branch: None,

@@ -3,7 +3,7 @@
 //! POST   /api/v1/imports       — start a new import
 //! GET    /api/v1/imports/{id}   — check import status
 //! GET    /api/v1/imports        — list user's imports
-//! POST   /api/v1/imports/{id}/retry — retry failed parts of a partial CNB import
+//! POST   /api/v1/imports/{id}/retry — retry failed parts of a partial import
 //! DELETE /api/v1/imports/{id}   — cancel/delete an import
 
 use axum::{
@@ -54,6 +54,13 @@ pub struct StartImportRequest {
     /// Whether to import milestones
     #[serde(default = "default_true")]
     pub import_milestones: bool,
+    /// Whether to recreate source webhooks (URLs/events only; secrets are
+    /// never copied and must be re-entered in the target).
+    #[serde(default)]
+    pub import_webhooks: bool,
+    /// Whether to download and re-upload release assets.
+    #[serde(default = "default_true")]
+    pub import_release_assets: bool,
 }
 
 fn default_true() -> bool {
@@ -132,6 +139,9 @@ pub async fn start_import(
         body.import_releases,
         body.import_labels,
         body.import_milestones,
+        body.import_webhooks,
+        body.import_release_assets,
+        state.blob_storage.clone(),
         &state.repo_root,
         &enc_key,
     )
@@ -209,7 +219,7 @@ pub async fn list_imports(State(state): State<AppState>, headers: HeaderMap) -> 
     }
 }
 
-/// Retry only unfinished parts of a partial CNB import.
+/// Retry unfinished parts of a partial import.
 #[utoipa::path(
     post,
     path = "/imports/{id}/retry",
@@ -235,8 +245,15 @@ pub async fn retry_import(
         return AppError::unauthorized("invalid token subject").into_response();
     };
     let enc_key = rg_core::auth::encryption::derive_key(&state.jwt_secret);
-    match rg_core::import::service::retry_import(&state.db, user_id, id, &state.repo_root, &enc_key)
-        .await
+    match rg_core::import::service::retry_import(
+        &state.db,
+        user_id,
+        id,
+        state.blob_storage.clone(),
+        &state.repo_root,
+        &enc_key,
+    )
+    .await
     {
         Ok(task) => (StatusCode::ACCEPTED, Json(serde_json::json!(task))).into_response(),
         Err(e) => AppError::from(e).into_response(),

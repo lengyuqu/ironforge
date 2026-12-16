@@ -112,6 +112,8 @@ async fn create_repo_row(db: &rg_db::DatabaseConnection, _root: &Path) -> i64 {
             deleted_at: Set(None),
             origin_repo_id: Set(None),
             is_template: Set(false),
+
+            ..Default::default()
         },
     )
     .await

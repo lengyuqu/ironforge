@@ -13,6 +13,8 @@ export interface StartImportPayload {
   import_releases?: boolean;
   import_labels?: boolean;
   import_milestones?: boolean;
+  import_webhooks?: boolean;
+  import_release_assets?: boolean;
 }
 
 export interface ImportTask {

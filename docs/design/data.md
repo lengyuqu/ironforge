@@ -79,3 +79,7 @@
 - 新克隆的默认分支随来源 HEAD 设置，已有非空目标保留自己的默认分支。
 - GitHub 和 Gitea 的 PR 通用评论进入对应 PR。GitLab MR 只引用已映射的来源仓库，无法映射的 fork MR 计入 `prs_skipped_unmapped_source`。
 - CNB 的 Issue、PR 及其评论和评审以对象为单位写入。元数据获取或写入失败时，任务以 `partial` 结束，`stats.failures` 记录对象类型、可用的源编号和原因代码。原发起人可通过 `POST /api/v1/imports/{id}/retry` 补导失败项，目标写入权限在排队和执行时均重新检查。当失败明细达到存储上限时，报告还会记录剩余对象的补导起点。
+- 导入创建目标仓库时沿用来源的 `description`、`topics`、`site`、`license` 和默认分支，已存在的目标不被覆盖；`stats.repo_metadata_fields_applied` 记录应用的字段数。`internal` 可见性没有独立模型，按私有仓库处理。
+- 发布资源由 `import_release_assets`（默认开启）控制：GitHub/Gitea 下载 release asset，GitLab 下载 release links 并把生成的 source archives 计入 `release_assets_skipped`。单个资源失败记入 `stats.failures`（`object = release_asset`，`reason = download | write`），其余资源继续导入。
+- Webhook 由 `import_webhooks`（默认关闭，列出源 hook 需要管理权限）控制：只重建 URL、事件和启用状态，不复制签名密钥；`stats.webhooks_imported` 与 `stats.webhooks_secret_reentry_required` 计数相同，提示运维在目标仓库手工补填密钥。源 hook 列表读取失败时任务记为 `partial`（`object = webhook`，`reason = fetch_list`）。
+- 重试不限于 CNB：任何平台只要任务以 `partial` 结束且存在可重试失败项，都会重新执行导入；标签、里程碑、Issue、PR、Release、Release 资源和 Webhook 按来源标识去重，只补缺失项。`POST /repos` 的响应与读取接口一样包含 `settings_version`，客户端创建后可直接发起受版本保护的设置更新。

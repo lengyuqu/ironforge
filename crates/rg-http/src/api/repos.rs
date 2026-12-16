@@ -103,6 +103,15 @@ pub struct RepoResponse {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Repository topics.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub topics: Option<Vec<String>>,
+    /// Project homepage / site URL.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub site: Option<String>,
+    /// License identifier.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
     pub is_private: bool,
     pub default_branch: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -203,6 +212,8 @@ pub async fn create_repo(
         owner_id,
         name: body.name.clone(),
         description: body.description.clone(),
+        topics: None,
+        site: None,
         is_private: body.is_private.unwrap_or(false),
         org_id,
         default_branch: body.default_branch.clone(),
@@ -247,7 +258,7 @@ pub async fn create_repo(
             )
             .await;
 
-            (StatusCode::CREATED, Json(serde_json::json!(repo))).into_response()
+            (StatusCode::CREATED, Json(repo_with_settings_version(&repo))).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
     }

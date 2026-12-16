@@ -609,7 +609,12 @@
       "too_large": "补丁超过 1 MiB。",
       "file_error": "请选择 UTF-8 编码的补丁文件。",
       "unexpected_result": "服务器返回的补丁结果与请求不符，请检查分支后再重试。",
-      "status": { "added": "新增", "modified": "修改", "deleted": "删除", "type_changed": "类型变更" }
+      "status": {
+        "added": "新增",
+        "modified": "修改",
+        "deleted": "删除",
+        "type_changed": "类型变更"
+      }
     },
     "refs": {
       "navigation": "仓库分支和标签",
@@ -2118,7 +2123,11 @@
     "failure_object": {
       "label": "标签",
       "issue": "议题",
-      "pull_request": "合并请求"
+      "pull_request": "合并请求",
+      "repository": "仓库",
+      "release": "发布",
+      "release_asset": "发布资源",
+      "webhook": "Webhook"
     },
     "failure_reason": {
       "fetch_list": "无法读取源列表",
@@ -2129,7 +2138,9 @@
       "write": "无法保存对象",
       "invalid_number": "来源返回了无效编号",
       "missing_from_source": "该对象已不在源列表中",
-      "deferred": "从此编号起的剩余对象将在补导时处理"
+      "deferred": "从此编号起的剩余对象将在补导时处理",
+      "download": "无法下载资源",
+      "unsupported": "来源值不受支持"
     },
     "col": {
       "source": "来源",

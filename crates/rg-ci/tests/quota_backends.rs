@@ -102,6 +102,8 @@ async fn repo(db: &DatabaseConnection, owner_id: i64, name: &str) -> i64 {
             origin_repo_id: Set(None),
 
             is_template: sea_orm::ActiveValue::Set(false),
+
+            ..Default::default()
         },
     )
     .await

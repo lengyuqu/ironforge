@@ -674,7 +674,12 @@
       "too_large": "The patch exceeds 1 MiB.",
       "file_error": "Choose a UTF-8 patch file.",
       "unexpected_result": "The server response did not match the requested patch. Check the branch before retrying.",
-      "status": { "added": "Added", "modified": "Modified", "deleted": "Deleted", "type_changed": "Type changed" }
+      "status": {
+        "added": "Added",
+        "modified": "Modified",
+        "deleted": "Deleted",
+        "type_changed": "Type changed"
+      }
     },
     "refs": {
       "navigation": "Repository branches and tags",
@@ -2118,7 +2123,11 @@
     "failure_object": {
       "label": "Labels",
       "issue": "Issue",
-      "pull_request": "Pull request"
+      "pull_request": "Pull request",
+      "repository": "Repository",
+      "release": "Release",
+      "release_asset": "Release asset",
+      "webhook": "Webhook"
     },
     "failure_reason": {
       "fetch_list": "could not read the source list",
@@ -2129,7 +2138,9 @@
       "write": "could not save the object",
       "invalid_number": "source returned an invalid number",
       "missing_from_source": "source list no longer includes this item",
-      "deferred": "remaining items from this number will be processed on retry"
+      "deferred": "remaining items from this number will be processed on retry",
+      "download": "could not download the asset",
+      "unsupported": "source value is not supported"
     },
     "col": {
       "source": "Source",

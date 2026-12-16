@@ -5,7 +5,49 @@ use rg_db::ops::{import_task_ops, org_ops, repo_ops, user_ops};
 use sea_orm::DatabaseConnection;
 
 use crate::error::{CoreError, CoreResult};
-use crate::repo::service::{can_write_repo, create_repo};
+use crate::repo::service::{can_write_repo, create_repo_with_opts, CreateRepoOptions};
+
+/// Source repository settings carried into a newly created import target.
+#[derive(Debug, Default, Clone)]
+pub(super) struct RepoMetadata {
+    pub description: Option<String>,
+    pub topics: Vec<String>,
+    pub site: Option<String>,
+    pub license: Option<String>,
+    pub default_branch: Option<String>,
+}
+
+impl RepoMetadata {
+    /// Number of non-empty fields present on the source.
+    fn field_count(&self) -> usize {
+        [
+            self.description
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            !self.topics.is_empty(),
+            self.site
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            self.license
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+            self.default_branch
+                .as_deref()
+                .is_some_and(|value| !value.trim().is_empty()),
+        ]
+        .into_iter()
+        .filter(|present| *present)
+        .count()
+    }
+
+    fn topics_json(&self) -> Option<String> {
+        if self.topics.is_empty() {
+            None
+        } else {
+            serde_json::to_string(&self.topics).ok()
+        }
+    }
+}
 
 pub(super) struct AuthorizedTarget {
     pub owner: String,
@@ -84,6 +126,8 @@ pub(super) struct ImportTarget {
     pub name: String,
     pub is_private: bool,
     requires_private: bool,
+    /// Source metadata fields applied when this import created the target.
+    pub metadata_fields_applied: usize,
 }
 
 impl ImportTarget {
@@ -92,6 +136,7 @@ impl ImportTarget {
         task: &ImportTask,
         repo_root: &Path,
         source_is_public: bool,
+        metadata: Option<&RepoMetadata>,
     ) -> CoreResult<Self> {
         let target = authorize(
             db,
@@ -101,19 +146,42 @@ impl ImportTarget {
             task.repo_id,
         )
         .await?;
+        let mut metadata_fields_applied = 0;
         let repo = match target.repository {
             Some(repo) => repo,
             None => {
-                create_repo(
+                let metadata = metadata.cloned().unwrap_or_default();
+                metadata_fields_applied = metadata.field_count();
+                let topics = metadata.topics_json();
+                let repo = create_repo_with_opts(
                     db,
-                    task.user_id,
-                    &target.name,
-                    None,
-                    !source_is_public,
+                    CreateRepoOptions {
+                        owner_id: task.user_id,
+                        name: target.name.clone(),
+                        description: metadata
+                            .description
+                            .filter(|value| !value.trim().is_empty()),
+                        topics,
+                        site: metadata.site.filter(|value| !value.trim().is_empty()),
+                        is_private: !source_is_public,
+                        org_id: target.org_id,
+                        default_branch: metadata
+                            .default_branch
+                            .filter(|value| !value.trim().is_empty()),
+                        auto_init: false,
+                        gitignores: None,
+                        license: metadata.license.filter(|value| !value.trim().is_empty()),
+                        template_repo_id: None,
+                        readme: None,
+                        issue_labels: None,
+                        owner_display_name: String::new(),
+                        git_author_name: None,
+                        git_author_email: None,
+                    },
                     repo_root,
-                    target.org_id,
                 )
-                .await?
+                .await?;
+                repo
             }
         };
         // An explicitly private destination may use credentials to read data that
@@ -130,6 +198,7 @@ impl ImportTarget {
             name: target.name,
             is_private: repo.is_private,
             requires_private,
+            metadata_fields_applied,
         })
     }
 

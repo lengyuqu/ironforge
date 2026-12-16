@@ -44,6 +44,12 @@ pub struct Model {
     pub import_releases: bool,
     pub import_labels: bool,
     pub import_milestones: bool,
+    /// Whether source repository webhooks are recreated (without secrets).
+    #[serde(default)]
+    pub import_webhooks: bool,
+    /// Whether release assets are downloaded and re-uploaded.
+    #[serde(default)]
+    pub import_release_assets: bool,
     /// JSON statistics after completion
     pub stats: Option<String>,
     pub created_at: DateTimeUtc,

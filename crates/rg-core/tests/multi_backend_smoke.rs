@@ -84,6 +84,8 @@ async fn migrations_crud_counters_and_fts_work_on_server_database() {
             origin_repo_id: Set(None),
 
             is_template: sea_orm::ActiveValue::Set(false),
+
+            ..Default::default()
         },
     )
     .await
@@ -200,6 +202,8 @@ async fn insert_repo(
             origin_repo_id: Set(None),
 
             is_template: sea_orm::ActiveValue::Set(false),
+
+            ..Default::default()
         },
     )
     .await

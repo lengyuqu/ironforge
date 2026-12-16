@@ -15,6 +15,8 @@ mod collaborator_tests;
 mod error_path_leak_tests;
 #[path = "http_repositories/import_access_tests.rs"]
 mod import_access_tests;
+#[path = "http_repositories/import_full_migration_tests.rs"]
+mod import_full_migration_tests;
 #[path = "http_repositories/lfs_signed_url_tests.rs"]
 mod lfs_signed_url_tests;
 #[path = "http_repositories/log_path_tests.rs"]
