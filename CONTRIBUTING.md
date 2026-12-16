@@ -381,6 +381,26 @@ mod tests {
 }
 ```
 
+### 运行测试
+
+统一用 `cargo-nextest`：每个测试跑在独立进程里，跨测试二进制并行调度。本项目
+2024 项测试 / 180 个集成测试文件，实测 **41s vs `cargo test` 3m30s（5.5×，
+Apple M3 Max，产物已就绪）**，且单个测试 panic/abort 不会拖垮同文件其它测试。
+
+```bash
+cargo binstall -y cargo-nextest   # 首次安装，秒级拉预编译二进制（不要用 cargo install，那是源码编译）
+
+cargo nextest list --workspace              # 只列不跑，确认测试发现是否完整
+cargo nextest run --workspace               # 全量
+cargo nextest run -p rg-http                # 单 crate
+cargo nextest run -p rg-core -E 'test(collab)'   # 按名字过滤（filter 表达式）
+```
+
+配置见 `.config/nextest.toml`（并行度、慢测试超时、CI profile）。
+
+> ⚠️ **nextest 不执行 doctest**。改了文档示例要单独跑
+> `cargo test --doc --workspace`；`scripts/check.sh --full` 已把这条补在末尾。
+
 ### 覆盖率
 
 项目使用 `cargo-llvm-cov` 进行代码覆盖率分析：

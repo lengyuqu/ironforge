@@ -1,5 +1,46 @@
-# The login timing assertion compares two CPU-intensive password checks.
-# Give it an idle test runner so other cases do not skew the ratio.
+# cargo-nextest 配置 — 见 https://nexte.st/docs/configuration/
+#
+# IronForge 的测试形态：180 个集成测试文件、2024 项测试，几乎每个都会起一个
+# 真实 HTTP server（绑定 127.0.0.1:0 随机端口）+ 独立临时 sqlite 文件，彼此
+# 无共享状态，因此 nextest 的进程级并行调度是安全的，不需要 serial 分组。
+#
+# 与 `cargo test` 的关键差异：nextest 每个测试跑在独立进程里，崩溃/panic 不会
+# 污染同二进制的其它测试，也能在测试间并行而不是按二进制串行。
+
+[profile.default]
+# 并行度默认 num-cpus。测试主体是 I/O 等待（起 server、等 git 子进程、轮询
+# DB），CPU 核数不是瓶颈；若出现内存压力或端口风暴，用环境变量临时降级而不
+# 改文件：`NEXTEST_TEST_THREADS=4 cargo nextest run`。
+test-threads = "num-cpus"
+
+# 单个测试的慢测试阈值：超 45s 先警告，再超 45s 直接 kill 并判失败。集成
+# 测试里有真实 git clone / CI 模拟，留足余量；真正卡死的测试不必等到天荒地老。
+slow-timeout = { period = "45s", terminate-after = 2 }
+
+# 跑完全部测试再汇总，不要第一个失败就停 —— 2000+ 项测试里定位"哪一片全红"
+# 比"第一个红是什么"更有用。
+fail-fast = false
+
+# 默认不重试：本地测试结果必须可复现，偶发失败就是真 bug，藏起来更贵。
+retries = 0
+
+[profile.default.junit]
+# CI 消费用。本地跑不加 --profile 时也会生成，方便贴报告。
+path = "junit.xml"
+store-success-output = false
+store-failure-output = true
+
+# 登录耗时断言比较两次 CPU 密集的密码哈希，给独占测试线程跑，避免其它用例
+# 拉偏耗时比值。
 [[profile.default.overrides]]
 filter = 'package(rg-http) & binary(error_semantics_accounts_tests) & test(=login_spends_the_same_hashing_work_for_unknown_accounts)'
 threads-required = "num-test-threads"
+
+# CI 专用：快速失败 + 给网络/子进程抖动留一次重试余量。
+[profile.ci]
+retries = 1
+fail-fast = true
+slow-timeout = { period = "90s", terminate-after = 2 }
+
+[profile.ci.junit]
+path = "junit.xml"

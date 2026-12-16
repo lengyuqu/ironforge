@@ -145,6 +145,24 @@ sea-orm-migration = { version = "2.0", default-features = false, features = ["sq
 # locally if you need to inspect variables in a debugger.
 [profile.dev]
 debug = "line-tables-only"
+# sccache 与 incremental 互斥：incremental 编译单元的内容随会话漂移，缓存
+# 命中率接近 0，且 `debug/incremental` 自身会堆出几个 G。CI 早已设
+# `CARGO_INCREMENTAL=0`，这里对齐；日常小改动多花的是本 crate 的编译时间，
+# 依赖部分由 sccache 兜底，清理 target 后也不必全量重编。
+incremental = false
+
+# 第三方依赖：不带调试信息 + O2 编译。
+# - deps 是 target 体积的主体（681 个 crate，含 gix 全家），去掉 debug info
+#   直接砍掉这部分体积的主要来源；
+# - opt-level = 2 让依赖在 dev profile 下也按优化后代码跑：服务端 + 180 个
+#   集成测试文件的项目，测试执行时间能降一大截，代价是首次全量编译变慢
+#   （之后由 sccache 兜底，清理 target 也不必重编）。
+# 本仓库自己的 crate 仍是 line-tables-only + O0，栈回溯与断点不受影响。
+# 需要进依赖内部调试时临时 `CARGO_PROFILE_DEV_PACKAGE_DEBUG=line-tables-only`
+# 覆盖本段即可，不必改文件。
+[profile.dev.package."*"]
+debug = false
+opt-level = 2
 
 # Optimize the HTTP password hashing dependency in development and tests.
 [profile.dev.package."argon2:0.6.0"]
