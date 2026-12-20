@@ -675,15 +675,40 @@ pub async fn update_user_admin(
             "an agent account cannot be an administrator",
         ));
     }
+    // Losing the last administrator locks everyone out of the admin API: no
+    // remaining account could grant the flag back.
+    let loses_admin = target.is_admin && matches!(is_admin, Some(false));
+    let loses_activity = target.is_active && matches!(is_active, Some(false));
+    if (loses_admin || loses_activity)
+        && user_ops::count_active_admins(db, Some(target_user_id)).await? == 0
+    {
+        return Err(CoreError::conflict(if loses_admin {
+            "cannot remove the last active administrator"
+        } else {
+            "cannot deactivate the last active administrator"
+        }));
+    }
     let updated =
         user_ops::update_by_id(db, target_user_id, display_name, bio, is_admin, is_active).await?;
     Ok(updated.into())
 }
 
 /// Delete a user (admin only).
-pub async fn delete_user(db: &DatabaseConnection, user_id: i64) -> CoreResult<()> {
-    if user_ops::find_by_id(db, user_id).await?.is_none() {
+///
+/// `repo_root` is where the Git repositories live; the caller's repositories are
+/// removed from it (and from the database, by cascade) as part of the delete.
+pub async fn delete_user(
+    db: &DatabaseConnection,
+    repo_root: &std::path::Path,
+    user_id: i64,
+) -> CoreResult<()> {
+    let Some(target) = user_ops::find_by_id(db, user_id).await? else {
         return Err(CoreError::not_found("user not found"));
+    };
+    if target.is_admin && user_ops::count_active_admins(db, Some(user_id)).await? == 0 {
+        return Err(CoreError::conflict(
+            "cannot delete the last active administrator",
+        ));
     }
     // Deleting an account is a hard delete that cascades. Its agents would be
     // left ownerless (and so powerless) while what they wrote stayed attributed
@@ -695,7 +720,40 @@ pub async fn delete_user(db: &DatabaseConnection, user_id: i64) -> CoreResult<()
         )));
     }
     user_ops::delete_by_id(db, user_id).await?;
+    // The rows cascade, the repositories on disk do not: without this the bare
+    // repositories stayed behind forever, holding disk and keeping the names
+    // unusable. Agents are gone by now (refused above), so the account's whole
+    // namespace directory belongs to it.
+    purge_user_namespace(repo_root, &target.username).await;
     Ok(())
+}
+
+/// Remove `{repo_root}/{username}` after the account's rows are gone.
+///
+/// A failure here is logged, not returned: the account is already deleted and
+/// cannot be restored, so failing the request would leave the caller with a
+/// half-applied delete and no way to retry it.
+async fn purge_user_namespace(repo_root: &std::path::Path, username: &str) {
+    let namespace = repo_root.join(username);
+    if !namespace.exists() {
+        return;
+    }
+    let path = namespace.clone();
+    match tokio::task::spawn_blocking(move || std::fs::remove_dir_all(path)).await {
+        Ok(Ok(())) => {
+            tracing::info!(path = %namespace.display(), "removed deleted account's repositories")
+        }
+        Ok(Err(error)) => tracing::error!(
+            path = %namespace.display(),
+            error = %error,
+            "failed to remove deleted account's repositories; manual cleanup required"
+        ),
+        Err(error) => tracing::error!(
+            path = %namespace.display(),
+            error = %error,
+            "repository cleanup task failed; manual cleanup required"
+        ),
+    }
 }
 
 /// Get a single user by ID (admin view).
@@ -1033,7 +1091,7 @@ mod tests {
             Err(CoreError::NotFound(_))
         ));
         assert!(matches!(
-            delete_user(&db, 9999).await,
+            delete_user(&db, std::path::Path::new("/nonexistent"), 9999).await,
             Err(CoreError::NotFound(_))
         ));
         assert!(matches!(

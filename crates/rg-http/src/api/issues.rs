@@ -968,6 +968,31 @@ pub async fn remove_issue_reaction(
     }
 }
 
+/// Resolve an issue comment and prove it belongs to `repo`.
+///
+/// The reaction routes address a comment by id alone, so the repository in the
+/// URL is the only thing that authorizes them. Without this check a caller who
+/// can read *any* repository could react to comments of a private one by
+/// naming the public repository in the path (cross-repository IDOR).
+async fn require_comment_in_repo(
+    state: &AppState,
+    repo: &rg_db::entities::repository::Model,
+    comment_id: i64,
+) -> Result<rg_db::entities::issue_comment::Model, AppError> {
+    let comment = rg_db::ops::issue_comment_ops::find_by_id(&state.db, comment_id)
+        .await
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::not_found("comment not found"))?;
+    let issue = rg_db::ops::issue_ops::find_by_id(&state.db, comment.issue_id)
+        .await
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::not_found("comment not found"))?;
+    if issue.repo_id != repo.id || issue.deleted_at.is_some() {
+        return Err(AppError::not_found("comment not found"));
+    }
+    Ok(comment)
+}
+
 #[utoipa::path(
     get,
     path = "/repos/{owner}/{name}/issues/comments/{comment_id}/reactions",
@@ -987,7 +1012,11 @@ pub async fn list_comment_reactions(
     Path((owner, repo, comment_id)): Path<(String, String, i64)>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if let Err(e) = repo_access::require_read(&state, &headers, &owner, &repo).await {
+    let repo = match repo_access::require_read(&state, &headers, &owner, &repo).await {
+        Ok(repo) => repo,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = require_comment_in_repo(&state, &repo, comment_id).await {
         return e.into_response();
     }
     let viewer = super::auth::extract_user_id(&headers, &state.jwt_secret);
@@ -1023,7 +1052,11 @@ pub async fn add_comment_reaction(
     let Some(user_id) = super::auth::extract_user_id(&headers, &state.jwt_secret) else {
         return AppError::unauthorized("authentication required".to_string()).into_response();
     };
-    if let Err(e) = repo_access::require_read(&state, &headers, &owner, &repo).await {
+    let repo = match repo_access::require_read(&state, &headers, &owner, &repo).await {
+        Ok(repo) => repo,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = require_comment_in_repo(&state, &repo, comment_id).await {
         return e.into_response();
     }
     match rg_core::issue::add_comment_reaction(&state.db, comment_id, user_id, &req.content).await {
@@ -1065,7 +1098,11 @@ pub async fn remove_comment_reaction(
     let Some(user_id) = super::auth::extract_user_id(&headers, &state.jwt_secret) else {
         return AppError::unauthorized("authentication required".to_string()).into_response();
     };
-    if let Err(e) = repo_access::require_read(&state, &headers, &owner, &repo).await {
+    let repo = match repo_access::require_read(&state, &headers, &owner, &repo).await {
+        Ok(repo) => repo,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = require_comment_in_repo(&state, &repo, comment_id).await {
         return e.into_response();
     }
     match rg_core::issue::remove_comment_reaction(&state.db, comment_id, user_id, &req.content)

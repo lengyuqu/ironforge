@@ -8,12 +8,17 @@
 //! Expected JSON body:
 //! ```json
 //! {
+//!   "sha": "9f2c…",              // commit the status belongs to (optional)
 //!   "context": "jenkins/my-pipeline",
 //!   "state": "success" | "failure" | "pending" | "error",
 //!   "description": "Build #42 passed",
 //!   "target_url": "https://jenkins.example.com/job/42"
 //! }
 //! ```
+//!
+//! `sha` is optional only for callers that cannot know it: a status without a
+//! commit cannot be shown on any commit, so omitting it stores a row that no
+//! view will ever read.
 
 use axum::{
     extract::{Path, State},
@@ -28,6 +33,10 @@ use crate::AppState;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct ExternalCiWebhook {
+    /// Commit the status applies to. Without it the status cannot be attached
+    /// to a commit at all.
+    #[serde(default)]
+    pub sha: Option<String>,
     pub context: String,
     pub state: String, // "success", "failure", "pending", "error"
     pub description: Option<String>,
@@ -78,6 +87,23 @@ pub async fn external_ci_webhook(
         .into_response();
     }
 
+    // A commit status is only meaningful against a commit. The status used to
+    // be stored with an empty `sha`, which no commit view can ever match, so
+    // every external CI result was silently invisible.
+    let sha = body.sha.as_deref().map(str::trim).unwrap_or_default();
+    if sha.is_empty() {
+        return crate::error::AppError::bad_request(
+            "sha is required: a commit status must name the commit it applies to",
+        )
+        .into_response();
+    }
+    if sha.len() < 4 || sha.len() > 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+        return crate::error::AppError::bad_request(
+            "sha must be a hexadecimal object id (4 to 64 characters)",
+        )
+        .into_response();
+    }
+
     // Resolve repo
     let repo = match rg_core::repo::service::find_repo_by_owner_name(&state.db, &owner, &name).await
     {
@@ -100,7 +126,6 @@ pub async fn external_ci_webhook(
         .into_response();
     }
 
-    // Create commit status (without sha — will be associated later via push)
     // Clone fields before moving into ActiveModel
     let context = body.context.clone();
     let state_val = body.state.clone();
@@ -110,12 +135,12 @@ pub async fn external_ci_webhook(
     let status = match rg_db::ops::commit_status_ops::create_or_update(
         &state.db,
         repo.id,
-        "", // empty sha — callers should set via a follow-up webhook or API
+        sha,
         &body.context,
         rg_db::entities::commit_status::ActiveModel {
             id: sea_orm::NotSet,
             repo_id: sea_orm::Set(repo.id),
-            sha: sea_orm::Set(String::new()),
+            sha: sea_orm::Set(sha.to_string()),
             context: sea_orm::Set(context),
             state: sea_orm::Set(state_val),
             description: sea_orm::Set(description),

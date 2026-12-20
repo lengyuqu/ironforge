@@ -35,8 +35,10 @@ pub struct UpdateLabelRequest {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub description: Option<String>,
+    /// Tri-state: absent leaves the stored description alone, JSON `null`
+    /// clears it, a string replaces it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -225,13 +227,45 @@ pub async fn update_label(
         Err(e) => return e.into_response(),
     };
 
+    // A PATCH must not be a way to write a name, colour or description the
+    // create endpoint rejects.
+    let label_name = match body.name.as_deref() {
+        Some(name) => match super::validation::require_valid_text(
+            name,
+            super::validation::MAX_LABEL_NAME_LEN,
+            "label name",
+        ) {
+            Ok(n) => Some(n),
+            Err(e) => return e.into_response(),
+        },
+        None => None,
+    };
+    let color = match body.color.as_deref() {
+        Some(color) => match super::validation::validate_color(color) {
+            Ok(c) => Some(c),
+            Err(e) => return e.into_response(),
+        },
+        None => None,
+    };
+    if let Some(Some(description)) = body.description.as_ref() {
+        if let Err(e) = super::validation::validate_optional_text(
+            &Some(description.clone()),
+            super::validation::MAX_LABEL_DESC_LEN,
+            "label description",
+        ) {
+            return e.into_response();
+        }
+    }
     match rg_core::label::service::update_label(
         &state.db,
         repo.id,
         id,
-        body.name,
-        body.color,
-        Some(body.description),
+        label_name,
+        color,
+        // An absent `description` used to arrive as `Some(None)` and erased the
+        // stored text of every label whose PATCH only touched the name or
+        // colour. Absent now leaves it alone; JSON `null` still clears it.
+        body.description,
     )
     .await
     {

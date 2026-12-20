@@ -46,6 +46,19 @@ async fn record_audit(
     }
 }
 
+/// The actor's username for the audit entry.
+///
+/// The audit log records *who* did it; passing the organization's name (as
+/// these handlers used to) makes the row name a resource the actor never was.
+async fn actor_username(db: &sea_orm::DatabaseConnection, actor_id: i64) -> String {
+    rg_db::ops::user_ops::find_by_id(db, actor_id)
+        .await
+        .ok()
+        .flatten()
+        .map(|user| user.username)
+        .unwrap_or_default()
+}
+
 // ── Response types ───────────────────────────────────────────
 
 #[derive(Serialize)]
@@ -503,6 +516,7 @@ pub async fn add_org_member(
 
     match rg_core::org::add_org_member(&state.db, org.id, actor_id, body.user_id, role).await {
         Ok(m) => {
+            let username = actor_username(&state.db, actor_id).await;
             let details = serde_json::json!({
                 "org_name": org.name,
                 "added_user_id": body.user_id,
@@ -511,7 +525,7 @@ pub async fn add_org_member(
             record_audit(
                 &state.db,
                 actor_id,
-                &org.name,
+                &username,
                 "org.add_member",
                 Some("org"),
                 Some(org.id),
@@ -573,6 +587,7 @@ pub async fn remove_org_member(
 
     match rg_core::org::remove_org_member(&state.db, org.id, actor_id, user_id).await {
         Ok(()) => {
+            let username = actor_username(&state.db, actor_id).await;
             let details = serde_json::json!({
                 "org_name": org.name,
                 "removed_user_id": user_id
@@ -580,7 +595,7 @@ pub async fn remove_org_member(
             record_audit(
                 &state.db,
                 actor_id,
-                &org.name,
+                &username,
                 "org.remove_member",
                 Some("org"),
                 Some(org.id),

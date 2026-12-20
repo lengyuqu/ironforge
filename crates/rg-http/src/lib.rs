@@ -755,7 +755,9 @@ fn build_routes(
         )
         .route(
             "/agents/{username}",
-            get(api::agents::get_agent).patch(api::agents::update_agent),
+            get(api::agents::get_agent)
+                .patch(api::agents::update_agent)
+                .delete(api::agents::delete_agent),
         )
         .route(
             "/agents/{username}/tokens",
@@ -2541,9 +2543,21 @@ async fn pat_to_bearer_jwt(
     };
 
     for cand in candidates {
-        // A JWT carried via Basic auth: pass it through as a Bearer token.
-        if rg_core::auth::jwt::validate_token(&cand, &state.jwt_secret).is_some() {
-            return Ok(Some(cand));
+        // A JWT carried via Basic auth: pass it through as a Bearer token, but
+        // only while the session behind it is still live. A signature alone
+        // proves nothing here — this path is reached for credentials the
+        // session guard cannot see (it looks at the cookie and `Bearer` only),
+        // so a revoked or deactivated session wrapped in Basic auth would be
+        // re-emitted as a working `Bearer` without this check.
+        if let Some(claims) = rg_core::auth::jwt::validate_token(&cand, &state.jwt_secret) {
+            if api::auth::validate_session(&state.db, &claims)
+                .await
+                .is_some()
+            {
+                return Ok(Some(cand));
+            }
+            crate::metrics::clients::pat_auth("revoked_session");
+            continue;
         }
         if let Some(pat) = resolve_pat(&state.db, &cand).await {
             if required_scope

@@ -293,6 +293,46 @@ pub async fn create_agent_token(
 /// DELETE /api/v1/agents/{username}/tokens/{id}
 #[utoipa::path(
     delete,
+    path = "/agents/{username}",
+    tag = "Agents",
+    params(("username" = String, Path, description = "The agent's username")),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 404, description = "Not one of the caller's agents", body = serde_json::Value),
+    ),
+)]
+pub async fn delete_agent(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(username): Path<String>,
+) -> impl IntoResponse {
+    let owner_id = match caller(&state, &headers).await {
+        Ok(id) => id,
+        Err(e) => return e.into_response(),
+    };
+    match rg_core::agent::delete_agent(&state.db, owner_id, &username).await {
+        Ok(agent) => {
+            super::audit::record_write(
+                &state.db,
+                owner_id,
+                "agent.delete",
+                "user",
+                Some(agent.id),
+                &agent.username,
+                &headers,
+                serde_json::json!({}),
+            )
+            .await;
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+/// DELETE /api/v1/agents/{username}/tokens/{id}
+#[utoipa::path(
+    delete,
     path = "/agents/{username}/tokens/{id}",
     tag = "Agents",
     params(

@@ -3,6 +3,8 @@ mod common;
 
 #[path = "http_issues/board_tests.rs"]
 mod board_tests;
+#[path = "http_issues/comment_reaction_idor_tests.rs"]
+mod comment_reaction_idor_tests;
 #[path = "http_issues/issue_assignee_tests.rs"]
 mod issue_assignee_tests;
 #[path = "http_issues/issue_reaction_tests.rs"]

@@ -197,6 +197,23 @@ pub async fn list_agents(db: &DatabaseConnection, owner_id: i64) -> CoreResult<V
         .collect())
 }
 
+/// Delete an agent account its owner no longer wants.
+///
+/// Deactivating ([update_agent]) is the reversible option and is enough for an
+/// agent that merely stopped working; deleting is for an account that should
+/// not exist at all. It is also what user::service::delete_user demands before
+/// a person who owns agents can be deleted, so without it that flow had no way
+/// to finish.
+pub async fn delete_agent(
+    db: &DatabaseConnection,
+    owner_id: i64,
+    username: &str,
+) -> CoreResult<User> {
+    let agent = find_owned_agent(db, owner_id, username).await?;
+    user_ops::delete_by_id(db, agent.id).await?;
+    Ok(agent)
+}
+
 /// The agent `username`, if `owner_id` owns it. Anything else — unknown name, a
 /// person, someone else's agent — is the same "not found".
 pub async fn find_owned_agent(

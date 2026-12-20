@@ -243,6 +243,14 @@ pub async fn update_user(
         Some(id) => id,
         None => return AppError::forbidden("admin required").into_response(),
     };
+    // An administrator dropping its own privileges or deactivating itself
+    // cannot undo it; require another administrator to make the change.
+    if current_id == user_id && (body.is_admin == Some(false) || body.is_active == Some(false)) {
+        return AppError::bad_request(
+            "you cannot remove your own administrator rights or deactivate yourself; ask another administrator",
+        )
+        .into_response();
+    }
     let display_name_for_audit = body.display_name.clone();
     let display_name = body.display_name.map(Some);
     let bio = body.bio.map(Some);
@@ -268,6 +276,12 @@ pub async fn update_user(
                     return AppError::internal("failed to deactivate user").into_response();
                 }
             }
+            let actor_username = rg_db::ops::user_ops::find_by_id(&state.db, current_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|actor| actor.username)
+                .unwrap_or_default();
             let details = serde_json::json!({
                 "target_user_id": user_id,
                 "display_name": display_name_for_audit,
@@ -277,7 +291,7 @@ pub async fn update_user(
             record_audit(
                 &state.db,
                 current_id,
-                "",
+                &actor_username,
                 "admin.update_user",
                 Some("user"),
                 Some(user_id),
@@ -375,13 +389,19 @@ pub async fn delete_user(
     if current_id == user_id {
         return AppError::bad_request("cannot delete your own account").into_response();
     }
-    match rg_core::user::service::delete_user(&state.db, user_id).await {
+    match rg_core::user::service::delete_user(&state.db, &state.repo_root, user_id).await {
         Ok(()) => {
+            let actor_username = rg_db::ops::user_ops::find_by_id(&state.db, current_id)
+                .await
+                .ok()
+                .flatten()
+                .map(|actor| actor.username)
+                .unwrap_or_default();
             let details = serde_json::json!({"deleted_user_id": user_id});
             record_audit(
                 &state.db,
                 current_id,
-                "",
+                &actor_username,
                 "admin.delete_user",
                 Some("user"),
                 Some(user_id),

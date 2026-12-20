@@ -343,6 +343,7 @@ async fn external_ci_webhook_requires_write_access() {
     let _ = create_private_repo(&base, &owner_token, "external-ci").await;
 
     let payload = serde_json::json!({
+        "sha": "0123456789abcdef0123456789abcdef01234567",
         "context": "jenkins/forge",
         "state": "success",
         "description": "forged"
