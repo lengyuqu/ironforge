@@ -11,6 +11,10 @@ export interface User {
   email: string;
   display_name: string | null;
   is_admin: boolean;
+  /** Which credential the account signs in with: local, oauth2, ldap, agent. */
+  auth_provider?: string;
+  /** Whether the account has a local password (absent for older servers). */
+  has_local_password?: boolean;
   /** ISO 8601 */
   created_at?: string;
 }

@@ -27,9 +27,20 @@ export const mfa = {
     }),
   backup: () =>
     request<MfaBackupStatus>('/users/mfa/backup'),
-  disable: (password: string) =>
+  /**
+   * Turn MFA off.
+   *
+   * An account with a local password proves it with that password. An account
+   * created by an SSO provider has none, so it proves possession of the second
+   * factor instead: the server refuses a bare session.
+   */
+  disableWith: (proof: { password?: string; code?: string; backup?: boolean }) =>
     request<void>('/users/mfa/disable', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify({
+        ...(proof.password ? { password: proof.password } : {}),
+        ...(proof.code ? { code: proof.code } : {}),
+        ...(proof.backup === undefined ? {} : { backup: proof.backup }),
+      }),
     }),
 };

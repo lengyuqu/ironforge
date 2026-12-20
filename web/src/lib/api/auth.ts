@@ -42,7 +42,16 @@ export const auth = {
       body: JSON.stringify({ username, code, backup }),
     }),
   me: () =>
-    request<{ id: number; username: string; email: string; is_admin: boolean; display_name: string | null }>('/users/me'),
+    request<{
+      id: number;
+      username: string;
+      email: string;
+      is_admin: boolean;
+      display_name: string | null;
+      /** local | oauth2 | ldap | agent */
+      auth_provider?: string;
+      has_local_password?: boolean;
+    }>('/users/me'),
   forgotPassword: (email: string) =>
     request<{ message: string }>('/users/forgot-password', {
       method: 'POST',

@@ -8,10 +8,15 @@ vi.mock('$lib/components/confirm.svelte', () => ({
 }));
 import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
 
-const mfaDisable = vi.fn();
+const mfaDisableWith = vi.fn();
+const currentUser = vi.hoisted(() => ({ value: null as null | Record<string, unknown> }));
 
 vi.mock('$lib/api/client.svelte', () => ({
-  mfa: { disable: (...a: unknown[]) => mfaDisable(...a) },
+  mfa: { disableWith: (...a: unknown[]) => mfaDisableWith(...a) },
+}));
+
+vi.mock('$lib/stores/auth.svelte', () => ({
+  getUser: () => currentUser.value,
 }));
 
 const toastSuccess = vi.fn();
@@ -46,7 +51,8 @@ function renderSection(backupStatus: MfaBackupStatus | null = makeStatus()) {
 
 describe('MfaStatusSection.svelte', () => {
   beforeEach(() => {
-    mfaDisable.mockReset().mockResolvedValue(undefined);
+    mfaDisableWith.mockReset().mockResolvedValue(undefined);
+    currentUser.value = null;
     toastSuccess.mockClear();
     toastError.mockClear();
     confirmMock.mockClear().mockReturnValue(true);
@@ -84,7 +90,7 @@ describe('MfaStatusSection.svelte', () => {
     await fireEvent.submit(screen.getByText('Disable MFA').closest('form')!);
 
     expect(confirmMock).toHaveBeenCalled();
-    await waitFor(() => expect(mfaDisable).toHaveBeenCalledWith('hunter2'));
+    await waitFor(() => expect(mfaDisableWith).toHaveBeenCalledWith({ password: 'hunter2' }));
     expect(toastSuccess).toHaveBeenCalledWith('MFA disabled');
     await waitFor(() => expect(onDisabled).toHaveBeenCalledTimes(1));
   });
@@ -94,19 +100,19 @@ describe('MfaStatusSection.svelte', () => {
 
     await fireEvent.submit(screen.getByText('Disable MFA').closest('form')!);
     expect(toastError).toHaveBeenCalledWith('Current password is required');
-    expect(mfaDisable).not.toHaveBeenCalled();
+    expect(mfaDisableWith).not.toHaveBeenCalled();
 
     confirmMock.mockReturnValue(false);
     fireEvent.input(screen.getByLabelText('Current password'), {
       target: { value: 'hunter2' },
     });
     await fireEvent.submit(screen.getByText('Disable MFA').closest('form')!);
-    expect(mfaDisable).not.toHaveBeenCalled();
+    expect(mfaDisableWith).not.toHaveBeenCalled();
     expect(onDisabled).not.toHaveBeenCalled();
   });
 
   it('surfaces disable failures via an error toast', async () => {
-    mfaDisable.mockRejectedValueOnce(new Error('wrong password'));
+    mfaDisableWith.mockRejectedValueOnce(new Error('wrong password'));
     renderSection();
 
     fireEvent.input(screen.getByLabelText('Current password'), {
@@ -115,5 +121,48 @@ describe('MfaStatusSection.svelte', () => {
     await fireEvent.submit(screen.getByText('Disable MFA').closest('form')!);
 
     await waitFor(() => expect(toastError).toHaveBeenCalledWith('wrong password'));
+  });
+
+  // ── An account with no local password ────────────────────────────────
+
+  it('asks an SSO account for a code, not for a password it does not have', () => {
+    currentUser.value = { auth_provider: 'oauth2', has_local_password: false };
+    renderSection();
+
+    expect(screen.getByLabelText('Authenticator code')).toBeInTheDocument();
+    expect(screen.queryByLabelText('Current password')).not.toBeInTheDocument();
+    currentUser.value = null;
+  });
+
+  it('sends the code, not a password, for an SSO account', async () => {
+    currentUser.value = { auth_provider: 'oauth2', has_local_password: false };
+    const { onDisabled } = renderSection();
+
+    fireEvent.input(screen.getByLabelText('Authenticator code'), {
+      target: { value: '123456' },
+    });
+    await fireEvent.submit(screen.getByText('Disable MFA').closest('form')!);
+
+    await waitFor(() =>
+      expect(mfaDisableWith).toHaveBeenCalledWith({ code: '123456', backup: false }),
+    );
+    await waitFor(() => expect(onDisabled).toHaveBeenCalledTimes(1));
+    currentUser.value = null;
+  });
+
+  it('switches an SSO account to a backup code when asked', async () => {
+    currentUser.value = { auth_provider: 'oauth2', has_local_password: false };
+    renderSection();
+
+    await fireEvent.click(screen.getByLabelText('Use a backup code instead'));
+    expect(screen.getByLabelText('Backup code')).toBeInTheDocument();
+
+    fireEvent.input(screen.getByLabelText('Backup code'), { target: { value: 'abcd-efgh' } });
+    await fireEvent.submit(screen.getByText('Disable MFA').closest('form')!);
+
+    await waitFor(() =>
+      expect(mfaDisableWith).toHaveBeenCalledWith({ code: 'abcd-efgh', backup: true }),
+    );
+    currentUser.value = null;
   });
 });

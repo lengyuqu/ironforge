@@ -187,6 +187,8 @@
     "yanked": "已撤回",
     "view_content": "查看 SKILL.md",
     "download_archive": "下载 .tar.gz",
+    "downloading": "下载中...",
+    "download_failed": "下载归档失败",
     "files": "文件",
     "show_skill_md": "查看 SKILL.md",
     "file_failed": "读取该文件失败",
@@ -1881,6 +1883,11 @@
       "desc": "管理 Web 登录及 Git/API 访问的账号保护。"
     },
     "mfa": {
+      "code_required": "请输入身份验证器上的验证码",
+      "sso_disable_hint": "本账号通过 {provider} 登录，没有本地密码可验证。请输入身份验证器上的验证码，证明你仍持有第二因素。",
+      "totp_code": "验证器验证码",
+      "backup_code": "备用码",
+      "use_backup_code": "改用备用码",
       "codes_copied": "备份码已复制",
       "copy_failed": "复制失败",
       "new_codes": "新备份码",
