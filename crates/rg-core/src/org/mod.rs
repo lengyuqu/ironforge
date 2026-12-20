@@ -130,6 +130,36 @@ pub async fn delete_org(
     Ok(org_ops::delete_org(db, id).await?)
 }
 
+/// Whether `actor_id` is the organization's owner, in the sense that matters
+/// for changing who owns it: the creator, an `owner` member, or an owner of an
+/// admin team. A plain `admin` is deliberately excluded — promoting someone to
+/// `owner` (or demoting the last owner) is an ownership decision, not an
+/// administrative one, and letting an admin take it lets any admin escalate
+/// itself to owner.
+pub async fn can_own_org(db: &DatabaseConnection, org_id: i64, actor_id: i64) -> CoreResult<bool> {
+    if crate::agent::owner_cap(db, actor_id).await? != crate::agent::OwnerCap::None {
+        return Ok(false);
+    }
+    let Some(org) = org_ops::get_org(db, org_id).await? else {
+        return Ok(false);
+    };
+    if org.owner_id == actor_id {
+        return Ok(true);
+    }
+    Ok(org_ops::find_org_member(db, org_id, actor_id)
+        .await?
+        .is_some_and(|member| member.role == "owner"))
+}
+
+/// Number of `owner` members an organization has left.
+async fn count_org_owners(db: &DatabaseConnection, org_id: i64) -> CoreResult<u64> {
+    Ok(org_ops::list_org_members(db, org_id)
+        .await?
+        .into_iter()
+        .filter(|member| member.role == "owner")
+        .count() as u64)
+}
+
 /// Add a member to an organization.
 ///
 /// `actor_id` must be an org owner/admin. Callers that already authorized the
@@ -143,6 +173,13 @@ pub async fn add_org_member(
 ) -> CoreResult<rg_db::entities::organization_member::Model> {
     if !can_admin_org(db, org_id, actor_id).await? {
         return Err(CoreError::forbidden("requires organization admin"));
+    }
+    // Only an owner may mint another owner: an admin that can promote itself
+    // is an owner with extra steps.
+    if role == "owner" && !can_own_org(db, org_id, actor_id).await? {
+        return Err(CoreError::forbidden(
+            "only an organization owner can grant the owner role",
+        ));
     }
     add_org_member_unchecked(db, org_id, user_id, role).await
 }
@@ -177,6 +214,24 @@ pub async fn remove_org_member(
 ) -> CoreResult<()> {
     if !can_admin_org(db, org_id, actor_id).await? {
         return Err(CoreError::forbidden("requires organization admin"));
+    }
+    let actor_is_owner = can_own_org(db, org_id, actor_id).await?;
+    if let Some(member) = org_ops::find_org_member(db, org_id, user_id).await? {
+        if member.role == "owner" {
+            // An admin removing an owner is a takeover, not administration.
+            if !actor_is_owner {
+                return Err(CoreError::forbidden(
+                    "only an organization owner can remove an owner",
+                ));
+            }
+            // The last owner must stay: an ownerless organization can no
+            // longer be administered or deleted by anyone.
+            if count_org_owners(db, org_id).await? <= 1 {
+                return Err(CoreError::conflict(
+                    "cannot remove the organization's last owner",
+                ));
+            }
+        }
     }
     remove_org_member_unchecked(db, org_id, user_id).await
 }

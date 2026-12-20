@@ -13,3 +13,7 @@ mod pat_api_tests;
 mod pat_repo_allowlist_tests;
 #[path = "http_accounts/pat_scope_ladder_tests.rs"]
 mod pat_scope_ladder_tests;
+#[path = "http_accounts/session_bypass_tests.rs"]
+mod session_bypass_tests;
+#[path = "http_accounts/sso_account_tests.rs"]
+mod sso_account_tests;

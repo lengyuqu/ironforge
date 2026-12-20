@@ -587,3 +587,23 @@ pub async fn find_by_ids<C: ConnectionTrait>(db: &C, ids: &[i64]) -> Result<Vec<
     }
     Ok(found)
 }
+
+/// Count the active administrators of the instance, optionally ignoring one
+/// account.
+///
+/// The answer decides whether an administrative action would leave the
+/// instance without an administrator, so it is a single aggregate query rather
+/// than a scan of the user table.
+pub async fn count_active_admins<C: ConnectionTrait>(
+    db: &C,
+    excluding: Option<i64>,
+) -> Result<u64> {
+    let mut query = UserEntity::find()
+        .filter(user::Column::IsAdmin.eq(true))
+        .filter(user::Column::IsActive.eq(true))
+        .filter(user::Column::Kind.eq("human"));
+    if let Some(id) = excluding {
+        query = query.filter(user::Column::Id.ne(id));
+    }
+    query.count(db).await.context("db: count active admins")
+}

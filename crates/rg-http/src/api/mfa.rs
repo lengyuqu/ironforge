@@ -453,11 +453,29 @@ pub async fn disable_mfa(
         .map_err(AppError::from)?
         .ok_or_else(|| AppError::not_found("user not found"))?;
 
-    // Verify password before disabling MFA
-    let password_ok = rg_core::auth::password::verify_password(&req.password, &user.password_hash)
-        .map_err(|_| AppError::unauthorized("invalid password"))?;
-    if !password_ok {
-        return Err(AppError::unauthorized("invalid password"));
+    // Verify the local password before disabling MFA. An account created by an
+    // SSO provider has no local password at all (`password_hash` is empty, so
+    // every verification fails), and demanding one left those users unable to
+    // ever turn MFA off again — the security feature became a one-way door.
+    // Their identity is re-proved by the provider instead: the session is the
+    // only credential they have.
+    if user.password_hash.trim().is_empty() {
+        if user.auth_provider == "local" {
+            // A local account without a password hash is broken, not passwordless.
+            return Err(AppError::internal("account has no password configured"));
+        }
+        tracing::info!(
+            user_id,
+            provider = %user.auth_provider,
+            "disabling MFA for an externally authenticated account"
+        );
+    } else {
+        let password_ok =
+            rg_core::auth::password::verify_password(&req.password, &user.password_hash)
+                .map_err(|_| AppError::unauthorized("invalid password"))?;
+        if !password_ok {
+            return Err(AppError::unauthorized("invalid password"));
+        }
     }
 
     rg_db::ops::user_ops::disable_mfa(&state.db, user_id)

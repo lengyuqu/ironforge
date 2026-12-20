@@ -70,11 +70,20 @@ export class ApiError extends Error {
 /** Window event fired when a non-auth API call returns 401 (session expired). */
 export const UNAUTHORIZED_EVENT = 'ironforge:unauthorized';
 
+/**
+ * Endpoints that answer 401 for reasons other than an expired session: a wrong
+ * password, an MFA challenge, or — for the ones under `/users/` — a re-auth
+ * check on an otherwise valid session (turning MFA off, changing a password).
+ * A 401 from these must reach the caller as an error, never log the user out.
+ */
+const UNAUTHORIZED_NOT_SESSION_EXPIRY = [
+  '/auth/',
+  '/users/mfa/',
+] as const;
+
 function notifyUnauthorized(path: string): void {
   if (typeof window === 'undefined') return;
-  // Auth endpoints answer 401 during normal flows (wrong password, expired
-  // MFA challenge) — never treat those as session expiry.
-  if (path.startsWith('/auth/')) return;
+  if (UNAUTHORIZED_NOT_SESSION_EXPIRY.some((prefix) => path.startsWith(prefix))) return;
   window.dispatchEvent(new CustomEvent(UNAUTHORIZED_EVENT, { detail: { path } }));
 }
 

@@ -42,6 +42,7 @@ pub struct PaginatedRepoResponse {
         crate::api::agents::create_agent,
         crate::api::agents::get_agent,
         crate::api::agents::update_agent,
+        crate::api::agents::delete_agent,
         crate::api::agents::list_agent_tokens,
         crate::api::agents::create_agent_token,
         crate::api::agents::delete_agent_token,

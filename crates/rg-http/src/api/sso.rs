@@ -715,6 +715,20 @@ pub async fn unlink_oauth_account(
         .find(|a| a.provider == slug)
         .ok_or_else(|| AppError::not_found("no OAuth account linked"))?;
 
+    // Unlinking must never remove the last way into the account: a user with
+    // no local password whose only sign-in is this provider would be locked
+    // out for good.
+    let user = rg_db::ops::user_ops::find_by_id(&state.db, user_id)
+        .await
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::not_found("user not found"))?;
+    let has_local_password = !user.password_hash.trim().is_empty();
+    if !has_local_password && accounts.len() <= 1 {
+        return Err(AppError::conflict(
+            "cannot unlink the only sign-in method of this account; set a password first",
+        ));
+    }
+
     rg_db::ops::oauth_account_ops::delete_by_id(&state.db, account.id, user_id)
         .await
         .map_err(AppError::from)?;

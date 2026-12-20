@@ -1,0 +1,109 @@
+//! Regression tests for the SSO account holes of issue #78: a user created by
+//! an identity provider has no local password, so demanding one made MFA
+//! impossible to turn off, and unlinking the last provider could lock the
+//! account out for good.
+
+use crate::common::spawn_test_app_with_db;
+
+const JWT_SECRET: &str = "test-secret-key";
+
+/// An SSO-created account: empty password hash, `auth_provider = oauth2`.
+async fn sso_user(db: &rg_db::DatabaseConnection, username: &str) -> (i64, String) {
+    let user = rg_db::ops::user_ops::create_user(
+        db,
+        username,
+        &format!("{username}@example.com"),
+        "",
+        username,
+    )
+    .await
+    .expect("create sso user");
+    let token = rg_core::auth::jwt::generate_token(user.id, &user.username, JWT_SECRET, 1, 0)
+        .expect("mint session");
+    (user.id, token)
+}
+
+async fn link_provider(db: &rg_db::DatabaseConnection, user_id: i64, slug: &str) {
+    rg_db::ops::oauth_account_ops::upsert(
+        db,
+        user_id,
+        slug,
+        &format!("{slug}-uid"),
+        "someone",
+        "someone@example.com",
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("link provider");
+}
+
+/// Turning MFA off must work for an account whose only credential is the
+/// identity provider: there is no local password to ask for.
+#[tokio::test]
+async fn an_sso_account_can_disable_mfa_without_a_local_password() {
+    let (base, db) = spawn_test_app_with_db().await;
+    let (user_id, token) = sso_user(&db, "ssomfa").await;
+    link_provider(&db, user_id, "corp").await;
+    rg_db::ops::user_ops::enable_mfa(&db, user_id, "totp")
+        .await
+        .expect("enable mfa");
+
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/api/v1/users/mfa/disable"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "password": "" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        200,
+        "an SSO account must be able to turn MFA off, got {}: {}",
+        resp.status(),
+        resp.text().await.unwrap_or_default()
+    );
+
+    let user = rg_db::ops::user_ops::find_by_id(&db, user_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(!user.mfa_enabled, "MFA must actually be off");
+}
+
+/// Unlinking the only sign-in method of an account without a local password
+/// would make it unreachable.
+#[tokio::test]
+async fn the_only_sign_in_method_cannot_be_unlinked() {
+    let (base, db) = spawn_test_app_with_db().await;
+    let (user_id, token) = sso_user(&db, "ssounlink").await;
+    link_provider(&db, user_id, "corp").await;
+
+    let resp = reqwest::Client::new()
+        .delete(format!("{base}/api/v1/auth/sso/corp/unlink"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        409,
+        "unlinking the last sign-in method must be refused, got {}",
+        resp.status()
+    );
+
+    // A second provider makes the first removable.
+    link_provider(&db, user_id, "other").await;
+    let resp = reqwest::Client::new()
+        .delete(format!("{base}/api/v1/auth/sso/corp/unlink"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        200,
+        "a second provider keeps the account reachable"
+    );
+}

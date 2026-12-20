@@ -229,12 +229,6 @@ pub(crate) fn extract_ci_job_claims(
 
 // ── #5: JWT session revocation (token_version) ──────────────────────
 
-/// Which credential a session JWT was presented in.
-enum SessionSource {
-    Cookie,
-    Bearer,
-}
-
 /// Validate that a signature-valid JWT still represents a live session (#5).
 ///
 /// Compares the token's `ver` claim against `users.token_version` and rejects
@@ -254,21 +248,6 @@ pub(crate) async fn validate_session(
         return None;
     }
     Some(user_id)
-}
-
-/// Extract the session JWT claims using the same priority as
-/// `extract_user_id` (HttpOnly cookie first, then Bearer header).
-/// Returns `None` when no signature-valid user JWT is presented.
-fn extract_session_claims(
-    headers: &HeaderMap,
-    jwt_secret: &str,
-) -> Option<(Claims, SessionSource)> {
-    if let Some(token) = extract_token_from_cookie(headers) {
-        if let Some(claims) = rg_core::auth::jwt::validate_token(&token, jwt_secret) {
-            return Some((claims, SessionSource::Cookie));
-        }
-    }
-    extract_bearer_claims(headers, jwt_secret).map(|claims| (claims, SessionSource::Bearer))
 }
 
 /// Remove the auth cookie from the `Cookie` header, preserving other cookies.
@@ -305,6 +284,13 @@ fn strip_auth_cookie(headers: &mut HeaderMap) {
 /// - Every authenticated handler then sees "no credentials" and returns its
 ///   normal 401, which the frontend global handler routes to the login page.
 ///
+/// **Every** credential the request carries is checked, not just the one
+/// `extract_claims` would end up using: a request may present the cookie and a
+/// `Bearer` header at once, and a handler reads the cookie first. Checking only
+/// the preferred credential left a revoked JWT in the other one reachable —
+/// stripping the cookie still exposed the `Bearer` to the fallback in
+/// `extract_claims`, so a revoked or deactivated session kept working.
+///
 /// Requests without a signature-valid JWT (anonymous, PAT, CI token) pass
 /// through untouched — only live-session requests incur the primary-key
 /// user lookup.
@@ -313,36 +299,52 @@ pub(crate) async fn session_guard_middleware(
     mut req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> axum::response::Response {
-    let Some((claims, source)) = extract_session_claims(req.headers(), &state.jwt_secret) else {
-        return next.run(req).await;
-    };
-    if validate_session(&state.db, &claims).await.is_some() {
-        return next.run(req).await;
+    let mut stripped_cookie = false;
+    let mut stripped_bearer = false;
+
+    let is_https = req
+        .headers()
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "https");
+
+    if let Some(token) = extract_token_from_cookie(req.headers()) {
+        if let Some(claims) = rg_core::auth::jwt::validate_token(&token, &state.jwt_secret) {
+            if validate_session(&state.db, &claims).await.is_none() {
+                tracing::info!(
+                    user_id = %claims.sub,
+                    "revoked session cookie presented; stripping credentials"
+                );
+                strip_auth_cookie(req.headers_mut());
+                stripped_cookie = true;
+            }
+        }
     }
 
-    tracing::info!(user_id = %claims.sub, "revoked session token presented; stripping credentials");
-    let mut clear_cookie = None;
-    match source {
-        SessionSource::Cookie => {
-            strip_auth_cookie(req.headers_mut());
-            let is_https = req
-                .headers()
-                .get("x-forwarded-proto")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v == "https");
-            clear_cookie = Some(format!(
-                "{}=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0{}",
-                AUTH_COOKIE_NAME,
-                if is_https { "; Secure" } else { "" }
-            ));
-        }
-        SessionSource::Bearer => {
+    if let Some(claims) = extract_bearer_claims(req.headers(), &state.jwt_secret) {
+        if validate_session(&state.db, &claims).await.is_none() {
+            tracing::info!(
+                user_id = %claims.sub,
+                "revoked bearer token presented; stripping credentials"
+            );
             req.headers_mut().remove(axum::http::header::AUTHORIZATION);
+            stripped_bearer = true;
         }
+    }
+
+    if !stripped_cookie && !stripped_bearer {
+        return next.run(req).await;
     }
 
     let mut response = next.run(req).await;
-    if let Some(cookie) = clear_cookie {
+    if stripped_cookie {
+        // The browser holds a dead cookie: expire it so the next navigation
+        // does not present it again.
+        let cookie = format!(
+            "{}=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0{}",
+            AUTH_COOKIE_NAME,
+            if is_https { "; Secure" } else { "" }
+        );
         if let Ok(value) = axum::http::HeaderValue::from_str(&cookie) {
             response
                 .headers_mut()
