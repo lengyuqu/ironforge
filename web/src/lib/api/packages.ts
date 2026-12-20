@@ -198,4 +198,11 @@ export const packages = {
   },
   delete: (owner: string, repo: string, pkg_type: string, pkg_name: string, version: string) =>
     request<void>(`/repos/${owner}/${repo}/packages/${encodeURIComponent(pkg_type)}/${encodeURIComponent(pkg_name)}/${encodeURIComponent(version)}`, { method: 'DELETE' }),
+  /** Withdraw (or restore) a version without deleting it. Only package types
+   * whose protocol gives the flag real semantics accept this. */
+  yank: (owner: string, repo: string, pkg_type: string, pkg_name: string, version: string, yank = true) =>
+    request<{ yanked: boolean }>(
+      `/repos/${owner}/${repo}/packages/${encodeURIComponent(pkg_type)}/${encodeURIComponent(pkg_name)}/${encodeURIComponent(version)}/yank`,
+      { method: 'PATCH', body: JSON.stringify({ yank }) },
+    ),
 };

@@ -62,6 +62,7 @@ pub struct PaginatedRepoResponse {
         crate::api::mfa::disable_mfa,
         // SSO
         crate::api::sso::list_providers,
+        crate::api::sso::list_linked_accounts,
         crate::api::sso::authorize,
         crate::api::sso::callback,
         crate::api::sso::refresh_token,

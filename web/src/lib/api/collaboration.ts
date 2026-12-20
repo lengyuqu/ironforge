@@ -340,6 +340,12 @@ export interface InboxItem {
   state: string;
   title: string;
   origin: string;
+  /** The record's version now; a read mark refers to it. */
+  object_version: number;
+  /** `read` once this version (or a newer one) was marked, else `unread`. */
+  read_state: string;
+  last_read_version?: number | null;
+  last_read_at?: string | null;
 }
 
 export interface Inbox {
@@ -526,6 +532,17 @@ export const collaboration = {
   /** Questions waiting for the signed-in account. Needs write access (403 otherwise). */
   userInbox: (owner: string, repo: string, opts: { limit?: number } = {}) =>
     request<Inbox>(`${base(owner, repo)}/inbox/user${qs({ limit: opts.limit })}`),
+
+  /**
+   * Mark one item of the account's inbox as read at the version it was seen.
+   * Monotonic and idempotent: a newer version of the item stays unread, and
+   * the record itself is never changed.
+   */
+  markInboxRead: (owner: string, repo: string, itemKey: string, observedVersion: number) =>
+    request<{ item_key: string; observed_version: number; current_version: number; read_state: string; read_at: string }>(
+      `${base(owner, repo)}/inbox/user/read`,
+      { method: 'PUT', body: JSON.stringify({ item_key: itemKey, observed_version: observedVersion }) },
+    ),
 
   overview: (owner: string, repo: string, opts: { sections?: string[]; limit?: number } = {}) =>
     request<Overview>(

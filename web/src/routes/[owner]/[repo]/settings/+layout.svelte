@@ -34,6 +34,7 @@
     { path: `/${owner}/${repo}/settings/mirror`, label: t('settings.mirror.title'), icon: 'repeat' },
     { path: `/${owner}/${repo}/settings/webhooks`, label: t('settings.webhooks.title', 'Webhooks'), icon: 'bell' },
     { path: `/${owner}/${repo}/settings/collaborators`, label: t('settings.collaborators.title'), icon: 'users' },
+    { path: `/${owner}/${repo}/settings/drafts`, label: t('agent_drafts.title'), icon: 'agents' },
     { path: `/${owner}/${repo}/settings/runners`, label: t('admin.runners.title'), icon: 'cpu' },
   ]);
 

@@ -216,6 +216,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/users/mfa/backup"),
     user("/users/mfa/disable"),
     user("/auth/sso/providers"),
+    user("/auth/sso/accounts"),
     user("/auth/sso/{slug}"),
     user("/auth/sso/{slug}/callback"),
     user("/auth/sso/{slug}/refresh"),

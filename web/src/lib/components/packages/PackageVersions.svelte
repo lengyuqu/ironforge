@@ -29,6 +29,7 @@
   } = $props();
 
   let deletingVersion = $state<string | null>(null);
+  let yankingVersion = $state<string | null>(null);
   let confirmDelete = $state<string | null>(null);
   let error = $state('');
 
@@ -88,6 +89,23 @@
       deletingVersion = null;
     }
   }
+
+  /** Withdraw or restore a version. A yanked version stays downloadable by
+   * exact version but is hidden from resolution, which is why it is a
+   * separate action from deleting it. */
+  async function handleYank(version: PackageVersionResponse) {
+    const next = !version.is_yanked;
+    try {
+      yankingVersion = version.version;
+      error = '';
+      await packages.yank(owner, repo, format, name, version.version, next);
+      await onRefresh();
+    } catch (e) {
+      error = toErrorMessage(e, t('packages.yank_failed'));
+    } finally {
+      yankingVersion = null;
+    }
+  }
 </script>
 
 {#if error}
@@ -101,6 +119,9 @@
       <div class="version-header">
         <a class="version-name" href={versionHref(version.version)}>{version.version.startsWith('v') ? version.version : `v${version.version}`}</a>
         <div class="version-actions">
+          {#if version.is_yanked}
+            <span class="yanked-pill">{t('packages.yanked')}</span>
+          {/if}
           <button type="button" class="copy-btn" onclick={() => copy(new URL(versionHref(version.version), window.location.origin).href)}>
             {t('packages.copy_version_link')}
           </button>
@@ -109,6 +130,18 @@
               {t('common.copy')} {t('packages.install')}
             </button>
           {/if}
+          <button
+            type="button"
+            class="copy-btn"
+            disabled={yankingVersion === version.version}
+            onclick={() => handleYank(version)}
+          >
+            {yankingVersion === version.version
+              ? t('packages.yanking')
+              : version.is_yanked
+                ? t('packages.unyank')
+                : t('packages.yank')}
+          </button>
           <button
             class="danger-btn"
             onclick={() => {
@@ -206,6 +239,15 @@
   .copy-btn:hover {
     border-color: var(--accent);
     color: var(--accent);
+  }
+
+  .yanked-pill {
+    align-self: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    font-size: 11px;
+    background: color-mix(in srgb, var(--yellow, #d29922) 18%, transparent);
+    color: var(--yellow, #d29922);
   }
 
   .danger-btn {

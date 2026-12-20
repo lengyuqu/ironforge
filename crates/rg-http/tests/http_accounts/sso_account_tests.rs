@@ -107,3 +107,34 @@ async fn the_only_sign_in_method_cannot_be_unlinked() {
         "a second provider keeps the account reachable"
     );
 }
+
+/// The settings page needs to know which providers are linked before it can
+/// offer unlinking; without this read the unlink route was unreachable from
+/// the UI even though the backend supported it.
+#[tokio::test]
+async fn linked_accounts_are_listed_for_the_settings_page() {
+    let (base, db) = spawn_test_app_with_db().await;
+    let (user_id, token) = sso_user(&db, "ssolist").await;
+    link_provider(&db, user_id, "corp").await;
+
+    let resp = reqwest::Client::new()
+        .get(format!("{base}/api/v1/auth/sso/accounts"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    let body: serde_json::Value = resp.json().await.unwrap();
+    let accounts = body.as_array().expect("a list of linked accounts");
+    assert_eq!(accounts.len(), 1, "one provider was linked: {body}");
+    assert_eq!(accounts[0]["slug"], "corp");
+    assert_eq!(accounts[0]["provider_username"], "someone");
+
+    // Anonymous callers learn nothing.
+    let resp = reqwest::Client::new()
+        .get(format!("{base}/api/v1/auth/sso/accounts"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+}

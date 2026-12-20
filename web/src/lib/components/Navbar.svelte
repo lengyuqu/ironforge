@@ -66,6 +66,7 @@
 
       <a href="/dashboard" class="nav-link" class:active={isActive('/dashboard')} aria-current={isActive('/dashboard') ? 'page' : undefined}>{t('nav.dashboard')}</a>
       <a href="/explore" class="nav-link" class:active={isActive('/explore')} aria-current={isActive('/explore') ? 'page' : undefined}>{t('nav.explore')}</a>
+      <a href="/registry" class="nav-link" class:active={isActive('/registry')} aria-current={isActive('/registry') ? 'page' : undefined}>{t('nav.registry')}</a>
       <a href="/search" class="nav-link" class:active={isActive('/search')} aria-current={isActive('/search') ? 'page' : undefined}>{t('nav.search')}</a>
     </div>
 
