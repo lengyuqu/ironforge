@@ -12,7 +12,18 @@ export { runners, type RegisterRunnerResponse, type RunnerListItem } from './run
 export { timeTracking } from './timeTracking';
 export { boards } from './boards';
 export { search, type SearchResponse, type SearchResult } from './search';
+export {
+  aiRepo,
+  type AiIndexReport,
+  type AiRepoMap,
+  type AiMapDirectory,
+  type AiMapFile,
+  type AiMapItem,
+  type AiSymbolItem,
+  type AiSymbolsResponse,
+} from './aiRepo';
 export { auth, type AuthLoginResponse, type PublicSsoProvider } from './auth';
+export { type LinkedSsoAccount } from './auth';
 export { attachments, type Attachment, type AttachmentTarget } from './attachments';
 export { releases, type ReleaseAsset } from './releases';
 export {
@@ -34,6 +45,28 @@ export { mirrors, type MirrorPayload, type RepositoryMirror } from './mirrors';
 export { imports, type ImportTask, type StartImportPayload } from './imports';
 export { milestones, type CreateMilestoneInput, type Milestone, type UpdateMilestoneInput } from './milestones';
 export { tokens, type AccessToken, type CreatedToken } from './tokens';
+export { agents, type AgentInfo } from './agents';
+export { agentDrafts, type DraftNamespace } from './agentDrafts';
+export {
+  skillRegistry,
+  mcpRegistry,
+  splitName,
+  USER_CONTENT,
+  type RegistryEntry,
+  type RegistryPage,
+  type RegistryPublisher,
+  type SkillSummary,
+  type SkillDetail,
+  type SkillVersionSummary,
+  type SkillVersionManifest,
+  type SkillTextFile,
+  type SkillPublishOutcome,
+  type McpServerSummary,
+  type McpServerDetail,
+  type McpVersionSummary,
+  type McpVersionManifest,
+  type McpPublishOutcome,
+} from './registries';
 export { sshKeys, type SshKey } from './sshKeys';
 export { deployKeys, type DeployKey } from './deployKeys';
 export { ciSecrets, type CiSecret } from './ciSecrets';
@@ -56,4 +89,5 @@ export {
   type LdapGroupSyncPayload,
   type SsoProviderPayload,
   type UpdateUserData,
+  type UserCollaborationImpact,
 } from './admin';
