@@ -677,19 +677,27 @@ pub async fn update_user_admin(
     }
     // Losing the last administrator locks everyone out of the admin API: no
     // remaining account could grant the flag back.
+    //
+    // The condition is evaluated by the database, in the same statement as the
+    // write. Reading the count here and writing below is a race two
+    // administrators can lose together, leaving the instance with none.
     let loses_admin = target.is_admin && matches!(is_admin, Some(false));
     let loses_activity = target.is_active && matches!(is_active, Some(false));
-    if (loses_admin || loses_activity)
-        && user_ops::count_active_admins(db, Some(target_user_id)).await? == 0
-    {
+    let written =
+        user_ops::update_by_id_guarded(db, target_user_id, display_name, bio, is_admin, is_active)
+            .await?;
+    if !written {
         return Err(CoreError::conflict(if loses_admin {
             "cannot remove the last active administrator"
-        } else {
+        } else if loses_activity {
             "cannot deactivate the last active administrator"
+        } else {
+            "another administrator changed this account first; retry"
         }));
     }
-    let updated =
-        user_ops::update_by_id(db, target_user_id, display_name, bio, is_admin, is_active).await?;
+    let updated = user_ops::find_by_id(db, target_user_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("user not found"))?;
     Ok(updated.into())
 }
 
@@ -705,11 +713,6 @@ pub async fn delete_user(
     let Some(target) = user_ops::find_by_id(db, user_id).await? else {
         return Err(CoreError::not_found("user not found"));
     };
-    if target.is_admin && user_ops::count_active_admins(db, Some(user_id)).await? == 0 {
-        return Err(CoreError::conflict(
-            "cannot delete the last active administrator",
-        ));
-    }
     // Deleting an account is a hard delete that cascades. Its agents would be
     // left ownerless (and so powerless) while what they wrote stayed attributed
     // to them; make the administrator deal with them first.
@@ -719,41 +722,70 @@ pub async fn delete_user(
             "this account owns {agents} agent account(s); delete them first"
         )));
     }
-    user_ops::delete_by_id(db, user_id).await?;
-    // The rows cascade, the repositories on disk do not: without this the bare
-    // repositories stayed behind forever, holding disk and keeping the names
-    // unusable. Agents are gone by now (refused above), so the account's whole
-    // namespace directory belongs to it.
-    purge_user_namespace(repo_root, &target.username).await;
-    Ok(())
-}
+    // The repository rows are read first: the account row is what owns them, and
+    // deleting it cascades them away. The directories are then removed for
+    // exactly those rows — never for `{repo_root}/{username}` as a whole, since a
+    // user and an organization may share a name and removing the shared
+    // directory took the organization's repositories with it.
+    //
+    // The delete and the directory cleanup hold the same lifecycle lock a
+    // repository create or delete takes, so a concurrent create cannot slip a
+    // directory in between the two.
+    let _lifecycle = crate::repo::service::lifecycle_lock_for_user_deletion()
+        .lock()
+        .await;
+    let repos = rg_db::ops::repo_ops::list_all_by_owner(db, user_id).await?;
 
-/// Remove `{repo_root}/{username}` after the account's rows are gone.
-///
-/// A failure here is logged, not returned: the account is already deleted and
-/// cannot be restored, so failing the request would leave the caller with a
-/// half-applied delete and no way to retry it.
-async fn purge_user_namespace(repo_root: &std::path::Path, username: &str) {
-    let namespace = repo_root.join(username);
-    if !namespace.exists() {
-        return;
+    // Organizations this account owns must be handed over, and its memberships
+    // removed: neither has a database-level cascade to `users`, so a deleted
+    // account would leave rows pointing at nothing and an organization nobody
+    // can administer. An organization with no other owner blocks the delete.
+    let transferred = crate::org::release_account_org_obligations(db, user_id).await?;
+    if !transferred.is_empty() {
+        tracing::info!(
+            user_id,
+            organizations = ?transferred,
+            "transferred organization ownership before deleting the account"
+        );
     }
-    let path = namespace.clone();
-    match tokio::task::spawn_blocking(move || std::fs::remove_dir_all(path)).await {
-        Ok(Ok(())) => {
-            tracing::info!(path = %namespace.display(), "removed deleted account's repositories")
+
+    // Deleting the last active administrator locks everyone out, and the check
+    // has to travel with the delete or two administrators deleting each other
+    // can both pass it. The conditional delete reports whether it removed the
+    // row.
+    let removed = if target.is_admin {
+        user_ops::delete_by_id_guarding_last_admin(db, user_id).await?
+    } else {
+        user_ops::delete_by_id(db, user_id).await?;
+        true
+    };
+    if !removed {
+        return Err(CoreError::conflict(
+            "cannot delete the last active administrator",
+        ));
+    }
+
+    // The row is gone; the directories it owned are not. A failure here is
+    // logged with its path and does not fail the request: the account cannot be
+    // restored, so the honest answer is "deleted, cleanup needs a look".
+    match crate::repo::service::purge_owned_repository_directories_locked(
+        repo_root,
+        &target.username,
+        &repos,
+    )
+    .await
+    {
+        Ok(removed) if removed > 0 => {
+            tracing::info!(user_id, removed, "removed a deleted account's repositories")
         }
-        Ok(Err(error)) => tracing::error!(
-            path = %namespace.display(),
-            error = %error,
-            "failed to remove deleted account's repositories; manual cleanup required"
-        ),
+        Ok(_) => {}
         Err(error) => tracing::error!(
-            path = %namespace.display(),
-            error = %error,
-            "repository cleanup task failed; manual cleanup required"
+            user_id,
+            %error,
+            "failed to remove a deleted account's repositories; manual cleanup required"
         ),
     }
+    Ok(())
 }
 
 /// Get a single user by ID (admin view).

@@ -130,6 +130,58 @@ pub async fn delete_org(
     Ok(org_ops::delete_org(db, id).await?)
 }
 
+/// What deleting an account would leave inconsistent, and the repair for it.
+///
+/// Two kinds of row reference a user without a database-level cascade:
+///
+/// * `organization_members` / `team_members` — plain columns, so a deleted
+///   account's rows would stay behind pointing at an id that no longer exists.
+/// * `organizations.owner_id` — an organization whose owner is gone cannot be
+///   administered by anyone (`can_own_org` compares against that column).
+///
+/// Both are resolved here, before the account row goes: memberships are
+/// removed, and an organization the account owns is handed to another of its
+/// `owner` members. An organization with no other owner cannot be handed over,
+/// so the deletion is refused and the administrator is told which one.
+///
+/// Returns the organizations whose ownership was transferred.
+pub async fn release_account_org_obligations(
+    db: &DatabaseConnection,
+    user_id: i64,
+) -> CoreResult<Vec<String>> {
+    // Organizations this account owns.
+    let mut blocked: Vec<String> = Vec::new();
+    let mut transferred: Vec<String> = Vec::new();
+    for org in rg_db::ops::org_ops::list_owned_orgs(db, user_id).await? {
+        if org.owner_id != user_id {
+            continue;
+        }
+        let members = rg_db::ops::org_ops::list_org_members(db, org.id).await?;
+        let successor = members
+            .iter()
+            .find(|member| member.user_id != user_id && member.role == "owner");
+        match successor {
+            Some(successor) => {
+                rg_db::ops::org_ops::set_owner(db, org.id, successor.user_id).await?;
+                transferred.push(org.name.clone());
+            }
+            // No other owner: promoting an admin would be an escalation the
+            // administrator did not ask for, so this needs a decision.
+            None => blocked.push(org.name.clone()),
+        }
+    }
+    if !blocked.is_empty() {
+        return Err(CoreError::conflict(format!(
+            "this account owns organization(s) with no other owner: {}; give each one another owner first",
+            blocked.join(", ")
+        )));
+    }
+
+    // Memberships have no foreign key to users, so they are removed explicitly.
+    rg_db::ops::org_ops::remove_all_memberships_for_user(db, user_id).await?;
+
+    Ok(transferred)
+}
 /// Whether `actor_id` is the organization's owner, in the sense that matters
 /// for changing who owns it: the creator, an `owner` member, or an owner of an
 /// admin team. A plain `admin` is deliberately excluded — promoting someone to
@@ -149,15 +201,6 @@ pub async fn can_own_org(db: &DatabaseConnection, org_id: i64, actor_id: i64) ->
     Ok(org_ops::find_org_member(db, org_id, actor_id)
         .await?
         .is_some_and(|member| member.role == "owner"))
-}
-
-/// Number of `owner` members an organization has left.
-async fn count_org_owners(db: &DatabaseConnection, org_id: i64) -> CoreResult<u64> {
-    Ok(org_ops::list_org_members(db, org_id)
-        .await?
-        .into_iter()
-        .filter(|member| member.role == "owner")
-        .count() as u64)
 }
 
 /// Add a member to an organization.
@@ -224,13 +267,18 @@ pub async fn remove_org_member(
                     "only an organization owner can remove an owner",
                 ));
             }
-            // The last owner must stay: an ownerless organization can no
-            // longer be administered or deleted by anyone.
-            if count_org_owners(db, org_id).await? <= 1 {
+            // The last owner must stay, and the condition travels with the
+            // delete: counting here and deleting below lets two owners remove
+            // each other and leaves the organization ownerless.
+            let removed =
+                org_ops::remove_org_member_guarding_last_owner(db, org_id, user_id).await?;
+            if !removed {
                 return Err(CoreError::conflict(
                     "cannot remove the organization's last owner",
                 ));
             }
+            crate::repo::service::invalidate_perm_cache_all();
+            return Ok(());
         }
     }
     remove_org_member_unchecked(db, org_id, user_id).await

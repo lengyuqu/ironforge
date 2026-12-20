@@ -117,6 +117,93 @@ pub async fn update_by_id<C: ConnectionTrait>(
     active.update(db).await.context("db: update user by admin")
 }
 
+/// Whether demoting or deactivating this account would leave the instance
+/// without an active administrator — decided **by the database**, in the same
+/// statement that performs the write.
+///
+/// Reading the count and then writing is a race: two administrators demoting
+/// each other both read "one other remains" and the instance ends up with none.
+/// `update_by_id_guarded` therefore carries the condition in the `WHERE` of the
+/// `UPDATE`, so the loser of the race changes nothing instead of winning a
+/// check that has already gone stale. One `UPDATE` with a correlated subquery
+/// behaves the same on SQLite, PostgreSQL and MySQL.
+///
+/// Returns `Ok(true)` when the row was written, `Ok(false)` when the guard left
+/// it alone, and the database error otherwise.
+pub async fn update_by_id_guarded<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    display_name: Option<Option<String>>,
+    bio: Option<Option<String>>,
+    is_admin: Option<bool>,
+    is_active: Option<bool>,
+) -> Result<bool> {
+    let loses_admin = is_admin == Some(false);
+    let loses_activity = is_active == Some(false);
+    // Nothing that could remove the flag: the guard would only add a subquery.
+    if !loses_admin && !loses_activity {
+        update_by_id(db, id, display_name, bio, is_admin, is_active).await?;
+        return Ok(true);
+    }
+
+    // The write and its condition in one statement. `EXISTS` is true when an
+    // *other* active human administrator remains; the row is only touched then.
+    let sql = "UPDATE users SET \
+                   is_admin = COALESCE(?, is_admin), \
+                   is_active = COALESCE(?, is_active), \
+                   display_name = CASE WHEN ? THEN ? ELSE display_name END, \
+                   bio = CASE WHEN ? THEN ? ELSE bio END, \
+                   updated_at = CURRENT_TIMESTAMP \
+                 WHERE id = ? \
+                   AND EXISTS (SELECT 1 FROM users AS other \
+                               WHERE other.is_admin = 1 AND other.is_active = 1 \
+                                 AND other.kind = 'human' AND other.id <> ?)";
+    let backend = db.get_database_backend();
+    let statement = sea_orm::Statement::from_sql_and_values(
+        backend,
+        crate::prepare_sql(backend, sql),
+        [
+            is_admin.map(|v| v as i8 as i64).into(),
+            is_active.map(|v| v as i8 as i64).into(),
+            display_name.is_some().into(),
+            display_name.clone().flatten().into(),
+            bio.is_some().into(),
+            bio.clone().flatten().into(),
+            id.into(),
+            id.into(),
+        ],
+    );
+    let result = db
+        .execute_raw(statement)
+        .await
+        .context("db: guarded user update")?;
+    Ok(result.rows_affected() > 0)
+}
+
+/// Delete an account **unless it is the last active administrator**, in one
+/// statement.
+///
+/// Same reasoning as [`update_by_id_guarded`]: reading the count and then
+/// deleting is a race two administrators can both win, leaving the instance
+/// with no administrator. `DELETE … WHERE … AND EXISTS (…)` makes the database
+/// decide, and the answer is `rows_affected`.
+pub async fn delete_by_id_guarding_last_admin<C: ConnectionTrait>(db: &C, id: i64) -> Result<bool> {
+    let backend = db.get_database_backend();
+    let sql = "DELETE FROM users WHERE id = ? \
+                 AND EXISTS (SELECT 1 FROM users AS other \
+                             WHERE other.is_admin = 1 AND other.is_active = 1 \
+                               AND other.kind = 'human' AND other.id <> ?)";
+    let statement = sea_orm::Statement::from_sql_and_values(
+        backend,
+        crate::prepare_sql(backend, sql),
+        [id.into(), id.into()],
+    );
+    let result = db
+        .execute_raw(statement)
+        .await
+        .context("db: guarded user delete")?;
+    Ok(result.rows_affected() > 0)
+}
 /// Point a user at a different authentication provider.
 ///
 /// `create_user` inserts `auth_provider = "oauth2"` (it exists for SSO
