@@ -73,7 +73,17 @@ export interface SkillVersionManifest {
   content_digest: string;
   archive_digest: string;
   unpacked_size: number;
-  source: { kind: string; ref?: string | null; commit?: string | null };
+  /** Where the version came from (rg-core SkillSource). */
+  source: {
+    /** "server": the registry built the bundle from the commit itself. */
+    built_by: string;
+    repo_id: number;
+    /** The ref the publisher named, verbatim; only `commit` is authoritative. */
+    git_ref: string;
+    commit: string;
+    /** Directory in the tree the skill was built from ("" = repository root). */
+    path: string;
+  };
   source_verified: boolean;
   yanked: boolean;
   created_at: string;

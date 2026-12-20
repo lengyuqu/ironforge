@@ -198,6 +198,7 @@
     "mcp_resolve_failed": "No version matches that constraint",
     "source_verified": "Built from the commit by the registry",
     "source_unverified": "Source is the publisher's claim",
+    "source_from": "Built from {ref} at {path}",
     "back_to_list": "Back to the list",
     "loading_failed": "Could not load this entry"
   },

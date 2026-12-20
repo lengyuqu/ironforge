@@ -198,6 +198,7 @@
     "mcp_resolve_failed": "没有版本匹配该约束",
     "source_verified": "由注册表从提交构建",
     "source_unverified": "来源为发布者声明",
+    "source_from": "构建自 {ref} 的 {path}",
     "back_to_list": "返回列表",
     "loading_failed": "加载该条目失败"
   },

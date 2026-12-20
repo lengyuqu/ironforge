@@ -284,6 +284,12 @@
           <p class="entry-meta">
             {manifest.source_verified ? t('registry.source_verified') : t('registry.source_unverified')}
           </p>
+          <p class="entry-meta">
+            {t('registry.source_from', {
+              ref: manifest.source.git_ref,
+              path: manifest.source.path || '/',
+            })}
+          </p>
           <p class="entry-digest"><code>{manifest.content_digest}</code></p>
 
           {#if manifest.files.length > 0}
