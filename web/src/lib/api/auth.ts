@@ -67,4 +67,13 @@ export const auth = {
     request<{ unlinked: boolean }>(`/auth/sso/${encodeURIComponent(slug)}/unlink`, {
       method: 'DELETE',
     }),
+  /**
+   * Renew the stored provider tokens. The answer carries a fresh access token,
+   * which is a credential: callers must not render it, only report success.
+   */
+  refreshAccount: (slug: string) =>
+    request<{ access_token: string; expires_in?: number; refresh_token?: string }>(
+      `/auth/sso/${encodeURIComponent(slug)}/refresh`,
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
 };

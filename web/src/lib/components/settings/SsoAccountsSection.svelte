@@ -16,6 +16,8 @@
   let loading = $state(true);
   let error = $state('');
   let unlinking = $state<string | null>(null);
+  let refreshing = $state<string | null>(null);
+  let notice = $state('');
 
   $effect(() => {
     void load();
@@ -54,6 +56,23 @@
     }
   }
 
+  /** Renew the provider's stored tokens. The new token is never rendered: it
+   * is a credential, and the page only needs to know the call succeeded. */
+  async function refresh(account: LinkedSsoAccount) {
+    try {
+      refreshing = account.slug;
+      error = '';
+      notice = '';
+      await auth.refreshAccount(account.slug);
+      notice = t('settings.sso.refreshed', { name: account.name });
+      await load();
+    } catch (e) {
+      error = toErrorMessage(e, t('settings.sso.refresh_failed'));
+    } finally {
+      refreshing = null;
+    }
+  }
+
   function formatDate(value: string) {
     const date = new Date(value);
     return Number.isNaN(date.getTime()) ? value : date.toLocaleDateString();
@@ -67,6 +86,7 @@
   {#if error}
     <ErrorBanner message={error} />
   {/if}
+  {#if notice}<p class="notice">{notice}</p>{/if}
 
   {#if loading}
     <LoadingState compact />
@@ -81,14 +101,24 @@
             <span class="account-meta">{account.provider_username} · {account.email}</span>
             <span class="account-meta">{t('settings.sso.linked_at', { date: formatDate(account.linked_at) })}</span>
           </div>
-          <button
-            type="button"
-            class="btn btn-sm btn-danger"
-            disabled={unlinking === account.slug}
-            onclick={() => unlink(account)}
-          >
-            {unlinking === account.slug ? t('settings.sso.unlinking') : t('settings.sso.unlink')}
-          </button>
+          <div class="account-actions">
+            <button
+              type="button"
+              class="btn btn-sm btn-secondary"
+              disabled={refreshing === account.slug}
+              onclick={() => refresh(account)}
+            >
+              {refreshing === account.slug ? t('settings.sso.refreshing') : t('settings.sso.refresh')}
+            </button>
+            <button
+              type="button"
+              class="btn btn-sm btn-danger"
+              disabled={unlinking === account.slug}
+              onclick={() => unlink(account)}
+            >
+              {unlinking === account.slug ? t('settings.sso.unlinking') : t('settings.sso.unlink')}
+            </button>
+          </div>
         </li>
       {/each}
     </ul>
@@ -128,5 +158,17 @@
     color: var(--text-secondary);
     font-size: 12px;
     overflow-wrap: anywhere;
+  }
+
+  .account-actions {
+    display: flex;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+
+  .notice {
+    margin: 0 0 12px;
+    color: var(--green);
+    font-size: 13px;
   }
 </style>

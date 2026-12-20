@@ -60,6 +60,8 @@ export interface SkillDetail {
 export interface SkillFileEntry {
   path: string;
   size: number;
+  sha256: string;
+  executable: boolean;
 }
 
 export interface SkillVersionManifest {
@@ -80,8 +82,31 @@ export interface SkillVersionManifest {
 
 export interface SkillTextFile {
   path: string;
-  text: string;
+  /** The file text; the server field is `content`. */
+  content: string;
+  size: number;
+  sha256: string;
+  content_digest: string;
   origin: string;
+}
+
+/** A constraint resolved to one exact, non-yanked version. */
+export interface ResolvedSkill {
+  name: string;
+  constraint: string;
+  version: string;
+  content_digest: string;
+  archive_digest: string;
+  commit: string;
+  yanked: boolean;
+}
+
+export interface ResolvedMcpServer {
+  name: string;
+  constraint: string;
+  version: string;
+  digest: string;
+  yanked: boolean;
 }
 
 export interface SkillPublishOutcome {
@@ -166,6 +191,11 @@ export const skillRegistry = {
     request<SkillTextFile>(
       `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/versions/${encodeURIComponent(version)}/files/${path}`,
     ),
+  /** Resolve a semantic-version constraint to one exact, non-yanked version. */
+  resolve: (owner: string, repo: string, skill: string, constraint: string) =>
+    request<ResolvedSkill>(
+      `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/resolve${qs({ constraint })}`,
+    ),
   archiveUrl: (owner: string, repo: string, skill: string, version: string) =>
     `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/versions/${encodeURIComponent(version)}/archive`,
   publish: (owner: string, repo: string, body: { path?: string; ref: string; version?: string }) =>
@@ -197,6 +227,13 @@ export const mcpRegistry = {
     const [namespace, server] = splitName(name);
     return request<McpVersionManifest>(
       `/repos/${owner}/${repo}/mcp-servers/${encodeURIComponent(namespace)}/${encodeURIComponent(server)}/versions/${encodeURIComponent(version)}`,
+    );
+  },
+  /** Resolve a semantic-version constraint to one exact, non-yanked version. */
+  resolve: (owner: string, repo: string, name: string, constraint: string) => {
+    const [namespace, server] = splitName(name);
+    return request<ResolvedMcpServer>(
+      `/repos/${owner}/${repo}/mcp-servers/${encodeURIComponent(namespace)}/${encodeURIComponent(server)}/resolve${qs({ constraint })}`,
     );
   },
   publish: (owner: string, repo: string, manifest: unknown) =>
