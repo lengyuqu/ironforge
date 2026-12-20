@@ -90,14 +90,22 @@ pub async fn external_ci_webhook(
     // A commit status is only meaningful against a commit. The status used to
     // be stored with an empty `sha`, which no commit view can ever match, so
     // every external CI result was silently invisible.
-    let sha = body.sha.as_deref().map(str::trim).unwrap_or_default();
-    if sha.is_empty() {
+    //
+    // The value must be a **full** object id. An abbreviation is accepted by
+    // every Git client but cannot be looked up here: statuses are read by
+    // exact match, so a stored `abc123` would be invisible to every view. It is
+    // therefore resolved to the full id below, before anything is written.
+    let raw_sha = body.sha.as_deref().map(str::trim).unwrap_or_default();
+    if raw_sha.is_empty() {
         return crate::error::AppError::bad_request(
             "sha is required: a commit status must name the commit it applies to",
         )
         .into_response();
     }
-    if sha.len() < 4 || sha.len() > 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+    // Object ids are lowercase hex; an upper-case id is the same id, and storing
+    // it as sent would make the status unreachable by the lower-case lookups.
+    let sha = raw_sha.to_ascii_lowercase();
+    if !(4..=64).contains(&sha.len()) || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
         return crate::error::AppError::bad_request(
             "sha must be a hexadecimal object id (4 to 64 characters)",
         )
@@ -126,6 +134,26 @@ pub async fn external_ci_webhook(
         .into_response();
     }
 
+    // Resolve the (possibly abbreviated) id to the full object id of a commit
+    // in this repository. Two things follow: a status can always be found by the
+    // full id a commit view uses, and a status naming a commit the repository
+    // does not have is refused instead of stored and forgotten.
+    let repo_path = state.repo_root.join(format!("{owner}/{name}.git"));
+    let full_sha = match rg_git::ops::try_rev_parse(&repo_path, &format!("{sha}^{{commit}}")) {
+        Ok(Some(full)) => full,
+        Ok(None) => {
+            return crate::error::AppError::bad_request(format!(
+                "sha '{raw_sha}' does not name a commit in this repository; \
+                 send the full 40-character commit id"
+            ))
+            .into_response()
+        }
+        Err(e) => {
+            tracing::error!(%e, path = %repo_path.display(), "failed to read repository");
+            return crate::error::AppError::internal("repository is unreadable").into_response();
+        }
+    };
+
     // Clone fields before moving into ActiveModel
     let context = body.context.clone();
     let state_val = body.state.clone();
@@ -135,12 +163,12 @@ pub async fn external_ci_webhook(
     let status = match rg_db::ops::commit_status_ops::create_or_update(
         &state.db,
         repo.id,
-        sha,
+        &full_sha,
         &body.context,
         rg_db::entities::commit_status::ActiveModel {
             id: sea_orm::NotSet,
             repo_id: sea_orm::Set(repo.id),
-            sha: sea_orm::Set(sha.to_string()),
+            sha: sea_orm::Set(full_sha.clone()),
             context: sea_orm::Set(context),
             state: sea_orm::Set(state_val),
             description: sea_orm::Set(description),

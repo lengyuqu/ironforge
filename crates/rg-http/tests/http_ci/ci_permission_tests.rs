@@ -340,10 +340,39 @@ async fn external_ci_webhook_requires_write_access() {
         register_full(&base, "extci_owner", "extci_owner@example.com").await;
     let (other_token, _other_id) =
         register_full(&base, "extci_other", "extci_other@example.com").await;
-    let _ = create_private_repo(&base, &owner_token, "external-ci").await;
+    // `auto_init` gives the repository a commit for the status to name.
+    let resp = client
+        .post(format!("{base}/api/v1/repos"))
+        .bearer_auth(&owner_token)
+        .json(&serde_json::json!({ "name": "external-ci", "is_private": true, "auto_init": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 201, "create the repository");
+
+    // The status names a commit of the repository: an id it does not have is
+    // refused now, so this test would otherwise be measuring that refusal
+    // rather than the write-access check it is about.
+    let log: serde_json::Value = client
+        .get(format!(
+            "{base}/api/v1/repos/extci_owner/external-ci/log?limit=1"
+        ))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let sha = log["commits"]
+        .as_array()
+        .and_then(|items| items.first())
+        .and_then(|commit| commit["sha"].as_str())
+        .expect("the repository has an initial commit")
+        .to_string();
 
     let payload = serde_json::json!({
-        "sha": "0123456789abcdef0123456789abcdef01234567",
+        "sha": sha,
         "context": "jenkins/forge",
         "state": "success",
         "description": "forged"

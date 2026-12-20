@@ -119,6 +119,19 @@ pub struct RegistryListResponse {
 pub struct RegistryEntry {
     pub package_type: String,
     pub enabled: bool,
+    /// What this package type can do beyond publish/delete.
+    ///
+    /// Sent so the web client does not have to keep its own list of which types
+    /// support withdrawal: `PATCH …/{version}/yank` refuses a type whose
+    /// protocol has no meaning for the flag, and a client-side copy of that list
+    /// drifts the moment an adapter changes.
+    pub capabilities: RegistryCapabilities,
+}
+
+#[derive(Serialize)]
+pub struct RegistryCapabilities {
+    /// `PATCH …/packages/{type}/{name}/{version}/yank` is accepted.
+    pub yank: bool,
 }
 
 /// Helper: generate a standardized JSON error response via AppError.
@@ -417,6 +430,10 @@ pub async fn list_registries(
             registries: registries
                 .into_iter()
                 .map(|r| RegistryEntry {
+                    capabilities: RegistryCapabilities {
+                        yank: rg_core::package_registry::adapter::get_adapter(&r.package_type)
+                            .is_some_and(|adapter| adapter.supports_yank()),
+                    },
                     package_type: r.package_type,
                     enabled: r.enabled,
                 })
