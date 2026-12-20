@@ -51,7 +51,10 @@
   $effect(() => {
     void loadMap(owner, repo);
     void loadSummary(owner, repo);
-    void loadTree(owner, repo, treePath);
+    // The tree is loaded from the root here; `openTreePath` drives it after
+    // that. Reading `treePath` inside the effect would make every drill-down
+    // re-run the whole block (a second tree request for the same directory).
+    void loadTree(owner, repo, '');
     void loadLists(owner, repo);
     return latest.invalidate;
   });

@@ -189,7 +189,12 @@ export const skillRegistry = {
     ),
   file: (owner: string, repo: string, skill: string, version: string, path: string) =>
     request<SkillTextFile>(
-      `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/versions/${encodeURIComponent(version)}/files/${path}`,
+      // Each segment is encoded on its own: a bundle path is many segments and
+      // an unencoded `#` or space would truncate the route.
+      `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/versions/${encodeURIComponent(version)}/files/${path
+        .split('/')
+        .map(encodeURIComponent)
+        .join('/')}`,
     ),
   /** Resolve a semantic-version constraint to one exact, non-yanked version. */
   resolve: (owner: string, repo: string, skill: string, constraint: string) =>

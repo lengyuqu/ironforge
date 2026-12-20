@@ -649,17 +649,19 @@ pub async fn refresh_token(
         .expires_in
         .map(|secs| chrono::Utc::now() + chrono::Duration::seconds(secs as i64));
 
-    // Update the OAuth account with new tokens
-    if let Some(account) = rg_db::ops::oauth_account_ops::find_by_provider_and_uid(
-        &state.db, &slug, "", // We'll find by user
-    )
-    .await
-    .ok()
-    .flatten()
-    {
-        rg_db::ops::oauth_account_ops::upsert(
+    // Persist the renewed tokens on the caller's own link.
+    //
+    // This used to look the account up by `(provider, "")`, an empty provider
+    // user id that never matches a row: the refresh succeeded upstream and the
+    // new tokens were thrown away, so the link kept its expired token forever.
+    // The link is identified by (user, provider), which is what the caller is.
+    let accounts = rg_db::ops::oauth_account_ops::find_by_user_id(&state.db, user_id)
+        .await
+        .map_err(AppError::from)?;
+    if let Some(account) = accounts.iter().find(|a| a.provider == slug) {
+        if let Err(error) = rg_db::ops::oauth_account_ops::upsert(
             &state.db,
-            account.user_id,
+            user_id,
             &slug,
             &account.provider_user_id,
             &account.provider_username,
@@ -669,7 +671,12 @@ pub async fn refresh_token(
             expires_at,
         )
         .await
-        .ok();
+        {
+            tracing::error!(user_id, slug = %slug, %error, "failed to store refreshed SSO tokens");
+            return Err(AppError::internal("failed to store the refreshed tokens"));
+        }
+    } else {
+        return Err(AppError::not_found("no OAuth account linked"));
     }
 
     Ok(Json(serde_json::json!({

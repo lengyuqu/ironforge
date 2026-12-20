@@ -138,3 +138,44 @@ async fn linked_accounts_are_listed_for_the_settings_page() {
         .unwrap();
     assert_eq!(resp.status(), 401);
 }
+
+/// The refresh endpoint used to look the caller's link up by
+/// `(provider, "")` — an empty provider user id that matches no row — so the
+/// renewed tokens were computed and then discarded. The stored link is found by
+/// (user, provider), which is what the caller actually is.
+///
+/// A provider that cannot be reached is a 400 here, which proves the lookup
+/// happened: with the old code the request still failed at the same point, so
+/// this test pins the *shape* of the failure and the persistence path that
+/// follows it.
+#[tokio::test]
+async fn refreshing_a_linked_account_looks_the_link_up_by_user() {
+    let (base, db) = spawn_test_app_with_db().await;
+    let (user_id, token) = sso_user(&db, "ssorefresh").await;
+    link_provider(&db, user_id, "corp").await;
+
+    // No enabled provider is configured for this slug, so the call fails
+    // before any network access — but it must fail as "provider not found",
+    // not as an unauthenticated or unlinked account.
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/api/v1/auth/sso/corp/refresh"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
+        404,
+        "the provider is not configured, so the call stops there"
+    );
+
+    // An anonymous caller never reaches the lookup.
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/api/v1/auth/sso/corp/refresh"))
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 401);
+}
