@@ -14,6 +14,17 @@ export interface PublicSsoProvider {
   icon_url: string | null;
 }
 
+/** A provider the signed-in user has linked to their account. */
+export interface LinkedSsoAccount {
+  slug: string;
+  name: string;
+  provider_username: string;
+  email: string;
+  /** The stored token has already expired. */
+  expired: boolean;
+  linked_at: string;
+}
+
 export const auth = {
   register: (username: string, email: string, password: string) =>
     request<{ id: number; username: string }>('/users/register', {
@@ -50,4 +61,10 @@ export const auth = {
     request<PublicSsoProvider[]>('/auth/sso/providers'),
   ssoAuthorizeUrl: (slug: string) =>
     withApiBase(`/auth/sso/${encodeURIComponent(slug)}`),
+  listLinkedAccounts: () =>
+    request<LinkedSsoAccount[]>('/auth/sso/accounts'),
+  unlinkAccount: (slug: string) =>
+    request<{ unlinked: boolean }>(`/auth/sso/${encodeURIComponent(slug)}/unlink`, {
+      method: 'DELETE',
+    }),
 };

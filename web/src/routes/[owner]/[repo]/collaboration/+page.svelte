@@ -18,6 +18,7 @@
     type CollabSession,
     type CollabTask,
     type Inbox,
+    type InboxItem,
     type Overview,
   } from '$lib/api/collaboration';
   import { getUser } from '$lib/stores/auth.svelte';
@@ -26,6 +27,7 @@
   import StatusBadge from '$lib/components/collaboration/StatusBadge.svelte';
   import QuestionCard from '$lib/components/collaboration/QuestionCard.svelte';
   import CollabNav from '$lib/components/collaboration/CollabNav.svelte';
+  import { toast } from '$lib/components/toast.svelte';
 
   const t = createT();
 
@@ -57,6 +59,7 @@
   let statusFilter = $derived<string>(appliedStatus);
   let sessions = $state<Map<string, CollabSession> | null>(null);
   let accessDenied = $state(false);
+  let markingKey = $state<string | null>(null);
 
   const sessionsLatest = createLatest();
   const inboxLatest = createLatest();
@@ -79,6 +82,20 @@
       else inboxError = toErrorMessage(e, t('common.unknown_error'));
     } finally {
       if (isCurrent()) inboxLoading = false;
+    }
+  }
+
+  /** Mark one inbox item read at the version on screen; the server keeps the
+   * highest mark, so re-marking an older version changes nothing. */
+  async function markRead(item: InboxItem) {
+    try {
+      markingKey = item.item_key;
+      await collaboration.markInboxRead(owner, repo, item.item_key, item.object_version);
+      await loadInbox();
+    } catch (e) {
+      toast.error(toErrorMessage(e, t('collab.inbox.mark_failed')));
+    } finally {
+      markingKey = null;
     }
   }
 
@@ -224,6 +241,13 @@
               />
               <span class="grow text">{item.title}</span>
               <span class="when">{formatTime(item.occurred_at)}</span>
+              {#if item.read_state !== 'read'}
+                <Button size="sm" onclick={() => markRead(item)}>
+                  {markingKey === item.item_key ? t('collab.inbox.marking') : t('collab.inbox.mark_read')}
+                </Button>
+              {:else}
+                <span class="read-pill">{t('collab.inbox.read')}</span>
+              {/if}
               <a href={taskHref(item.task_id)}>{t('collab.open_task')}</a>
               {#if item.type === 'open_question' || item.type === 'question_answer'}
                 <Button

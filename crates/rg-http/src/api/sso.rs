@@ -679,6 +679,73 @@ pub async fn refresh_token(
     })))
 }
 
+// ── Linked SSO accounts ──────────────────────────────────────────
+
+/// One provider the signed-in user has linked.
+#[derive(serde::Serialize, utoipa::ToSchema)]
+pub struct LinkedAccountInfo {
+    /// The provider's slug, the value the unlink route takes.
+    pub slug: String,
+    /// The provider's display name when it is still configured; the slug otherwise.
+    pub name: String,
+    pub provider_username: String,
+    pub email: String,
+    /// Whether the stored token has already expired.
+    pub expired: bool,
+    pub linked_at: chrono::DateTime<chrono::Utc>,
+}
+
+/// GET /auth/sso/accounts
+///
+/// The SSO providers this account has linked. The settings page needs this to
+/// offer unlinking at all: without it a user cannot see which identities are
+/// attached to the account, and the unlink route stays unreachable from the UI.
+#[utoipa::path(
+    get,
+    path = "/auth/sso/accounts",
+    tag = "SSO",
+    responses(
+        (status = 200, description = "Linked providers", body = Vec<LinkedAccountInfo>),
+        (status = 401, description = "Authentication required"),
+    ),
+)]
+pub async fn list_linked_accounts(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<LinkedAccountInfo>>, AppError> {
+    use crate::api::auth::extract_user_id;
+
+    let user_id = extract_user_id(&headers, &state.jwt_secret)
+        .ok_or_else(|| AppError::unauthorized("authentication required"))?;
+
+    let accounts = rg_db::ops::oauth_account_ops::find_by_user_id(&state.db, user_id)
+        .await
+        .map_err(AppError::from)?;
+    let providers = rg_db::ops::sso_provider_ops::list_enabled(&state.db)
+        .await
+        .map_err(AppError::from)?;
+
+    let now = chrono::Utc::now();
+    let linked = accounts
+        .into_iter()
+        .map(|account| {
+            let name = providers
+                .iter()
+                .find(|provider| provider.slug == account.provider)
+                .map(|provider| provider.name.clone())
+                .unwrap_or_else(|| account.provider.clone());
+            LinkedAccountInfo {
+                slug: account.provider.clone(),
+                name,
+                provider_username: account.provider_username,
+                email: account.email,
+                expired: account.token_expires_at.is_some_and(|at| at < now),
+                linked_at: account.created_at,
+            }
+        })
+        .collect();
+    Ok(Json(linked))
+}
 // ── Unlink OAuth account ─────────────────────────────────────────
 
 /// DELETE /auth/sso/{slug}/unlink

@@ -11,6 +11,7 @@
   import MfaStatusSection from '$lib/components/settings/MfaStatusSection.svelte';
   import MfaSetupPanel from '$lib/components/settings/MfaSetupPanel.svelte';
   import BackupCodesPanel from '$lib/components/settings/BackupCodesPanel.svelte';
+  import SsoAccountsSection from '$lib/components/settings/SsoAccountsSection.svelte';
 
   const t = createT();
   const latest = createLatest();
@@ -115,6 +116,8 @@
     {#if newBackupCodes.length > 0}
       <BackupCodesPanel codes={newBackupCodes} />
     {/if}
+
+    <SsoAccountsSection />
   {/if}
 </div>
 

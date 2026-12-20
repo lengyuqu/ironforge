@@ -39,6 +39,9 @@
     if (subpath === 'pipelines' || subpath.startsWith('pipelines/')) return 'pipelines';
     if (subpath === 'releases' || subpath.startsWith('releases/')) return 'releases';
     if (subpath === 'packages' || subpath.startsWith('packages/')) return 'packages';
+    if (subpath === 'skills' || subpath.startsWith('skills/')) return 'skills';
+    if (subpath === 'mcp-servers' || subpath.startsWith('mcp-servers/')) return 'mcp';
+    if (subpath === 'ai' || subpath.startsWith('ai/')) return 'ai';
     if (subpath === 'time_tracking' || subpath.startsWith('time_tracking/')) return 'time_tracking';
     if (subpath === 'collaboration' || subpath.startsWith('collaboration/')) return 'collaboration';
     if (subpath === 'commits' || subpath.startsWith('commits/')) return 'commits';

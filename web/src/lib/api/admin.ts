@@ -199,6 +199,26 @@ export interface SsoProviderPayload {
   icon_url?: string;
 }
 
+/** Collaboration records a user deletion would remove (point-in-time). */
+export interface UserCollaborationImpact {
+  user_id: number;
+  sessions_removed: number;
+  owned_tasks_removed: number;
+  removed_with_owned_tasks: {
+    sessions: number;
+    tasks: number;
+    messages: number;
+    handoffs: number;
+    takeovers: number;
+    questions: number;
+    answers: number;
+    work_packages: number;
+  };
+  messages_in_other_tasks_removed: number;
+  deletion_semantics: string;
+  retention_policy: string;
+  as_of: string;
+}
 export const admin = {
   listUsers: (page?: number, perPage?: number) =>
     request<PaginatedResponse<AdminUser>>(`/admin/users${qs({ page, per_page: perPage })}`),
@@ -218,6 +238,9 @@ export const admin = {
     request<AdminUser>(`/admin/users/${id}/unlock`, { method: 'POST' }),
   deleteUser: (id: number) =>
     request<{ deleted: boolean }>(`/admin/users/${id}`, { method: 'DELETE' }),
+  /** What deleting this account removes from the collaboration records. */
+  userCollaborationImpact: (id: number) =>
+    request<UserCollaborationImpact>(`/admin/users/${id}/collaboration-impact`),
   listOrgs: (page?: number, perPage?: number) =>
     request<PaginatedResponse<AdminOrg>>(`/admin/orgs${qs({ page, per_page: perPage })}`),
   getOrg: (name: string) =>

@@ -9,6 +9,7 @@
   import PrReviewersBox from '$lib/components/pulls/PrReviewersBox.svelte';
   import PrMilestoneBox from '$lib/components/pulls/PrMilestoneBox.svelte';
   import PrMergeBox from '$lib/components/pulls/PrMergeBox.svelte';
+  import PrReadiness from '$lib/components/pulls/PrReadiness.svelte';
   import PrTimeline from '$lib/components/pulls/PrTimeline.svelte';
   import PrThreads from '$lib/components/pulls/PrThreads.svelte';
   import PrDiffView from '$lib/components/pulls/PrDiffView.svelte';
@@ -177,6 +178,7 @@
         {/if}
 
         {#if pr.state === 'open'}
+          <PrReadiness {owner} {repo} prNumber={number} onChanged={loadPR} />
           <PrMergeBox {owner} {repo} prNumber={number} {pr} {mergeQueue} onChanged={loadPR} />
         {/if}
 

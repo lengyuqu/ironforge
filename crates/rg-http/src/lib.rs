@@ -792,6 +792,10 @@ fn build_routes(
         .route("/users/mfa/disable", post(api::mfa::disable_mfa))
         // SSO
         .route("/auth/sso/providers", get(api::sso::list_providers))
+        .route(
+            "/auth/sso/accounts",
+            get(api::sso::list_linked_accounts),
+        )
         .route("/auth/sso/{slug}", get(api::sso::authorize))
         .route("/auth/sso/{slug}/callback", get(api::sso::callback))
         .route("/auth/sso/{slug}/refresh", post(api::sso::refresh_token))

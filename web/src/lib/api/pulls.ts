@@ -71,6 +71,73 @@ export interface AutoMergeOutcome {
 }
 
 
+/** One gate of the merge-readiness answer (rg-core merge_gates::Gate). */
+export interface ReadinessGate {
+  /** Family: state, branches, signed_commits, reviews, status_checks. */
+  gate: string;
+  /** Stable machine code, e.g. REQUIRED_APPROVALS_MISSING. */
+  code: string;
+  /** pass / fail / warn / unknown. */
+  result: string;
+  detail?: string | null;
+  observed?: Record<string, unknown>;
+}
+
+export interface ReadinessBranch {
+  ref: string;
+  sha?: string | null;
+  /** present / deleted / unreadable. */
+  state: string;
+  stored_sha?: string | null;
+}
+
+export interface ReadinessAction {
+  method: string;
+  path: string;
+  effect: string;
+  requires?: string | null;
+  if?: string[];
+}
+
+/** GET /pulls/{number}/merge-readiness */
+export interface MergeReadiness {
+  number: number;
+  as_of: string;
+  consistency: string;
+  strategy: string;
+  state: string;
+  head: ReadinessBranch;
+  base: ReadinessBranch;
+  merge_base_sha?: string | null;
+  merge: {
+    state: string;
+    head_contains_base?: boolean | null;
+    conflicts?: { files?: { path: string; blocks?: number }[] } | null;
+  };
+  branch_protection: {
+    protected?: boolean | null;
+    blocked?: boolean;
+    blockers?: number;
+    warnings?: number;
+  };
+  gates: ReadinessGate[];
+  unavailable: { code: string; detail: string }[];
+  required_checks?: unknown;
+  /** true = ready, false = blocked, null = something could not be judged. */
+  ready: boolean | null;
+  ready_reason: string[];
+  actions: ReadinessAction[];
+  not_evaluated: string[];
+}
+
+/** POST /pulls/{number}/update-branch */
+export interface UpdateBranchOutcome {
+  /** updated / already_up_to_date / dry_run. */
+  status?: string;
+  head_sha?: string | null;
+  base_sha?: string | null;
+  message?: string;
+}
 export const pulls = {
   downloadExport: (owner: string, repo: string, number: number) =>
     downloadApiFile(`/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/pulls/${number}/export`, `${repo}-pr-${number}.json`),
@@ -125,6 +192,15 @@ export const pulls = {
     }),
   cancelQueuedMerge: (owner: string, repo: string, number: number) =>
     request<void>(`/repos/${owner}/${repo}/pulls/${number}/merge-queue`, { method: 'DELETE' }),
+  mergeReadiness: (owner: string, repo: string, number: number, strategy = 'merge') =>
+    request<MergeReadiness>(
+      `/repos/${owner}/${repo}/pulls/${number}/merge-readiness${qs({ strategy })}`,
+    ),
+  updateBranch: (owner: string, repo: string, number: number, expectedHeadSha: string) =>
+    request<UpdateBranchOutcome>(`/repos/${owner}/${repo}/pulls/${number}/update-branch`, {
+      method: 'POST',
+      body: JSON.stringify({ expected_head_sha: expectedHeadSha }),
+    }),
 };
 
 export const reviews = {
