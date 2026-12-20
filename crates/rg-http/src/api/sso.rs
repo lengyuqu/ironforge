@@ -789,23 +789,37 @@ pub async fn unlink_oauth_account(
         .find(|a| a.provider == slug)
         .ok_or_else(|| AppError::not_found("no OAuth account linked"))?;
 
-    // Unlinking must never remove the last way into the account: a user with
-    // no local password whose only sign-in is this provider would be locked
-    // out for good.
-    let user = rg_db::ops::user_ops::find_by_id(&state.db, user_id)
+    // Unlinking must never remove the last way into the account. Counting the
+    // links is not enough: a link to a provider that is disabled cannot sign
+    // anybody in (it has no login button), so the count can say "two remain"
+    // while the account has no usable entrance at all.
+    // The account must exist (the link belongs to it).
+    rg_db::ops::user_ops::find_by_id(&state.db, user_id)
         .await
         .map_err(AppError::from)?
         .ok_or_else(|| AppError::not_found("user not found"))?;
-    let has_local_password = !user.password_hash.trim().is_empty();
-    if !has_local_password && accounts.len() <= 1 {
-        return Err(AppError::conflict(
-            "cannot unlink the only sign-in method of this account; set a password first",
-        ));
-    }
-
-    rg_db::ops::oauth_account_ops::delete_by_id(&state.db, account.id, user_id)
+    let enabled = rg_db::ops::sso_provider_ops::list_enabled(&state.db)
         .await
         .map_err(AppError::from)?;
+    let enabled_slugs: Vec<String> = enabled.into_iter().map(|provider| provider.slug).collect();
+
+    // The decision and the delete are one statement: two concurrent unlinks of
+    // two different providers would otherwise each see the other and both go
+    // through, leaving the account with no entrance.
+    let removed = rg_db::ops::oauth_account_ops::delete_by_id_guarding_sign_in(
+        &state.db,
+        account.id,
+        user_id,
+        &enabled_slugs,
+    )
+    .await
+    .map_err(AppError::from)?;
+    if !removed {
+        return Err(AppError::conflict(
+            "cannot unlink the only sign-in method of this account; set a password first, \
+             or link another enabled provider",
+        ));
+    }
 
     Ok(Json(serde_json::json!({"unlinked": true})))
 }

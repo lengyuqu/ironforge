@@ -210,6 +210,33 @@ pub async fn delete_agent(
     username: &str,
 ) -> CoreResult<User> {
     let agent = find_owned_agent(db, owner_id, username).await?;
+
+    // Close the draft namespaces the agent reserved before its row goes.
+    // `agent_draft_namespaces.owner_user_id` has no foreign key, so the rows
+    // survive the account: the directories stayed reserved, pushes into them
+    // were still accepted, and nothing could hand them to a replacement.
+    match rg_db::ops::agent_draft_ops::close_draft_namespaces_for_agent(
+        db,
+        agent.id,
+        &agent.username,
+    )
+    .await
+    {
+        Ok(0) => {}
+        Ok(closed) => tracing::info!(
+            agent_id = agent.id,
+            closed,
+            "closed an agent's draft namespaces"
+        ),
+        // Not fatal: the account still has to go, and the cleanup tick will
+        // close the gate once the TTL passes anyway.
+        Err(error) => tracing::error!(
+            agent_id = agent.id,
+            %error,
+            "failed to close an agent's draft namespaces; the TTL cleanup will catch them"
+        ),
+    }
+
     user_ops::delete_by_id(db, agent.id).await?;
     Ok(agent)
 }
