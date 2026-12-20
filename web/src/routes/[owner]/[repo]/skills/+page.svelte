@@ -10,6 +10,7 @@
     type SkillSummary,
     type SkillVersionManifest,
     type SkillTextFile,
+    type ResolvedSkill,
   } from '$lib/api/registries';
   import { createT, formatDate } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
@@ -38,7 +39,15 @@
   let detailError = $state('');
   let manifest = $state<SkillVersionManifest | null>(null);
   let content = $state<SkillTextFile | null>(null);
+  /** The file opened inside the version view; null shows SKILL.md. */
+  let openedFile = $state<SkillTextFile | null>(null);
+  let openedPath = $state<string | null>(null);
+  let fileLoading = $state(false);
 
+  let constraint = $state('');
+  let resolved = $state<ResolvedSkill | null>(null);
+  let resolveError = $state('');
+  let resolving = $state(false);
   $effect(() => {
     void load(owner, repo);
     return latest.invalidate;
@@ -87,6 +96,10 @@
     detailError = '';
     manifest = null;
     content = null;
+    openedFile = null;
+    openedPath = null;
+    resolved = null;
+    resolveError = '';
     try {
       detailLoading = true;
       detail = await skillRegistry.get(owner, repo, skill.name);
@@ -101,10 +114,49 @@
     if (!detail) return;
     try {
       detailError = '';
+      openedFile = null;
+      openedPath = null;
       manifest = await skillRegistry.version(owner, repo, detail.name, version);
       content = await skillRegistry.content(owner, repo, detail.name, version);
     } catch (e) {
       detailError = toErrorMessage(e, t('registry.loading_failed'));
+    }
+  }
+
+  /** Read one text file of the version on screen (at most 1 MiB server-side). */
+  async function openFile(path: string) {
+    if (!manifest) return;
+    try {
+      fileLoading = true;
+      detailError = '';
+      openedFile = await skillRegistry.file(
+        owner,
+        repo,
+        manifest.name,
+        manifest.version,
+        path,
+      );
+      openedPath = path;
+    } catch (e) {
+      detailError = toErrorMessage(e, t('registry.file_failed'));
+    } finally {
+      fileLoading = false;
+    }
+  }
+
+  /** Resolve a semantic-version constraint to one exact, non-yanked version. */
+  async function resolveConstraint(event: SubmitEvent) {
+    event.preventDefault();
+    if (!detail) return;
+    try {
+      resolving = true;
+      resolveError = '';
+      resolved = await skillRegistry.resolve(owner, repo, detail.name, constraint.trim());
+    } catch (e) {
+      resolveError = toErrorMessage(e, t('registry.resolve_failed'));
+      resolved = null;
+    } finally {
+      resolving = false;
     }
   }
 </script>
@@ -177,6 +229,24 @@
       <LoadingState compact />
     {:else if detail}
       <p class="entry-desc">{detail.description || t('common.no_description')}</p>
+
+      <form class="resolve-form" onsubmit={resolveConstraint}>
+        <label>
+          {t('registry.resolve_label')}
+          <input bind:value={constraint} placeholder="^1.2" aria-label={t('registry.resolve_label')} />
+        </label>
+        <button type="submit" class="btn btn-secondary" disabled={resolving}>
+          {resolving ? t('registry.resolving') : t('registry.resolve')}
+        </button>
+      </form>
+      {#if resolveError}<p class="resolve-error">{resolveError}</p>{/if}
+      {#if resolved}
+        <p class="resolve-result">
+          <code>{resolved.constraint}</code> → <strong>v{resolved.version}</strong>
+          {#if resolved.yanked}<span class="yanked">{t('registry.yanked')}</span>{/if}
+          <span class="meta"><code>{resolved.content_digest}</code></span>
+        </p>
+      {/if}
       <table>
         <thead>
           <tr>
@@ -215,8 +285,39 @@
             {manifest.source_verified ? t('registry.source_verified') : t('registry.source_unverified')}
           </p>
           <p class="entry-digest"><code>{manifest.content_digest}</code></p>
-          {#if content}
-            <pre class="skill-md">{content.text}</pre>
+
+          {#if manifest.files.length > 0}
+            <div class="file-browser">
+              <span class="file-browser-label">{t('registry.files')}</span>
+              <ul class="file-list">
+                {#each manifest.files as file (file.path)}
+                  <li>
+                    <button
+                      type="button"
+                      class="link-button"
+                      class:active={openedPath === file.path}
+                      disabled={fileLoading}
+                      onclick={() => openFile(file.path)}
+                    >
+                      {file.path}
+                    </button>
+                    <span class="meta">{file.size} B</span>
+                  </li>
+                {/each}
+              </ul>
+            </div>
+          {/if}
+
+          {#if openedFile}
+            <p class="entry-meta">
+              <code>{openedFile.path}</code>
+              <button type="button" class="link-button" onclick={() => { openedFile = null; openedPath = null; }}>
+                {t('registry.show_skill_md')}
+              </button>
+            </p>
+            <pre class="skill-md">{openedFile.content}</pre>
+          {:else if content}
+            <pre class="skill-md">{content.content}</pre>
           {/if}
         </section>
       {/if}
@@ -348,6 +449,75 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     white-space: pre-wrap;
+    font-size: 12px;
+  }
+
+  .file-browser {
+    margin: 12px 0;
+  }
+
+  .file-browser-label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: 12px;
+    font-weight: 600;
+    color: var(--text-secondary);
+    text-transform: uppercase;
+  }
+
+  .file-list {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 160px;
+    overflow: auto;
+    font-size: 12px;
+  }
+
+  .file-list li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .link-button.active {
+    color: var(--text-primary);
+    font-weight: 600;
+  }
+
+  .resolve-form {
+    display: flex;
+    align-items: end;
+    gap: 8px;
+    margin: 12px 0;
+  }
+
+  .resolve-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .resolve-form input {
+    width: 160px;
+  }
+
+  .resolve-result {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+
+  .resolve-error {
+    margin: 0;
+    color: var(--red);
     font-size: 12px;
   }
 </style>

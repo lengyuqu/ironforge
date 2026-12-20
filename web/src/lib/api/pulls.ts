@@ -71,6 +71,54 @@ export interface AutoMergeOutcome {
 }
 
 
+/** One failed CI job inside the AI context, with the registry's summary. */
+export interface AiContextFailedJob {
+  id: number;
+  name: string;
+  status: string;
+  failure_summary?: string | null;
+  origin: string;
+}
+
+/** GET /ai/repos/{owner}/{name}/pulls/{number}/context */
+export interface AiPrContext {
+  pull_request: {
+    number: number;
+    state: string;
+    is_draft: boolean;
+    base_branch: string;
+    head_branch: string;
+    head_sha?: string | null;
+    author_id: number;
+    title: string;
+    title_origin: string;
+  };
+  diff_url: string;
+  not_evaluated: string[];
+  consistency: string;
+  ci?: {
+    pipeline: { id: number; status: string; commit_sha: string; ref_name: string } | null;
+    note?: string;
+    jobs_total?: number;
+    failed_jobs_total?: number;
+    failed_jobs?: AiContextFailedJob[];
+  };
+  unresolved_comments?: unknown[];
+  resolved_comments?: unknown[];
+  changed_files?: unknown[];
+  description?: string;
+  reviews?: unknown[];
+  counts: {
+    unresolved_comments: number;
+    resolved_comments: number;
+    reviews: number;
+    changed_files: number;
+  };
+  diff_stats?: unknown;
+  /** Sections the budget cut, named. */
+  truncated: string[];
+  budget: { requested_tokens: number; estimated_tokens_used: number };
+}
 /** One gate of the merge-readiness answer (rg-core merge_gates::Gate). */
 export interface ReadinessGate {
   /** Family: state, branches, signed_commits, reviews, status_checks. */
@@ -195,6 +243,11 @@ export const pulls = {
   mergeReadiness: (owner: string, repo: string, number: number, strategy = 'merge') =>
     request<MergeReadiness>(
       `/repos/${owner}/${repo}/pulls/${number}/merge-readiness${qs({ strategy })}`,
+    ),
+  /** What an agent needs to pick this pull request up, cut to a token budget. */
+  aiContext: (owner: string, repo: string, number: number, budgetTokens?: number) =>
+    request<AiPrContext>(
+      `/ai/repos/${owner}/${repo}/pulls/${number}/context${qs({ budget: budgetTokens })}`,
     ),
   updateBranch: (owner: string, repo: string, number: number, expectedHeadSha: string) =>
     request<UpdateBranchOutcome>(`/repos/${owner}/${repo}/pulls/${number}/update-branch`, {

@@ -7,6 +7,10 @@
     aiRepo,
     type AiIndexReport,
     type AiRepoMap,
+    type AiRepoSummary,
+    type AiIssueSummary,
+    type AiPrSummary,
+    type AiTreeResponse,
     type AiSymbolItem,
   } from '$lib/api/aiRepo';
   import { createT } from '$lib/i18n';
@@ -34,10 +38,68 @@
   let symbolsError = $state('');
   let symbolsPartial = $state(false);
 
+  let summary = $state<AiRepoSummary | null>(null);
+  let summaryError = $state('');
+  let tree = $state<AiTreeResponse | null>(null);
+  let treeLoading = $state(true);
+  let treeError = $state('');
+  let treePath = $state('');
+  let issueList = $state<AiIssueSummary[]>([]);
+  let prList = $state<AiPrSummary[]>([]);
+  let listError = $state('');
+
   $effect(() => {
     void loadMap(owner, repo);
+    void loadSummary(owner, repo);
+    void loadTree(owner, repo, treePath);
+    void loadLists(owner, repo);
     return latest.invalidate;
   });
+
+  async function loadLists(reqOwner: string, reqRepo: string) {
+    try {
+      listError = '';
+      const [issues, prs] = await Promise.all([
+        aiRepo.issues(reqOwner, reqRepo, { limit: 20 }),
+        aiRepo.prs(reqOwner, reqRepo, { limit: 20 }),
+      ]);
+      issueList = issues;
+      prList = prs;
+    } catch (e) {
+      listError = toErrorMessage(e, t('ai_repo.lists_failed'));
+      issueList = [];
+      prList = [];
+    }
+  }
+
+  async function loadSummary(reqOwner: string, reqRepo: string) {
+    try {
+      summaryError = '';
+      summary = await aiRepo.summary(reqOwner, reqRepo);
+    } catch (e) {
+      summaryError = toErrorMessage(e, t('ai_repo.summary_failed'));
+      summary = null;
+    }
+  }
+
+  async function loadTree(reqOwner: string, reqRepo: string, path: string) {
+    try {
+      treeLoading = true;
+      treeError = '';
+      tree = await aiRepo.tree(reqOwner, reqRepo, { path: path || undefined, limit: 200 });
+    } catch (e) {
+      treeError = toErrorMessage(e, t('ai_repo.tree_failed'));
+      tree = null;
+    } finally {
+      treeLoading = false;
+    }
+  }
+
+  /** Open a directory in the tree, or climb back to the repository root. */
+  function openTreePath(path: string) {
+    treePath = path;
+    void loadTree(owner, repo, path);
+  }
 
   async function loadMap(reqOwner: string, reqRepo: string) {
     const isCurrent = latest.begin();
@@ -100,6 +162,89 @@
     <h1>{t('ai_repo.title')}</h1>
     <p class="subtitle">{t('ai_repo.subtitle')}</p>
   </header>
+
+  <section class="settings-section">
+    <h2>{t('ai_repo.summary_title')}</h2>
+    {#if summaryError}
+      <ErrorBanner message={summaryError} />
+    {:else if summary}
+      <p class="entry-meta">
+        <code>{summary.full_name}</code> · {t('ai_repo.summary_branch', { branch: summary.default_branch })}
+        · {t('ai_repo.summary_counts', { stars: summary.stars_count, forks: summary.forks_count })}
+      </p>
+      {#if summary.description}<p class="entry-desc">{summary.description}</p>{/if}
+    {/if}
+  </section>
+
+  <section class="settings-section">
+    <h2>{t('ai_repo.tree_title')}</h2>
+    {#if treeError}
+      <ErrorBanner message={treeError} />
+    {/if}
+    {#if treePath}
+      <button type="button" class="link-button" onclick={() => openTreePath('')}>
+        ← {t('ai_repo.tree_root')}
+      </button>
+    {/if}
+    {#if treeLoading}
+      <LoadingState compact />
+    {:else if tree && tree.entries.length > 0}
+      <ul class="tree-list">
+        {#each tree.entries as entry (entry.path)}
+          <li>
+            {#if entry.type === 'tree'}
+              <button type="button" class="link-button" onclick={() => openTreePath(entry.path)}>
+                {entry.path}/
+              </button>
+            {:else}
+              <code>{entry.path}</code>
+            {/if}
+            <span class="meta">{entry.type}{#if entry.size != null} · {entry.size} B{/if}</span>
+          </li>
+        {/each}
+      </ul>
+      {#if tree.truncated}<p class="field-hint">{t('ai_repo.tree_truncated')}</p>{/if}
+    {:else}
+      <p class="field-hint">{t('ai_repo.tree_empty')}</p>
+    {/if}
+  </section>
+
+  <section class="settings-section">
+    <h2>{t('ai_repo.lists_title')}</h2>
+    {#if listError}<ErrorBanner message={listError} />{/if}
+    <div class="lists">
+      <div>
+        <h3>{t('ai_repo.lists_issues')}</h3>
+        {#if issueList.length === 0}
+          <p class="field-hint">{t('ai_repo.lists_empty')}</p>
+        {:else}
+          <ul class="item-list">
+            {#each issueList as issue (issue.number)}
+              <li>
+                <a href={`/${owner}/${repo}/issues/${issue.number}`}>#{issue.number}</a>
+                <span>{issue.title}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+      <div>
+        <h3>{t('ai_repo.lists_prs')}</h3>
+        {#if prList.length === 0}
+          <p class="field-hint">{t('ai_repo.lists_empty')}</p>
+        {:else}
+          <ul class="item-list">
+            {#each prList as pr (pr.number)}
+              <li>
+                <a href={`/${owner}/${repo}/pulls/${pr.number}`}>#{pr.number}</a>
+                <span>{pr.title}</span>
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </div>
+    </div>
+  </section>
 
   <section class="settings-section">
     <h2>{t('ai_repo.index_title')}</h2>
@@ -301,5 +446,50 @@
     display: flex;
     gap: 8px;
     margin-bottom: 12px;
+  }
+
+  .tree-list {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+    max-height: 320px;
+    overflow: auto;
+    font-size: 13px;
+  }
+
+  .tree-list li {
+    display: flex;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .link-button {
+    padding: 0;
+    border: none;
+    background: none;
+    color: var(--accent);
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .entry-desc {
+    margin: 6px 0;
+    color: var(--text-secondary);
+  }
+
+  .lists {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: 20px;
+  }
+
+  .lists h3 {
+    margin: 0 0 6px;
+    font-size: 13px;
+    color: var(--text-secondary);
+    text-transform: uppercase;
   }
 </style>

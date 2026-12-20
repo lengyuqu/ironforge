@@ -9,6 +9,53 @@ export interface AiIndexReport {
   pruned_commits: number;
 }
 
+/** GET /ai/repos/{owner}/{name}/summary */
+export interface AiRepoSummary {
+  full_name: string;
+  description?: string | null;
+  default_branch: string;
+  stars_count: number;
+  forks_count: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface AiTreeEntry {
+  path: string;
+  /** blob | tree | symlink | submodule */
+  type: string;
+  size?: number | null;
+  sha: string;
+}
+
+/** GET /ai/repos/{owner}/{name}/tree */
+export interface AiIssueSummary {
+  number: number;
+  title: string;
+  state: string;
+  author_id: number;
+  created_at: string;
+}
+
+export interface AiPrSummary {
+  number: number;
+  title: string;
+  state: string;
+  author_id: number;
+  head_branch: string;
+  base_branch: string;
+  created_at: string;
+}
+
+export interface AiTreeResponse {
+  ref: string;
+  commit?: string | null;
+  path: string;
+  entries: AiTreeEntry[];
+  truncated: boolean;
+  next_cursor?: string | null;
+}
+
 export interface AiMapItem {
   name: string;
   kind: string;
@@ -71,6 +118,33 @@ export interface AiSymbolsResponse {
 }
 
 export const aiRepo = {
+  summary: (owner: string, repo: string) =>
+    request<AiRepoSummary>(`/ai/repos/${owner}/${repo}/summary`),
+  /** Open issues (or another state) in the shape an agent reads. */
+  issues: (owner: string, repo: string, params: { state?: string; limit?: number } = {}) =>
+    request<AiIssueSummary[]>(
+      `/ai/repos/${owner}/${repo}/issues${qs({ state: params.state, limit: params.limit })}`,
+    ),
+  /** Open pull requests (or another state) in the shape an agent reads. */
+  prs: (owner: string, repo: string, params: { state?: string; limit?: number } = {}) =>
+    request<AiPrSummary[]>(
+      `/ai/repos/${owner}/${repo}/prs${qs({ state: params.state, limit: params.limit })}`,
+    ),
+  /** One page of the file tree; `cursor` continues a truncated page. */
+  tree: (
+    owner: string,
+    repo: string,
+    params: { ref?: string; path?: string; depth?: number; limit?: number; cursor?: string } = {},
+  ) =>
+    request<AiTreeResponse>(
+      `/ai/repos/${owner}/${repo}/tree${qs({
+        ref: params.ref,
+        path: params.path,
+        depth: params.depth,
+        limit: params.limit,
+        cursor: params.cursor,
+      })}`,
+    ),
   /** Rebuild the full-text and symbol indexes. Needs repository write access. */
   index: (owner: string, repo: string, commitSha?: string) =>
     request<AiIndexReport>(`/ai/repos/${owner}/${repo}/index`, {

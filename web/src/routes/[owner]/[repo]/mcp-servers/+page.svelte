@@ -9,6 +9,7 @@
     type McpServerDetail,
     type McpServerSummary,
     type McpVersionManifest,
+    type ResolvedMcpServer,
   } from '$lib/api/registries';
   import { createT, formatDate } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
@@ -34,6 +35,10 @@
   let detailLoading = $state(false);
   let detailError = $state('');
   let versionManifest = $state<McpVersionManifest | null>(null);
+  let constraint = $state('');
+  let resolved = $state<ResolvedMcpServer | null>(null);
+  let resolveError = $state('');
+  let resolving = $state(false);
 
   $effect(() => {
     void load(owner, repo);
@@ -85,6 +90,8 @@
   async function openDetail(server: McpServerSummary) {
     detailError = '';
     versionManifest = null;
+    resolved = null;
+    resolveError = '';
     try {
       detailLoading = true;
       detail = await mcpRegistry.get(owner, repo, server.name);
@@ -102,6 +109,22 @@
       versionManifest = await mcpRegistry.version(owner, repo, detail.name, version);
     } catch (e) {
       detailError = toErrorMessage(e, t('registry.loading_failed'));
+    }
+  }
+
+  /** Resolve a semantic-version constraint to one exact, non-yanked version. */
+  async function resolveConstraint(event: SubmitEvent) {
+    event.preventDefault();
+    if (!detail) return;
+    try {
+      resolving = true;
+      resolveError = '';
+      resolved = await mcpRegistry.resolve(owner, repo, detail.name, constraint.trim());
+    } catch (e) {
+      resolveError = toErrorMessage(e, t('registry.mcp_resolve_failed'));
+      resolved = null;
+    } finally {
+      resolving = false;
     }
   }
 </script>
@@ -169,6 +192,24 @@
     {:else if detail}
       <p class="entry-desc">{detail.description || t('common.no_description')}</p>
       <p class="entry-meta">{t('registry.unverified_hint')}</p>
+
+      <form class="resolve-form" onsubmit={resolveConstraint}>
+        <label>
+          {t('registry.mcp_resolve_label')}
+          <input bind:value={constraint} placeholder="^1.2" aria-label={t('registry.mcp_resolve_label')} />
+        </label>
+        <button type="submit" class="btn btn-secondary" disabled={resolving}>
+          {resolving ? t('registry.resolving') : t('registry.resolve')}
+        </button>
+      </form>
+      {#if resolveError}<p class="resolve-error">{resolveError}</p>{/if}
+      {#if resolved}
+        <p class="resolve-result">
+          <code>{resolved.constraint}</code> → <strong>v{resolved.version}</strong>
+          {#if resolved.yanked}<span class="yanked">{t('registry.yanked')}</span>{/if}
+          <span class="meta"><code>{resolved.digest}</code></span>
+        </p>
+      {/if}
       <table>
         <thead>
           <tr>
@@ -320,6 +361,39 @@
 
   .manifest {
     margin-top: 20px;
+  }
+
+  .resolve-form {
+    display: flex;
+    align-items: end;
+    gap: 8px;
+    margin: 12px 0;
+  }
+
+  .resolve-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    font-size: 12px;
+    color: var(--text-secondary);
+  }
+
+  .resolve-form input {
+    width: 160px;
+  }
+
+  .resolve-result {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    font-size: 13px;
+  }
+
+  .resolve-error {
+    margin: 0;
+    color: var(--red);
+    font-size: 12px;
   }
 
   .manifest-json {
