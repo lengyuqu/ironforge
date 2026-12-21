@@ -1,6 +1,8 @@
 #[path = "common/mod.rs"]
 mod common;
 
+#[path = "http_issues/board_semantics_tests.rs"]
+mod board_semantics_tests;
 #[path = "http_issues/board_tests.rs"]
 mod board_tests;
 #[path = "http_issues/comment_reaction_idor_tests.rs"]
