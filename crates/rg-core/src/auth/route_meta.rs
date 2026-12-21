@@ -347,6 +347,18 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/hooks/{id}/test").idem(),
     repo("/repos/{owner}/{name}/hooks/{id}/deliveries"),
     repo("/repos/{owner}/{name}/hooks/{id}/deliveries/{delivery_id}/redeliver"),
+    // Workflow definitions. Reads need `repo:read`; enabling, disabling and
+    // dispatching are writes. The workflow id is a repository-relative path,
+    // not a reference to another repository, so `other_repos` stays unset.
+    //
+    // The two writes stay fail-closed for a branch-limited token: the enabled
+    // flag is repository-wide (not a property of one branch), and a dispatch
+    // runs whatever ref it names, which is not the branch the token is limited
+    // to unless the handler checks it — and it does not.
+    repo("/repos/{owner}/{name}/workflows"),
+    repo("/repos/{owner}/{name}/workflows/{workflow_id}"),
+    repo("/repos/{owner}/{name}/workflows/{workflow_id}/enabled"),
+    repo("/repos/{owner}/{name}/workflows/{workflow_id}/dispatches"),
     repo("/repos/{owner}/{name}/pipelines"),
     repo("/repos/{owner}/{name}/pipelines/{id}"),
     repo("/repos/{owner}/{name}/pipelines/{id}/retry"),

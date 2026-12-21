@@ -36,6 +36,7 @@ pub mod gitea_actions;
 pub mod quota;
 pub mod runner;
 pub mod step_output;
+pub mod workflow_defs;
 
 use anyhow::{Context, Result};
 use gix::bstr::ByteSlice;
@@ -80,6 +81,21 @@ impl rg_core::ci::CiTrigger for CiEngine {
         params: rg_core::ci::ResumePipelineParams<'a>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(resume_pipeline(params))
+    }
+
+    fn dispatch_workflow<'a>(
+        &'a self,
+        params: rg_core::ci::DispatchWorkflowParams<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<i64>> + Send + 'a>> {
+        Box::pin(dispatch_workflow(params))
+    }
+
+    fn workflow_catalog(
+        &self,
+        repo_path: &std::path::Path,
+        commit_sha: &str,
+    ) -> Result<rg_core::ci::workflow::WorkflowCatalog> {
+        workflow_defs::catalog(repo_path, commit_sha)
     }
 }
 
@@ -131,8 +147,156 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
         external_url,
     } = params;
 
+    create_and_start_pipeline(
+        db,
+        repo_path,
+        repo_id,
+        commit_sha,
+        ref_name,
+        trigger_type,
+        triggered_by,
+        docker_enabled,
+        external_runners,
+        allow_host_execution,
+        jwt_secret,
+        external_url,
+        None,
+    )
+    .await
+}
+
+/// Run one named workflow on one ref, as a human asked.
+///
+/// Differs from [`trigger_pipeline`] in exactly one way: the selection reaches
+/// `read_ci_config`, so only the named file contributes jobs and workflows
+/// whose stored state is disabled never run. The pipeline row, quota,
+/// concurrency and runner are the same, which is what lets `ifg ci wait`
+/// follow a dispatched run without knowing it was dispatched.
+pub async fn dispatch_workflow(params: rg_core::ci::DispatchWorkflowParams<'_>) -> Result<i64> {
+    let rg_core::ci::DispatchWorkflowParams {
+        db,
+        repo_path,
+        repo_id,
+        workflow_id,
+        commit_sha,
+        ref_name,
+        inputs,
+        disabled,
+        triggered_by,
+        docker_enabled,
+        external_runners,
+        allow_host_execution,
+        jwt_secret,
+        external_url,
+    } = params;
+
+    let selection = WorkflowSelection {
+        workflow_id: Some(workflow_id.to_string()),
+        inputs,
+        disabled,
+    };
+    // Resolve and check the inputs here rather than trusting the caller: the
+    // definition is what says which inputs exist, what their defaults are and
+    // what type each one has, and a second caller (a test, an internal tool)
+    // must not be able to skip that. Doing it before any row is created also
+    // means a rejected dispatch leaves no pipeline behind.
+    let catalog = workflow_defs::catalog(repo_path, commit_sha)?;
+    let definition = catalog
+        .workflows
+        .into_iter()
+        .find(|definition| definition.id == workflow_id)
+        .ok_or_else(|| {
+            invalid_config(format!(
+                "workflow '{workflow_id}' not found at commit {commit_sha}"
+            ))
+        })?;
+    if let Some(error) = definition.error.as_deref() {
+        return Err(invalid_config(format!(
+            "workflow '{workflow_id}' cannot run: {error}"
+        )));
+    }
+    if definition.manual != rg_core::ci::workflow::ManualTrigger::Dispatch {
+        return Err(invalid_config(format!(
+            "workflow '{workflow_id}' does not declare workflow_dispatch, so it cannot be run by hand"
+        )));
+    }
+    if selection.disabled.contains(workflow_id) {
+        return Err(invalid_config(format!(
+            "workflow '{workflow_id}' is disabled; enable it before dispatching"
+        )));
+    }
+    let resolved: std::collections::HashMap<String, String> =
+        rg_core::ci::workflow_inputs::resolve(&definition.inputs, &selection.inputs)
+            .map_err(|error| invalid_config(error.to_string()))?
+            .into_iter()
+            .collect();
+    let selection = WorkflowSelection {
+        workflow_id: selection.workflow_id,
+        inputs: resolved,
+        disabled: selection.disabled,
+    };
+    create_and_start_pipeline(
+        db,
+        repo_path,
+        repo_id,
+        commit_sha,
+        ref_name,
+        "workflow_dispatch",
+        triggered_by,
+        docker_enabled,
+        external_runners,
+        allow_host_execution,
+        jwt_secret,
+        external_url,
+        Some(&selection),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn create_and_start_pipeline(
+    db: &sea_orm::DatabaseConnection,
+    repo_path: &std::path::Path,
+    repo_id: i64,
+    commit_sha: &str,
+    ref_name: &str,
+    trigger_type: &str,
+    triggered_by: Option<i64>,
+    docker_enabled: bool,
+    external_runners: bool,
+    allow_host_execution: bool,
+    jwt_secret: Option<&str>,
+    external_url: Option<&str>,
+    selection: Option<&WorkflowSelection>,
+) -> Result<i64> {
     // 1. Read CI config from repo
-    let config = read_ci_config(repo_path, commit_sha, ref_name, trigger_type)?;
+    //
+    // A workflow whose stored state is disabled must not run, whatever
+    // triggered it. The push path passes no selection, so the disabled set is
+    // read here rather than trusted from the caller: otherwise every internal
+    // trigger (push hook, merge queue, suggestion, retry) would ignore the
+    // switch. One query per trigger, and only ids are read.
+    let disabled = match selection {
+        Some(selection) => selection.disabled.clone(),
+        None => rg_db::ops::ci_workflow_state_ops::disabled_ids(db, repo_id)
+            .await?
+            .into_iter()
+            .collect(),
+    };
+    let effective = WorkflowSelection {
+        workflow_id: selection.and_then(|selection| selection.workflow_id.clone()),
+        inputs: selection
+            .map(|selection| selection.inputs.clone())
+            .unwrap_or_default(),
+        disabled,
+    };
+    let config = read_ci_config(
+        repo_path,
+        commit_sha,
+        ref_name,
+        trigger_type,
+        Some(&effective),
+    )?;
     validate_execution_semantics(&config)?;
     let stage_names = configured_stages(&config)?;
 
@@ -633,6 +797,24 @@ fn expand_matrix(job_name: &str, config: &config::JobConfig) -> Result<Vec<Matri
         .collect())
 }
 
+/// What a single manual dispatch asked for.
+///
+/// The push path passes `None`, which keeps the historical behaviour: every
+/// workflow that matches the event runs. A dispatch names one definition, so
+/// only that file may contribute jobs — otherwise "run this workflow" would
+/// quietly run three.
+#[derive(Debug, Clone, Default)]
+pub struct WorkflowSelection {
+    /// Stable id of the workflow to run (repository-relative path).
+    pub workflow_id: Option<String>,
+    /// Values for the workflow's declared `workflow_dispatch` inputs, already
+    /// type-checked by the caller.
+    pub inputs: std::collections::HashMap<String, String>,
+    /// Workflow ids whose stored state is disabled. They are skipped here as
+    /// well as at the HTTP layer, so an internal caller cannot bypass the
+    /// switch.
+    pub disabled: std::collections::HashSet<String>,
+}
 /// Read CI configuration from the repo at the given commit.
 ///
 /// Tries formats in order:
@@ -644,11 +826,17 @@ fn expand_matrix(job_name: &str, config: &config::JobConfig) -> Result<Vec<Matri
 ///
 /// For Gitea Actions workflows, multiple files are merged into a single `CiConfig`.
 /// Jobs from different workflow files are placed in separate stages.
+///
+/// `selection` narrows what may run: `None` is the push path and keeps the
+/// historical behaviour, while a `WorkflowSelection` restricts execution to the
+/// one workflow a manual dispatch names and skips workflows whose stored state
+/// is disabled.
 fn read_ci_config(
     repo_path: &std::path::Path,
     commit_sha: &str,
     ref_name: &str,
     event: &str,
+    selection: Option<&WorkflowSelection>,
 ) -> Result<CiConfig> {
     let repo = gix::open(repo_path)
         .with_context(|| format!("failed to open repository: {:?}", repo_path))?;
@@ -656,9 +844,18 @@ fn read_ci_config(
     // Try Gitea Actions format first. `None` means there is nothing to run
     // here; every failure propagates, so a workflow that exists but is broken
     // keeps its own error instead of turning into "no CI config found".
-    if let Some(config) = try_read_gitea_workflows(&repo, commit_sha, ref_name, event)? {
+    if let Some(config) = try_read_gitea_workflows(&repo, commit_sha, ref_name, event, selection)? {
         tracing::info!("Using Gitea Actions workflow from .gitea/workflows/");
         return Ok(config);
+    }
+
+    // A manual dispatch that names a workflow must not silently fall back to
+    // the native file: the caller asked for one specific definition.
+    if let Some(selection) = selection.filter(|selection| selection.workflow_id.is_some()) {
+        return Err(invalid_config(format!(
+            "workflow '{}' is not a Gitea Actions workflow in .gitea/workflows/",
+            selection.workflow_id.as_deref().unwrap_or_default()
+        )));
     }
 
     // Fall back to native .ironforge-ci.yml
@@ -704,6 +901,7 @@ fn try_read_gitea_workflows(
     commit_sha: &str,
     ref_name: &str,
     event: &str,
+    selection: Option<&WorkflowSelection>,
 ) -> Result<Option<CiConfig>> {
     let tree_revspec = format!("{}:.gitea/workflows", commit_sha);
     let object_id = match repo.rev_parse_single(tree_revspec.as_str()) {
@@ -768,6 +966,27 @@ fn try_read_gitea_workflows(
     );
 
     for (name, yml) in &workflow_sources {
+        let workflow_id = format!("{}/{}", rg_core::ci::workflow::GITEA_WORKFLOW_DIR, name);
+
+        // A manual dispatch names exactly one workflow; the others are not
+        // "also fine to run", so they are skipped rather than merged in.
+        if let Some(selection) = selection {
+            if selection
+                .workflow_id
+                .as_deref()
+                .is_some_and(|selected| selected != workflow_id)
+            {
+                continue;
+            }
+            // A disabled workflow never runs, whatever triggered it. Checked
+            // here as well as in the HTTP layer so an internal caller cannot
+            // bypass the switch.
+            if selection.disabled.contains(&workflow_id) {
+                tracing::info!(workflow_id = %workflow_id, "workflow is disabled; not triggering");
+                continue;
+            }
+        }
+
         let workflow = match gitea_actions::GiteaWorkflow::parse(yml) {
             Ok(w) => w,
             Err(e) => {
@@ -776,7 +995,10 @@ fn try_read_gitea_workflows(
             }
         };
 
-        // Check if this workflow should be triggered
+        // Check if this workflow should be triggered. A dispatch names the
+        // workflow and does not re-check `push`/`pull_request` branch filters:
+        // the human asked for this file on this ref, and `matches_event` still
+        // requires the file to declare `workflow_dispatch` at all.
         if !workflow.matches_event(event, ref_name, &default_branch) {
             continue;
         }
@@ -805,7 +1027,17 @@ fn try_read_gitea_workflows(
             repo_name: String::new(),
         };
 
-        let mut wf_config = workflow.to_ci_config(&ctx).map_err(invalid_workflow)?;
+        // Dispatch inputs are only meaningful for the workflow that declared
+        // them; the push path passes an empty map and sees no change.
+        let inputs = match selection {
+            Some(selection) if selection.workflow_id.as_deref() == Some(workflow_id.as_str()) => {
+                selection.inputs.clone()
+            }
+            _ => std::collections::HashMap::new(),
+        };
+        let mut wf_config = workflow
+            .to_ci_config_with_inputs(&ctx, &inputs)
+            .map_err(invalid_workflow)?;
 
         // Prefix job names with workflow filename to avoid collisions
         let wf_prefix = name.trim_end_matches(".yml").trim_end_matches(".yaml");
@@ -1163,7 +1395,7 @@ mod matrix_tests {
             .stdout_str()
             .trim()
             .to_owned();
-        let config = read_ci_config(temp.path(), &sha, "refs/heads/main", "push").unwrap();
+        let config = read_ci_config(temp.path(), &sha, "refs/heads/main", "push", None).unwrap();
         let job = config.jobs.get("main/shared/build").unwrap();
         assert!(job
             .script
@@ -1211,7 +1443,7 @@ mod matrix_tests {
         let temp = tempfile::tempdir().unwrap();
         let sha = commit_workflow_files(temp.path(), &[(".ironforge-ci.yml", NATIVE_CONFIG)]);
 
-        let config = read_ci_config(temp.path(), &sha, "refs/heads/main", "push").unwrap();
+        let config = read_ci_config(temp.path(), &sha, "refs/heads/main", "push", None).unwrap();
         assert!(config.jobs.contains_key("native"));
     }
 
@@ -1232,7 +1464,7 @@ mod matrix_tests {
             ],
         );
 
-        let error = read_ci_config(temp.path(), &sha, "refs/heads/main", "push")
+        let error = read_ci_config(temp.path(), &sha, "refs/heads/main", "push", None)
             .expect_err("an unsupported action must be refused");
         let message = format!("{error:#}");
         assert!(message.contains("actions-v1"), "{message}");
@@ -1254,7 +1486,7 @@ mod matrix_tests {
             ],
         );
 
-        let error = read_ci_config(temp.path(), &sha, "refs/heads/main", "push")
+        let error = read_ci_config(temp.path(), &sha, "refs/heads/main", "push", None)
             .expect_err("a file where the directory belongs must be reported");
         let message = format!("{error:#}");
         assert!(
@@ -1280,7 +1512,7 @@ mod matrix_tests {
             ],
         );
 
-        let config = read_ci_config(temp.path(), &sha, "refs/heads/main", "push").unwrap();
+        let config = read_ci_config(temp.path(), &sha, "refs/heads/main", "push", None).unwrap();
         assert_eq!(config.jobs.len(), 1);
         assert!(config.jobs.contains_key("ci/build"));
     }

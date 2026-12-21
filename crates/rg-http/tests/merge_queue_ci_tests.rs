@@ -37,6 +37,24 @@ impl rg_core::ci::CiTrigger for PendingMergeGroupCi {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<()>> + Send + 'a>> {
         Box::pin(async { Ok(()) })
     }
+
+    fn dispatch_workflow<'a>(
+        &'a self,
+        _params: rg_core::ci::DispatchWorkflowParams<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<i64>> + Send + 'a>> {
+        Box::pin(async { Ok(0) })
+    }
+
+    fn workflow_catalog(
+        &self,
+        _repo_path: &std::path::Path,
+        commit_sha: &str,
+    ) -> anyhow::Result<rg_core::ci::workflow::WorkflowCatalog> {
+        Ok(rg_core::ci::workflow::WorkflowCatalog {
+            commit_sha: commit_sha.to_string(),
+            workflows: Vec::new(),
+        })
+    }
 }
 
 #[tokio::test]

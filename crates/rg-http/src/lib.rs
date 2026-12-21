@@ -1142,6 +1142,23 @@ fn build_routes(
             post(api::webhooks::redeliver),
         )
         // CI/CD Pipelines
+        // Workflow definitions: what the repository declares, not what ran.
+        .route(
+            "/repos/{owner}/{name}/workflows",
+            get(api::workflows::list_workflows),
+        )
+        .route(
+            "/repos/{owner}/{name}/workflows/{workflow_id}",
+            get(api::workflows::get_workflow),
+        )
+        .route(
+            "/repos/{owner}/{name}/workflows/{workflow_id}/enabled",
+            put(api::workflows::enable_workflow).delete(api::workflows::disable_workflow),
+        )
+        .route(
+            "/repos/{owner}/{name}/workflows/{workflow_id}/dispatches",
+            post(api::workflows::dispatch_workflow),
+        )
         .route(
             "/repos/{owner}/{name}/pipelines",
             get(api::ci::list_pipelines).post(api::ci::trigger_pipeline),
