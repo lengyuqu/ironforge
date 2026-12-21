@@ -1454,6 +1454,10 @@ async fn import_github_issue(
         updated_at: Set(parse_datetime_or_now(&issue.updated_at)),
         closed_at: Set(closed_at),
         deleted_at: Set(None),
+        is_pinned: Set(false),
+        is_locked: Set(false),
+        original_repo_id: Set(None),
+        original_number: Set(None),
     };
 
     // A failed child write must leave no parent row that would prevent an
@@ -2726,6 +2730,10 @@ async fn import_gitlab_issue(
         updated_at: Set(parse_datetime_or_now(&issue.updated_at)),
         closed_at: Set(parse_opt_datetime(&issue.closed_at)),
         deleted_at: Set(None),
+        is_pinned: Set(false),
+        is_locked: Set(false),
+        original_repo_id: Set(None),
+        original_number: Set(None),
     };
 
     let saved = issue_ops::create(db, model).await?;

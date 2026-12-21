@@ -28,6 +28,14 @@ pub struct Model {
     pub updated_at: DateTimeUtc,
     pub closed_at: Option<DateTimeUtc>,
     pub deleted_at: Option<DateTimeUtc>,
+    /// Pinned to the top of the repository issue list.
+    pub is_pinned: bool,
+    /// Locked conversations only accept comments from users with write access.
+    pub is_locked: bool,
+    /// Repository the issue was transferred from (first origin).
+    pub original_repo_id: Option<i64>,
+    /// Issue number in the original repository.
+    pub original_number: Option<i64>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

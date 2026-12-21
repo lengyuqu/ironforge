@@ -81,10 +81,10 @@ pub struct DeleteTagRequest {
 
 #[derive(Serialize, ToSchema)]
 pub struct ReferenceChange {
-    name: String,
+    pub(crate) name: String,
     /// Direct reference target. For an annotated tag, this is the tag object ID.
-    sha: String,
-    dry_run: bool,
+    pub(crate) sha: String,
+    pub(crate) dry_run: bool,
 }
 
 async fn write_context(
@@ -380,6 +380,63 @@ pub async fn create_tag(
     Json(request): Json<CreateReferenceRequest>,
 ) -> Result<(StatusCode, Json<ReferenceChange>), AppError> {
     create_reference(&state, &headers, &owner, &name, Kind::Tag, request).await
+}
+
+/// Create a branch for `issue develop` using the same permission, protection,
+/// draft-namespace and audit path as `POST /refs/branches`.
+pub(crate) async fn create_branch_for_issue(
+    state: &AppState,
+    headers: &HeaderMap,
+    owner: &str,
+    name: &str,
+    branch: &str,
+    base: &str,
+) -> Result<ReferenceChange, AppError> {
+    let (_, Json(change)) = create_reference(
+        state,
+        headers,
+        owner,
+        name,
+        Kind::Branch,
+        CreateReferenceRequest {
+            name: branch.to_string(),
+            source: format!("refs/heads/{base}"),
+        },
+    )
+    .await?;
+    Ok(change)
+}
+
+/// Remove a branch that was created for an issue link which then failed to
+/// persist. Best-effort: the caller reports the persistence error.
+pub(crate) async fn remove_branch_after_failed_issue_link(
+    state: &AppState,
+    owner: &str,
+    name: &str,
+    branch: &str,
+) {
+    let Ok(path) = existing_repo_path(state, owner, name) else {
+        return;
+    };
+    let branch = branch.to_string();
+    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+        let repo = open_repo(&path).map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let full = Kind::Branch
+            .full_name(&branch)
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        let Some(id) =
+            read_target(&repo, &full).map_err(|error| anyhow::anyhow!(error.to_string()))?
+        else {
+            return Ok(());
+        };
+        repo.edit_reference(delete_reference(full, id))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        Ok(())
+    })
+    .await;
+    if let Err(error) = result {
+        tracing::warn!(%error, "failed to remove branch after issue link failure");
+    }
 }
 
 fn rename_at(

@@ -890,6 +890,34 @@ fn build_routes(
             get(api::issues::get_issue).patch(api::issues::update_issue),
         )
         .route(
+            "/repos/{owner}/{name}/issues/{number}/pin",
+            axum::routing::post(api::issues::pin_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/unpin",
+            axum::routing::post(api::issues::unpin_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/lock",
+            axum::routing::post(api::issues::lock_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/unlock",
+            axum::routing::post(api::issues::unlock_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/transfer",
+            axum::routing::post(api::issues::transfer_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/develop",
+            axum::routing::post(api::issues::develop_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/branches",
+            get(api::issues::list_issue_develop),
+        )
+        .route(
             "/repos/{owner}/{name}/issues/{number}/labels",
             get(api::issues::get_issue_labels),
         )
@@ -1799,6 +1827,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/releases/tags/{tag}",
             get(api::releases::get_release_by_tag),
+        )
+        .route(
+            "/repos/{owner}/{name}/releases/generate-notes",
+            axum::routing::post(api::releases::generate_release_notes),
         )
         .route(
             "/repos/{owner}/{name}/releases/{id}",
