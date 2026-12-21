@@ -113,6 +113,9 @@ pub struct RepoResponse {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub license: Option<String>,
     pub is_private: bool,
+    /// Archived repositories are read-only until an administrator unarchives them.
+    #[serde(default)]
+    pub archived: bool,
     pub default_branch: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_id: Option<i64>,
@@ -406,14 +409,7 @@ pub async fn get_repo(
 /// Settings use a representation-based token. A client must resend the token
 /// from GET; changing settings away and back produces the same token.
 fn settings_version(repo: &rg_db::entities::repository::Model) -> String {
-    use sha2::{Digest, Sha256};
-    let value = serde_json::json!([
-        repo.id,
-        repo.description,
-        repo.is_private,
-        repo.default_branch
-    ]);
-    hex::encode(Sha256::digest(value.to_string().as_bytes()))
+    rg_core::repo::service::settings_version(repo)
 }
 
 fn repo_with_settings_version(repo: &rg_db::entities::repository::Model) -> serde_json::Value {
@@ -680,6 +676,11 @@ async fn update_repo_settings_inner(
     {
         return Err(AppError::conflict(
             "repository identity changed; resolve it again",
+        ));
+    }
+    if current.archived {
+        return Err(AppError::forbidden(
+            "repository is archived; unarchive it before changing settings",
         ));
     }
     if body.expected_version != settings_version(&current) {
@@ -1104,6 +1105,254 @@ pub async fn delete_repo_handler(
             (StatusCode::OK, Json(serde_json::json!({ "deleted": true }))).into_response()
         }
         Err(e) => AppError::internal(e.to_string()).into_response(),
+    }
+}
+
+// ── Rename / archive handlers ─────────────────────────────────────────
+
+/// Body of `POST /repos/{owner}/{name}/rename`.
+#[derive(serde::Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RenameRepoRequest {
+    /// New repository name in the same owner namespace.
+    pub new_name: String,
+    /// `settings_version` from the repository GET response.
+    pub expected_version: String,
+}
+
+/// POST /api/v1/repos/{owner}/{name}/rename
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/rename",
+    tag = "Repositories",
+    params(("owner" = String, Path), ("name" = String, Path)),
+    request_body = RenameRepoRequest,
+    responses(
+        (status = 200, description = "Renamed repository", body = RepoResponse),
+        (status = 400, description = "Invalid name", body = crate::error::ErrorResponse),
+        (status = 401, description = "Authentication required", body = crate::error::ErrorResponse),
+        (status = 403, description = "Repository administrator required", body = crate::error::ErrorResponse),
+        (status = 404, description = "Repository not found", body = crate::error::ErrorResponse),
+        (status = 409, description = "Name conflict, stale version or identity changed", body = crate::error::ErrorResponse),
+    )
+)]
+pub async fn rename_repo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Json(body): Json<RenameRepoRequest>,
+) -> impl IntoResponse {
+    let (repo, user_id) = match require_admin(&state, &headers, &owner, &name).await {
+        Ok(found) => found,
+        Err(err) => return err.into_response(),
+    };
+    let Some(claims) = extract_claims(&headers, &state.jwt_secret) else {
+        return AppError::unauthorized("authentication required").into_response();
+    };
+    match rg_core::repo::service::rename_repo(
+        &state.db,
+        repo.id,
+        repo.owner_id,
+        repo.org_id,
+        &repo.name,
+        &body.new_name,
+        &body.expected_version,
+        &state.repo_root,
+    )
+    .await
+    {
+        Ok(updated) => {
+            record_audit(
+                &state.db,
+                user_id,
+                &claims.username,
+                "repo.rename",
+                Some("repo"),
+                Some(updated.id),
+                Some(&format!("{owner}/{}", updated.name)),
+                &headers,
+                Some(serde_json::json!({
+                    "old_name": name,
+                    "new_name": updated.name,
+                })),
+            )
+            .await;
+            (StatusCode::OK, Json(repo_with_settings_version(&updated))).into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+/// POST /api/v1/repos/{owner}/{name}/archive
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/archive",
+    tag = "Repositories",
+    params(("owner" = String, Path), ("name" = String, Path)),
+    responses(
+        (status = 200, description = "Repository archived", body = RepoResponse),
+        (status = 401, description = "Authentication required", body = crate::error::ErrorResponse),
+        (status = 403, description = "Repository administrator required", body = crate::error::ErrorResponse),
+        (status = 404, description = "Repository not found", body = crate::error::ErrorResponse),
+    )
+)]
+pub async fn archive_repo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> impl IntoResponse {
+    set_repo_archived(state, headers, owner, name, true).await
+}
+
+/// POST /api/v1/repos/{owner}/{name}/unarchive
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/unarchive",
+    tag = "Repositories",
+    params(("owner" = String, Path), ("name" = String, Path)),
+    responses(
+        (status = 200, description = "Repository unarchived", body = RepoResponse),
+        (status = 401, description = "Authentication required", body = crate::error::ErrorResponse),
+        (status = 403, description = "Repository administrator required", body = crate::error::ErrorResponse),
+        (status = 404, description = "Repository not found", body = crate::error::ErrorResponse),
+    )
+)]
+pub async fn unarchive_repo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> impl IntoResponse {
+    set_repo_archived(state, headers, owner, name, false).await
+}
+
+async fn set_repo_archived(
+    state: AppState,
+    headers: HeaderMap,
+    owner: String,
+    name: String,
+    archived: bool,
+) -> impl IntoResponse {
+    let (repo, user_id) = match require_admin(&state, &headers, &owner, &name).await {
+        Ok(found) => found,
+        Err(err) => return err.into_response(),
+    };
+    let Some(claims) = extract_claims(&headers, &state.jwt_secret) else {
+        return AppError::unauthorized("authentication required").into_response();
+    };
+    match rg_core::repo::service::archive_repo(&state.db, repo.id, archived).await {
+        Ok(updated) => {
+            record_audit(
+                &state.db,
+                user_id,
+                &claims.username,
+                if archived {
+                    "repo.archive"
+                } else {
+                    "repo.unarchive"
+                },
+                Some("repo"),
+                Some(updated.id),
+                Some(&format!("{owner}/{}", updated.name)),
+                &headers,
+                Some(serde_json::json!({ "archived": archived })),
+            )
+            .await;
+            (StatusCode::OK, Json(repo_with_settings_version(&updated))).into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+/// Body of `POST /repos/{owner}/{name}/fork/sync`.
+#[derive(serde::Deserialize, ToSchema, Default)]
+#[serde(deny_unknown_fields)]
+pub struct ForkSyncRequest {
+    /// Branch to fast-forward from the upstream (default: the fork's default branch).
+    #[serde(default)]
+    pub branch: Option<String>,
+}
+
+/// POST /api/v1/repos/{owner}/{name}/fork/sync
+///
+/// Server-side fast-forward of a fork branch from its upstream (`origin_repo_id`).
+/// Never merges diverged history, never overwrites on branch protection, and is
+/// unrelated to mirror refresh.
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/fork/sync",
+    tag = "Repositories",
+    params(("owner" = String, Path), ("name" = String, Path)),
+    request_body = ForkSyncRequest,
+    responses(
+        (status = 200, description = "Fork sync result", body = serde_json::Value),
+        (status = 400, description = "Not a fork or invalid branch", body = crate::error::ErrorResponse),
+        (status = 401, description = "Authentication required", body = crate::error::ErrorResponse),
+        (status = 403, description = "Write access denied or repository archived", body = crate::error::ErrorResponse),
+        (status = 404, description = "Repository or upstream branch not found", body = crate::error::ErrorResponse),
+        (status = 409, description = "Histories diverged, protected branch or concurrent change", body = crate::error::ErrorResponse),
+    )
+)]
+pub async fn sync_fork(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Json(body): Json<ForkSyncRequest>,
+) -> impl IntoResponse {
+    let (repo, user_id) = match require_write(&state, &headers, &owner, &name).await {
+        Ok(found) => found,
+        Err(err) => return err.into_response(),
+    };
+    let Some(claims) = extract_claims(&headers, &state.jwt_secret) else {
+        return AppError::unauthorized("authentication required").into_response();
+    };
+    match rg_core::repo::service::sync_fork(
+        &state.db,
+        user_id,
+        repo.id,
+        repo.owner_id,
+        repo.org_id,
+        &repo.name,
+        body.branch.as_deref(),
+        &state.repo_root,
+    )
+    .await
+    {
+        Ok(result) => {
+            let value = serde_json::json!({
+                "source_repo_id": result.source_repo_id,
+                "source_repository": result.source_repository,
+                "target_repo_id": result.target_repo_id,
+                "target_repository": result.target_repository,
+                "branch": result.branch,
+                "status": result.status,
+                "updated": result.status == "synced",
+                "source_sha": result.source_sha,
+                "previous_sha": result.previous_sha,
+                "target_sha": result.target_sha,
+            });
+            record_audit(
+                &state.db,
+                user_id,
+                &claims.username,
+                "repo.fork_sync",
+                Some("repo"),
+                Some(repo.id),
+                Some(&format!("{owner}/{}", repo.name)),
+                &headers,
+                Some(serde_json::json!({
+                    "source_repository": result.source_repository,
+                    "target_repository": result.target_repository,
+                    "branch": result.branch,
+                    "status": result.status,
+                    "source_sha": result.source_sha,
+                    "previous_sha": result.previous_sha,
+                    "target_sha": result.target_sha,
+                })),
+            )
+            .await;
+            (StatusCode::OK, Json(value)).into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
     }
 }
 

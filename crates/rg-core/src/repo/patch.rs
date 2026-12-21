@@ -73,6 +73,7 @@ pub async fn apply_patch(
     params: ApplyPatchParams<'_>,
 ) -> CoreResult<ApplyPatchOutcome> {
     validate(&params)?;
+    crate::repo::service::ensure_repo_writable(db, repo_id).await?;
 
     // Same verdict as the other REST commit paths: an apply must not be the way
     // around `require_pr` / `require_signed_commits`.

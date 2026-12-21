@@ -26,6 +26,8 @@ pub struct Model {
     pub origin_repo_id: Option<i64>,
     /// Offering this repository as a starting point for new ones.
     pub is_template: bool,
+    /// Read-only state: reads stay open, every write is refused.
+    pub archived: bool,
     /// Repository topics, stored as a JSON array string (SQLite/Postgres/MySQL
     /// share one text representation). Exposed to clients as a JSON array.
     #[serde(

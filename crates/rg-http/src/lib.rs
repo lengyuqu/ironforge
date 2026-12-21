@@ -842,6 +842,18 @@ fn build_routes(
             "/repos/{owner}/{name}/template",
             put(api::repos::set_repo_template),
         )
+        .route(
+            "/repos/{owner}/{name}/rename",
+            post(api::repos::rename_repo),
+        )
+        .route(
+            "/repos/{owner}/{name}/archive",
+            post(api::repos::archive_repo),
+        )
+        .route(
+            "/repos/{owner}/{name}/unarchive",
+            post(api::repos::unarchive_repo),
+        )
         // Milestones (before issues to avoid routing conflicts)
         .route(
             "/repos/{owner}/{name}/milestones",
@@ -1832,6 +1844,10 @@ fn build_routes(
             "/repos/{owner}/{name}/forks",
             get(api::repos::list_forks_handler),
         )
+        .route(
+            "/repos/{owner}/{name}/fork/sync",
+            post(api::repos::sync_fork),
+        )
         // Transfer
         .route(
             "/repos/{owner}/{name}/transfer",
@@ -2123,6 +2139,13 @@ fn build_routes(
     let api_v1 = api_v1.layer(axum::middleware::from_fn_with_state(
         state.clone(),
         idempotency::idempotency_middleware,
+    ));
+    // Archived repositories are read-only: refuse REST writes before handlers
+    // (including handlers that only require read permission, such as issue
+    // creation). Runs after PAT translation so the caller is known.
+    let api_v1 = api_v1.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        middleware::archived_repo_guard,
     ));
     // Accept Personal Access Tokens on the REST API by translating them to a
     // Bearer JWT before the (JWT-only) handlers run.
@@ -2792,6 +2815,26 @@ async fn check_git_access(
     actor_id: Option<i64>,
     require_write: bool,
 ) -> Result<(), (StatusCode, [(header::HeaderName, &'static str); 1], String)> {
+    // Archived repositories are read-only. Say so when the caller already has
+    // write permission; a stranger still gets the ordinary denial/401 below.
+    if require_write {
+        if let Ok(Some(repo)) =
+            rg_core::repo::service::find_repo_by_owner_name(db, owner, repo_name).await
+        {
+            if repo.archived
+                && matches!(
+                    rg_core::repo::service::write_permission_repo(db, &repo, actor_id).await,
+                    Ok(true)
+                )
+            {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    [(header::CONTENT_TYPE, "text/plain")],
+                    "repository is archived".to_string(),
+                ));
+            }
+        }
+    }
     let access = if require_write {
         rg_core::repo::service::can_write(db, owner, repo_name, actor_id).await
     } else {

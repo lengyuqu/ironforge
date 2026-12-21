@@ -276,6 +276,26 @@ pub async fn sync_mirror(
         return Ok(false);
     }
 
+    // Archived repositories are read-only: the scheduled mirror refresh must
+    // not move their refs either. Advance the schedule so it is not retried
+    // on every tick, without touching repository or mirror error state.
+    let repository_row = repository::Entity::find_by_id(mirror.repo_id)
+        .one(db)
+        .await
+        .map_err(|error| anyhow::anyhow!("failed to read repository: {error}"))?;
+    if repository_row
+        .as_ref()
+        .is_none_or(|repo| repo.archived || repo.deleted_at.is_some())
+    {
+        let now = Utc::now();
+        let next_sync = now + chrono::Duration::seconds(mirror.sync_interval_seconds);
+        let mut model: ActiveModel = mirror.clone().into();
+        model.next_sync_at = Set(Some(next_sync));
+        model.updated_at = Set(now);
+        rg_db::ops::mirror_ops::update(db, model).await?;
+        return Ok(false);
+    }
+
     // Re-validate the stored remote: rows created before the URL guard was
     // introduced (or written directly to the DB) must not be able to use
     // dangerous transports (ext:: RCE, file:// local reads).
@@ -402,6 +422,11 @@ pub async fn trigger_sync(
     repo_root: &Path,
     enc_key: &[u8; 32],
 ) -> CoreResult<()> {
+    if let Some(repo) = repository::Entity::find_by_id(repo_id).one(db).await? {
+        if repo.archived {
+            return Err(CoreError::forbidden("repository is archived"));
+        }
+    }
     let mirror = rg_db::ops::mirror_ops::find_by_repo_id(db, repo_id)
         .await?
         .ok_or_else(|| CoreError::not_found("mirror not found"))?;
@@ -571,6 +596,66 @@ mod tests {
     fn refs(repo: &Path) -> Vec<String> {
         let out = git(&["for-each-ref", "--format=%(refname)"], repo);
         out.lines().map(str::to_string).collect()
+    }
+
+    #[tokio::test]
+    async fn archived_repository_mirror_sync_does_not_touch_refs() {
+        use sea_orm::{Database, Set};
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        rg_db::run_migrations(&db).await.unwrap();
+        let user = rg_db::ops::user_ops::create_user(
+            &db,
+            "mirrorarch",
+            "mirrorarch@example.com",
+            "unused",
+            "Mirror Archive",
+        )
+        .await
+        .unwrap();
+        let now = Utc::now();
+        let repo = rg_db::ops::repo_ops::create(
+            &db,
+            repository::ActiveModel {
+                owner_id: Set(user.id),
+                name: Set("mirrored".to_string()),
+                default_branch: Set("main".to_string()),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        crate::repo::service::archive_repo(&db, repo.id, true)
+            .await
+            .unwrap();
+        let mirror = rg_db::ops::mirror_ops::create(
+            &db,
+            rg_db::entities::mirror::ActiveModel {
+                repo_id: Set(repo.id),
+                url: Set("http://127.0.0.1:9/unreachable.git".to_string()),
+                sync_interval_seconds: Set(60),
+                next_sync_at: Set(Some(now)),
+                status: Set("active".to_string()),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // The archived guard returns before contacting the unreachable remote
+        // (or creating the mirror directory).
+        let updated = sync_mirror(&db, &mirror, tmp.path(), &[7u8; 32])
+            .await
+            .expect("archived mirror sync skips cleanly");
+        assert!(!updated);
+        assert!(!tmp.path().join(format!("{}.mirror", repo.id)).exists());
+        let err = trigger_sync(&db, repo.id, tmp.path(), &[7u8; 32])
+            .await
+            .expect_err("manual trigger must refuse an archived repository");
+        assert!(matches!(err, CoreError::Forbidden(_)), "{err}");
     }
 
     #[test]

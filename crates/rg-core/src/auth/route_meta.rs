@@ -396,6 +396,9 @@ pub const ROUTES: &[RouteMeta] = &[
         .checked()
         .idem(),
     repo("/repos/{owner}/{name}/template"),
+    repo("/repos/{owner}/{name}/rename"),
+    repo("/repos/{owner}/{name}/archive"),
+    repo("/repos/{owner}/{name}/unarchive"),
     repo("/repos/templates/available"),
     repo("/repos/{owner}/{name}/mirror"),
     repo("/repos/{owner}/{name}/mirror/sync"),
@@ -465,6 +468,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}").idem(),
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}/download").idem(),
     other_repos("/repos/{owner}/{name}/fork"),
+    other_repos("/repos/{owner}/{name}/fork/sync"),
     other_repos("/repos/{owner}/{name}/forks"),
     other_repos("/repos/{owner}/{name}/transfer"),
     // Skill registry. Publishing builds from a ref but moves no branch or tag, so

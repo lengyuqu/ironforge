@@ -2,7 +2,10 @@
 
 use crate::error::{CoreContext, CoreError, CoreResult};
 use chrono::Utc;
-use sea_orm::{ActiveValue::Set, ConnectionTrait, DatabaseConnection};
+use sea_orm::{
+    ActiveModelTrait, ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseConnection,
+    EntityTrait, QueryFilter, TransactionTrait,
+};
 use std::collections::{HashMap, HashSet};
 #[cfg(test)]
 use std::sync::Mutex;
@@ -302,6 +305,23 @@ pub async fn can_write_repo(
     repo: &rg_db::entities::repository::Model,
     actor_id: Option<i64>,
 ) -> CoreResult<bool> {
+    // An archived repository is read-only for everyone, including its owner
+    // and agents. Checked before the cache so archiving takes effect at once;
+    // admin lifecycle actions (unarchive, rename, delete) do not use this gate.
+    if repo.archived {
+        return Ok(false);
+    }
+    write_permission_repo(db, repo, actor_id).await
+}
+
+/// The underlying write grant, ignoring the archive flag. Callers that need
+/// to explain "archived" instead of "access denied" use this, so a stranger
+/// still learns nothing more than a denial on a private repository.
+pub async fn write_permission_repo(
+    db: &DatabaseConnection,
+    repo: &rg_db::entities::repository::Model,
+    actor_id: Option<i64>,
+) -> CoreResult<bool> {
     // Use a separate cache key prefix pattern: (repo_id, Some(user_id) or None)
     // We use the same cache key space as can_read_repo to reuse results.
     if let Some(cached) = check_perm_cache(repo.id, actor_id, true) {
@@ -515,8 +535,6 @@ pub async fn create_repo_with_opts(
     opts: CreateRepoOptions,
     repo_root: &std::path::Path,
 ) -> CoreResult<rg_db::entities::repository::Model> {
-    let default_branch = opts.default_branch.as_deref().unwrap_or("main");
-    validate_branch_name(default_branch)?;
     let owner_id = opts.owner_id;
     let name = &opts.name;
     // Agents own nothing: a repository belongs to a person or an organization.
@@ -525,6 +543,69 @@ pub async fn create_repo_with_opts(
     // Validate repo name (prevents path traversal via repo name)
     crate::validate_repo_name(name)
         .with_context(|| format!("invalid repository name: {}", name))?;
+
+    // Resolve and authorize the template before touching disk: a private
+    // template the creator cannot read must not be copied, and a rejected
+    // template must not leave an orphan bare repository behind.
+    let template = match opts.template_repo_id {
+        Some(template_id) => {
+            let template = rg_db::ops::repo_ops::find_by_id(db, template_id)
+                .await?
+                .ok_or_else(|| CoreError::not_found("template repository not found"))?;
+            if !template.is_template {
+                // Being copyable is an explicit choice by the template's owner;
+                // without the flag any repository would be silently readable
+                // through this path.
+                return Err(CoreError::invalid_input(
+                    "the selected repository is not marked as a template",
+                ));
+            }
+            if !can_read_repo(db, &template, Some(owner_id)).await? {
+                return Err(CoreError::forbidden("cannot read template repository"));
+            }
+            Some(template)
+        }
+        None => None,
+    };
+    // A template keeps its default branch unless the caller chose one.
+    let default_branch_owned = match (&opts.default_branch, &template) {
+        (Some(branch), _) => branch.clone(),
+        (None, Some(template)) => template.default_branch.clone(),
+        (None, None) => "main".to_string(),
+    };
+    let default_branch = default_branch_owned.as_str();
+    validate_branch_name(default_branch)?;
+    // Reject unknown file-template keys instead of silently creating a repo
+    // without the README/LICENSE/.gitignore the caller asked for.
+    if template.is_none() && opts.auto_init {
+        if let Some(gitignores) = opts.gitignores.as_deref() {
+            for key in gitignores
+                .split(',')
+                .map(str::trim)
+                .filter(|key| !key.is_empty())
+            {
+                if templates::gitignore_content(key).is_none() {
+                    return Err(CoreError::invalid_input(format!(
+                        "unknown .gitignore template: {key}"
+                    )));
+                }
+            }
+        }
+        if let Some(license) = opts.license.as_deref().filter(|key| !key.is_empty()) {
+            if templates::license_content(license).is_none() {
+                return Err(CoreError::invalid_input(format!(
+                    "unknown license template: {license}"
+                )));
+            }
+        }
+        if let Some(readme) = opts.readme.as_deref().filter(|key| !key.is_empty()) {
+            if templates::readme_content(readme, name, "").is_none() {
+                return Err(CoreError::invalid_input(format!(
+                    "unknown README template: {readme}"
+                )));
+            }
+        }
+    }
 
     // Check name conflict (per owner and per organization)
     if repo_name_taken(db, owner_id, opts.org_id, name).await? {
@@ -591,31 +672,76 @@ pub async fn create_repo_with_opts(
 
     // A template carries the files, so it replaces `auto_init` rather than
     // stacking on top of it.
-    if let Some(template_id) = opts.template_repo_id {
-        let template = rg_db::ops::repo_ops::find_by_id(db, template_id)
-            .await?
-            .ok_or_else(|| CoreError::not_found("template repository not found"))?;
-        if template.deleted_at.is_some() {
-            return Err(CoreError::not_found("template repository not found"));
-        }
-        if !template.is_template {
-            // Being copyable is an explicit choice by the template's owner;
-            // without the flag any repository would be silently readable
-            // through this path.
-            return Err(CoreError::invalid_input(
-                "the selected repository is not marked as a template",
-            ));
-        }
-        let source = repository_disk_path(db, &template, repo_root).await?;
+    if let Some(template) = &template {
+        let source = repository_disk_path(db, template, repo_root).await?;
+        let source_for_copy = source.clone();
         let target = git_path.clone();
-        tokio::task::spawn_blocking(move || copy_repository_contents(&source, &target))
-            .await
-            .map_err(|error| CoreError::internal(format!("template copy task failed: {error}")))?
-            .map_err(|error| CoreError::internal(format!("template copy failed: {error}")))?;
+        let copy = tokio::task::spawn_blocking(move || {
+            copy_repository_contents(&source_for_copy, &target)
+        })
+        .await
+        .map_err(|error| CoreError::internal(format!("template copy task failed: {error}")))?;
+        if let Err(error) = copy {
+            let _ = std::fs::remove_dir_all(&git_path);
+            return Err(CoreError::internal(format!(
+                "template copy failed: {error}"
+            )));
+        }
+        // An explicitly requested default branch must exist in a non-empty
+        // template; otherwise the new repository would advertise an unborn
+        // default while carrying data on other branches.
+        if opts.default_branch.is_some() {
+            let source_has_branch = {
+                let src = gix::open(&source).map_err(|error| {
+                    CoreError::internal(format!("failed to open template repository: {error}"))
+                })?;
+                let refs = src.references().map_err(|error| {
+                    CoreError::internal(format!("failed to list template refs: {error}"))
+                })?;
+                let mut found = false;
+                for reference in refs
+                    .all()
+                    .map_err(|error| {
+                        CoreError::internal(format!("failed to list template refs: {error}"))
+                    })?
+                    .flatten()
+                {
+                    if reference.name().as_bstr().starts_with(b"refs/heads/") {
+                        found = true;
+                        break;
+                    }
+                }
+                found
+            };
+            let branch_exists = gix::open(&git_path)
+                .ok()
+                .map(|repo| {
+                    let spec = format!("refs/heads/{default_branch}");
+                    repo.rev_parse_single(spec.as_str()).is_ok()
+                })
+                .unwrap_or(false);
+            if source_has_branch && !branch_exists {
+                let _ = std::fs::remove_dir_all(&git_path);
+                return Err(CoreError::invalid_input(format!(
+                    "default branch '{default_branch}' does not exist in the template"
+                )));
+            }
+        }
+        // Point HEAD at the effective default branch (copied refs may point
+        // elsewhere or the caller may have chosen another branch).
+        if let Err(error) = std::fs::write(
+            git_path.join("HEAD"),
+            format!("ref: refs/heads/{default_branch}\n"),
+        ) {
+            let _ = std::fs::remove_dir_all(&git_path);
+            return Err(CoreError::internal(format!(
+                "could not set the initial default branch: {error}"
+            )));
+        }
     }
 
     // Auto-initialize with template files if requested
-    if opts.template_repo_id.is_none() && opts.auto_init {
+    if template.is_none() && opts.auto_init {
         let init_result = auto_init_repo(
             &git_path,
             name,
@@ -1443,6 +1569,477 @@ pub async fn private_repo_readers(
     })
 }
 
+/// Whether a repository write path must refuse because the repository is
+/// archived. Always returns an error for the caller to propagate.
+pub async fn ensure_repo_writable(db: &DatabaseConnection, repo_id: i64) -> CoreResult<()> {
+    // A missing row is handled by the caller's own lookup/validation; only an
+    // existing archived row is refused here.
+    if let Some(repo) = repo_ops::find_by_id(db, repo_id).await? {
+        if repo.archived {
+            return Err(CoreError::forbidden("repository is archived"));
+        }
+    }
+    Ok(())
+}
+
+/// Representation-based token for repository settings, also used to guard
+/// renames against stale reads. Includes the name and archive state so any
+/// settings/lifecycle change invalidates an earlier token.
+pub fn settings_version(repo: &rg_db::entities::repository::Model) -> String {
+    use sha2::{Digest, Sha256};
+    let value = serde_json::json!([
+        repo.id,
+        repo.name,
+        repo.description,
+        repo.is_private,
+        repo.default_branch,
+        repo.archived
+    ]);
+    hex::encode(Sha256::digest(value.to_string().as_bytes()))
+}
+
+/// Set or clear the read-only archive flag. Requires an administrator (the
+/// HTTP handler enforces `require_admin`); idempotent for repeated calls.
+pub async fn archive_repo(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    archived: bool,
+) -> CoreResult<rg_db::entities::repository::Model> {
+    let _lifecycle = lifecycle_lock().lock().await;
+    let current = repo_ops::find_by_id(db, repo_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    if current.archived == archived {
+        return Ok(current);
+    }
+    // Update only the two columns so a concurrent settings edit is not
+    // overwritten with a stale full-row snapshot.
+    let now = Utc::now();
+    rg_db::entities::repository::Entity::update_many()
+        .col_expr(
+            rg_db::entities::repository::Column::Archived,
+            sea_orm::sea_query::Expr::value(archived),
+        )
+        .col_expr(
+            rg_db::entities::repository::Column::UpdatedAt,
+            sea_orm::sea_query::Expr::value(now),
+        )
+        .filter(rg_db::entities::repository::Column::Id.eq(repo_id))
+        .filter(rg_db::entities::repository::Column::DeletedAt.is_null())
+        .exec(db)
+        .await?;
+    invalidate_perm_cache_repo(repo_id);
+    repo_ops::find_by_id(db, repo_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("repository not found"))
+}
+
+/// Rename a repository inside its current namespace, moving the bare
+/// directory and the database row together. `expected_version` is the
+/// `settings_version` the caller read; `route_name` is the name the request
+/// was routed on, used to detect a concurrent rename/transfer.
+#[allow(clippy::too_many_arguments)]
+pub async fn rename_repo(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    expected_owner_id: i64,
+    expected_org_id: Option<i64>,
+    route_name: &str,
+    new_name: &str,
+    expected_version: &str,
+    repo_root: &std::path::Path,
+) -> CoreResult<rg_db::entities::repository::Model> {
+    crate::validate_repo_name(new_name)?;
+    let _lifecycle = lifecycle_lock().lock().await;
+    let current = repo_ops::find_by_id(db, repo_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    if current.owner_id != expected_owner_id
+        || current.org_id != expected_org_id
+        || current.name != route_name
+    {
+        return Err(CoreError::conflict(
+            "repository identity changed; resolve it again",
+        ));
+    }
+    if current.name == new_name {
+        return Err(CoreError::invalid_input(
+            "new name is the same as the current repository name",
+        ));
+    }
+    if settings_version(&current) != expected_version {
+        return Err(CoreError::conflict(
+            "repository settings changed; reload before renaming",
+        ));
+    }
+    if repo_name_taken(db, current.owner_id, current.org_id, new_name).await? {
+        return Err(CoreError::conflict(format!(
+            "repository '{}' already exists",
+            new_name
+        )));
+    }
+    let namespace = if let Some(org_id) = current.org_id {
+        rg_db::ops::org_ops::get_org(db, org_id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("repository owner organization not found"))?
+            .name
+    } else {
+        rg_db::ops::user_ops::find_by_id(db, current.owner_id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("repository owner not found"))?
+            .username
+    };
+    let old_path = repo_root.join(format!("{namespace}/{}.git", current.name));
+    let new_path = repo_root.join(format!("{namespace}/{new_name}.git"));
+    if !old_path.exists() {
+        return Err(CoreError::internal(format!(
+            "repository storage missing on disk: {}",
+            old_path.display()
+        )));
+    }
+    if new_path.exists() {
+        return Err(CoreError::conflict(format!(
+            "repository path for '{}' already exists",
+            new_name
+        )));
+    }
+    // Serialize with settings updates and pushes touching the old path; the
+    // settings handler re-checks the route identity after taking this guard.
+    let _ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&old_path).await;
+
+    let txn = db.begin().await?;
+    // Lock the row and re-read inside the transaction. Retry short SQLite
+    // busy contention the same way settings updates do.
+    let mut attempts = 0u32;
+    loop {
+        let result = rg_db::entities::repository::Entity::update_many()
+            .col_expr(
+                rg_db::entities::repository::Column::Id,
+                sea_orm::sea_query::Expr::col(rg_db::entities::repository::Column::Id),
+            )
+            .filter(rg_db::entities::repository::Column::Id.eq(repo_id))
+            .filter(rg_db::entities::repository::Column::DeletedAt.is_null())
+            .exec(&txn)
+            .await;
+        match result {
+            Ok(_) => break,
+            Err(error) if rg_db::is_sqlite_busy(&error) && attempts < 50 => {
+                attempts += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(error) => {
+                let _ = txn.rollback().await;
+                return Err(error.into());
+            }
+        }
+    }
+    let fresh = rg_db::entities::repository::Entity::find_by_id(repo_id)
+        .filter(rg_db::entities::repository::Column::DeletedAt.is_null())
+        .one(&txn)
+        .await?
+        .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    if fresh.owner_id != expected_owner_id
+        || fresh.org_id != expected_org_id
+        || fresh.name != route_name
+    {
+        let _ = txn.rollback().await;
+        return Err(CoreError::conflict(
+            "repository identity changed; resolve it again",
+        ));
+    }
+    if settings_version(&fresh) != expected_version {
+        let _ = txn.rollback().await;
+        return Err(CoreError::conflict(
+            "repository settings changed; reload before renaming",
+        ));
+    }
+    let mut active: RepoActiveModel = fresh.into();
+    active.name = Set(new_name.to_string());
+    active.updated_at = Set(Utc::now());
+    if let Err(error) = active.update(&txn).await {
+        let _ = txn.rollback().await;
+        return Err(name_conflict_or_internal(
+            error.into(),
+            format!("repository '{}' already exists", new_name),
+            "failed to rename repository",
+        ));
+    }
+    // Move the bare repository before committing; if this fails the
+    // transaction rolls back and the old route still exists untouched.
+    if let Err(error) = std::fs::rename(&old_path, &new_path) {
+        let _ = txn.rollback().await;
+        return Err(CoreError::internal(format!(
+            "failed to move repository directory: {error}"
+        )));
+    }
+    if let Err(error) = txn.commit().await {
+        // Restore the directory so disk and database agree again.
+        if let Err(rollback) = std::fs::rename(&new_path, &old_path) {
+            tracing::error!(
+                from = %new_path.display(),
+                to = %old_path.display(),
+                error = %rollback,
+                "failed to roll the repository directory back after a failed rename commit; manual cleanup required"
+            );
+        }
+        return Err(error.into());
+    }
+    invalidate_perm_cache_repo(repo_id);
+    let updated = repo_ops::find_by_id(db, repo_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("repository not found after rename"))?;
+    // Keep the metadata search index in sync (best effort, like create).
+    let backend = db.get_database_backend();
+    let fts_sql =
+        crate::search::dialect::metadata_fts_upsert_sql(backend, "repos_fts", "name, description");
+    let description = updated.description.as_deref().unwrap_or("");
+    if let Err(error) = db
+        .execute_raw(sea_orm::Statement::from_sql_and_values(
+            backend,
+            rg_db::prepare_sql(backend, &fts_sql),
+            [
+                updated.id.into(),
+                updated.name.as_str().into(),
+                description.into(),
+            ],
+        ))
+        .await
+    {
+        tracing::warn!(repo_id = updated.id, error = %error, "failed to update repos_fts index after rename");
+    }
+    Ok(updated)
+}
+
+/// Outcome of fast-forwarding a fork branch from its upstream.
+#[derive(Debug, Clone)]
+pub struct ForkSyncResult {
+    pub source_repo_id: i64,
+    pub source_repository: String,
+    pub target_repo_id: i64,
+    pub target_repository: String,
+    pub branch: String,
+    pub status: &'static str,
+    pub source_sha: String,
+    pub previous_sha: Option<String>,
+    pub target_sha: String,
+}
+
+/// Sync a fork branch from its upstream (`origin_repo_id`).
+///
+/// Fast-forward only: the fork branch is never overwritten when the two
+/// histories have diverged, when the upstream does not contain the fork tip,
+/// or when branch protection on the fork refuses a direct update. No ref is
+/// touched on refusal. A mirror's upstream refresh is a different feature and
+/// is never used here.
+#[allow(clippy::too_many_arguments)]
+pub async fn sync_fork(
+    db: &DatabaseConnection,
+    actor_id: i64,
+    target_repo_id: i64,
+    route_owner_id: i64,
+    route_org_id: Option<i64>,
+    route_name: &str,
+    requested_branch: Option<&str>,
+    repo_root: &std::path::Path,
+) -> CoreResult<ForkSyncResult> {
+    let _lifecycle = lifecycle_lock().lock().await;
+    let target = repo_ops::find_by_id(db, target_repo_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    if target.owner_id != route_owner_id
+        || target.org_id != route_org_id
+        || target.name != route_name
+    {
+        return Err(CoreError::conflict(
+            "repository identity changed; resolve it again",
+        ));
+    }
+    if !can_write_repo(db, &target, Some(actor_id)).await? {
+        if target.archived {
+            return Err(CoreError::forbidden("repository is archived"));
+        }
+        return Err(CoreError::forbidden("write access denied"));
+    }
+    let source_id = target
+        .origin_repo_id
+        .ok_or_else(|| CoreError::invalid_input("repository is not a fork"))?;
+    let source = repo_ops::find_by_id(db, source_id)
+        .await?
+        .ok_or_else(|| CoreError::conflict("upstream repository is not available"))?;
+    if source.id == target.id {
+        return Err(CoreError::invalid_input("repository is not a fork"));
+    }
+    if !can_read_repo(db, &source, Some(actor_id)).await? {
+        return Err(CoreError::forbidden("cannot read upstream repository"));
+    }
+    let branch = requested_branch
+        .unwrap_or(target.default_branch.as_str())
+        .to_string();
+    validate_branch_name(&branch)?;
+    if branch != target.default_branch && requested_branch.is_none() {
+        return Err(CoreError::invalid_input("invalid branch"));
+    }
+
+    let source_path = repository_disk_path(db, &source, repo_root).await?;
+    let target_path = repository_disk_path(db, &target, repo_root).await?;
+    if !source_path.exists() || !target_path.exists() {
+        return Err(CoreError::internal("repository storage missing on disk"));
+    }
+    let source_ref = format!("refs/heads/{branch}");
+    let target_ref = format!("refs/heads/{branch}");
+    let source_sha = rg_git::ops::try_rev_parse(&source_path, &source_ref)
+        .map_err(|error| CoreError::internal(format!("failed to read upstream branch: {error}")))?
+        .ok_or_else(|| CoreError::not_found(format!("upstream branch '{branch}' not found")))?;
+    let previous_sha = rg_git::ops::try_rev_parse(&target_path, &target_ref)
+        .map_err(|error| CoreError::internal(format!("failed to read fork branch: {error}")))?;
+
+    let target_label = format!("{}/{}", owner_namespace(db, &target).await?, target.name);
+    let source_label = format!("{}/{}", owner_namespace(db, &source).await?, source.name);
+
+    // Branch protection on the fork (the target branch being updated): the
+    // same verdict as a direct push by this actor.
+    let rules = rg_db::ops::protected_branch_ops::list_by_repo(db, target.id).await?;
+    let refname = format!("refs/heads/{branch}");
+    let matching: Vec<_> = rules
+        .into_iter()
+        .filter(|rule| crate::branch_protection::service::rule_matches_ref(rule, &refname))
+        .collect();
+    if let Some((_, message)) =
+        crate::branch_protection::service::direct_push_rejections(&matching, Some(actor_id))
+            .into_iter()
+            .next()
+    {
+        return Err(CoreError::conflict(format!(
+            "branch protection prevents syncing branch '{branch}': {message}"
+        )));
+    }
+    if matching.iter().any(|rule| rule.require_signed_commits) {
+        return Err(CoreError::conflict(format!(
+            "branch protection prevents syncing branch '{branch}': branch requires cryptographically signed commits"
+        )));
+    }
+
+    let result = |status: &'static str,
+                  previous_sha: Option<String>,
+                  target_sha: String,
+                  source_sha: &str| ForkSyncResult {
+        source_repo_id: source.id,
+        source_repository: source_label.clone(),
+        target_repo_id: target.id,
+        target_repository: target_label.clone(),
+        branch: branch.clone(),
+        status,
+        source_sha: source_sha.to_string(),
+        previous_sha,
+        target_sha,
+    };
+
+    if previous_sha.as_deref() == Some(source_sha.as_str()) {
+        return Ok(result(
+            "up_to_date",
+            previous_sha,
+            source_sha.clone(),
+            &source_sha,
+        ));
+    }
+
+    // Copy objects reachable from the upstream tip that the fork lacks. This
+    // only adds loose/packed objects; no ref moves yet.
+    let src_for_copy = source_path.clone();
+    let tip_for_copy = source_sha.clone();
+    let dst_for_copy = target_path.clone();
+    tokio::task::spawn_blocking(move || {
+        rg_git::ops::copy_objects_from_source(&src_for_copy, &tip_for_copy, &dst_for_copy)
+    })
+    .await
+    .map_err(|error| CoreError::internal(format!("fork sync object copy task failed: {error}")))?
+    .map_err(|error| CoreError::internal(format!("fork sync object copy failed: {error}")))?;
+
+    let Some(previous) = previous_sha.clone() else {
+        // Target branch does not exist yet: create it from the upstream tip,
+        // guarded so a concurrent creation is not overwritten.
+        let repo = gix::open(&target_path)
+            .map_err(|error| CoreError::internal(format!("failed to open fork: {error}")))?;
+        let full_name: gix::refs::FullName = target_ref
+            .clone()
+            .try_into()
+            .map_err(|error| CoreError::internal(format!("invalid branch ref: {error}")))?;
+        use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
+        repo.edit_reference(RefEdit {
+            change: Change::Update {
+                log: LogChange {
+                    mode: RefLog::AndReference,
+                    force_create_reflog: false,
+                    message: "fork sync: fast-forward from upstream".into(),
+                },
+                expected: PreviousValue::MustNotExist,
+                new: gix::refs::Target::Object(
+                    gix::hash::ObjectId::from_hex(source_sha.as_bytes()).map_err(|error| {
+                        CoreError::internal(format!("invalid upstream sha: {error}"))
+                    })?,
+                ),
+            },
+            name: full_name,
+            deref: false,
+        })
+        .map_err(|_| CoreError::conflict("fork branch changed during sync; retry"))?;
+        return Ok(result("synced", None, source_sha.clone(), &source_sha));
+    };
+
+    // Decide the relationship in the fork (which now has the upstream objects).
+    let target_is_ancestor =
+        rg_git::merge_analysis::is_ancestor(&target_path, &previous, &source_sha).map_err(
+            |error| CoreError::internal(format!("failed to compare histories: {error}")),
+        )?;
+    if !target_is_ancestor {
+        let source_is_ancestor =
+            rg_git::merge_analysis::is_ancestor(&target_path, &source_sha, &previous).map_err(
+                |error| CoreError::internal(format!("failed to compare histories: {error}")),
+            )?;
+        if source_is_ancestor {
+            return Ok(result(
+                "ahead",
+                Some(previous.clone()),
+                previous,
+                &source_sha,
+            ));
+        }
+        return Err(CoreError::conflict(
+            "fork and upstream branches have diverged; refusing to overwrite the fork branch",
+        ));
+    }
+    rg_git::merge_analysis::update_ref_expecting(
+        &target_path,
+        &target_ref,
+        &source_sha,
+        &previous,
+        "fork sync: fast-forward from upstream",
+    )
+    .map_err(|_| CoreError::conflict("fork branch changed during sync; retry"))?;
+    Ok(result(
+        "synced",
+        Some(previous),
+        source_sha.clone(),
+        &source_sha,
+    ))
+}
+
+async fn owner_namespace(
+    db: &DatabaseConnection,
+    repo: &rg_db::entities::repository::Model,
+) -> CoreResult<String> {
+    if let Some(org_id) = repo.org_id {
+        return Ok(rg_db::ops::org_ops::get_org(db, org_id)
+            .await?
+            .ok_or_else(|| CoreError::not_found("repository owner organization not found"))?
+            .name);
+    }
+    Ok(rg_db::ops::user_ops::find_by_id(db, repo.owner_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("repository owner not found"))?
+        .username)
+}
+
 /// Transfer a repository to a new owner (see the authorization rules below:
 /// organization admins move org repos; the destination must be the actor's own
 /// account or an organization they belong to).
@@ -1592,6 +2189,7 @@ pub async fn create_commit_status(
     target_url: Option<&str>,
     creator_id: i64,
 ) -> CoreResult<rg_db::entities::commit_status::Model> {
+    ensure_repo_writable(db, repo_id).await?;
     let valid_states = ["pending", "success", "failure", "error"];
     if !valid_states.contains(&state) {
         return Err(CoreError::invalid_input(format!(
@@ -2028,6 +2626,9 @@ pub async fn create_or_update_file_with(
 ) -> Result<FileCommitReport, FileCommitError> {
     validate_branch_name(branch)?;
     validate_repo_file_path(file_path)?;
+    ensure_repo_writable(db, repo_id)
+        .await
+        .map_err(FileCommitError::Core)?;
 
     // Secret scanning runs on the content this commit would introduce, before
     // anything is written. A hard rule refuses the commit (422 SECRET_DETECTED);
@@ -2360,6 +2961,9 @@ pub async fn delete_file_with(
 ) -> Result<FileCommitReport, FileCommitError> {
     validate_branch_name(branch)?;
     validate_repo_file_path(file_path)?;
+    ensure_repo_writable(db, repo_id)
+        .await
+        .map_err(FileCommitError::Core)?;
 
     // See `create_or_update_file`: the contents API must not bypass branch
     // protection.
@@ -2640,6 +3244,9 @@ pub async fn commit_batch(
         }
     }
     check_batch_consistency(edits)?;
+    ensure_repo_writable(db, repo_id)
+        .await
+        .map_err(BatchCommitError::Core)?;
 
     // Same permission surface as the single-file route: a batch must not become
     // the way around `require_pr` / `require_signed_commits`.
