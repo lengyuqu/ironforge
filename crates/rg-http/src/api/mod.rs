@@ -91,3 +91,4 @@ pub mod validation;
 pub mod webhooks;
 pub mod webhooks_external;
 pub mod wiki;
+pub mod workflows;

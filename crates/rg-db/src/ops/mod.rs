@@ -9,6 +9,7 @@ pub mod board_ops;
 pub mod ci_environment_ops;
 pub mod ci_retention_ops;
 pub mod ci_secret_ops;
+pub mod ci_workflow_state_ops;
 pub mod collab_budget_ops;
 pub mod collab_completion_ops;
 pub mod collab_decision_ops;

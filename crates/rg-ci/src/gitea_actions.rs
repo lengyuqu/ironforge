@@ -70,6 +70,7 @@ pub struct WorkflowTriggerSingle {
     #[serde(rename = "pull_request_target")]
     pub pull_request_target: Option<EventFilter>,
     pub schedule: Option<Vec<ScheduleTrigger>>,
+    #[serde(default, deserialize_with = "deserialize_present_yaml")]
     pub workflow_dispatch: Option<YamlValue>,
     #[serde(default, deserialize_with = "deserialize_present_yaml")]
     pub workflow_call: Option<YamlValue>,
@@ -363,7 +364,7 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
                     pull_request,
                     pull_request_target: _,
                     schedule: _,
-                    workflow_dispatch: _,
+                    workflow_dispatch,
                     workflow_call: _,
                 } = trigger.as_ref();
                 match event {
@@ -385,6 +386,11 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
                             false
                         }
                     }
+                    // A manual dispatch runs the workflow the caller named,
+                    // whatever branch filters `push` or `pull_request` declare:
+                    // the event is the human asking, not a ref moving. Without
+                    // this arm `on: workflow_dispatch` could never run at all.
+                    "workflow_dispatch" => workflow_dispatch.is_some(),
                     _ => false,
                 }
             }
@@ -399,6 +405,23 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
     /// - Maps `runs-on` labels to `tags`
     /// - Translates `container.image` to `image`
     pub fn to_ci_config(&self, ctx: &WorkflowContext) -> Result<CiConfig> {
+        self.to_ci_config_with_inputs(ctx, &HashMap::new())
+    }
+
+    /// Same conversion, with the values a manual dispatch supplied for
+    /// `on.workflow_dispatch.inputs`.
+    ///
+    /// The values are *not* spliced into the script text. Each one becomes a
+    /// declared job variable (`INPUT_<NAME>`), which the runner exports into
+    /// the job environment; the only textual substitution is the
+    /// `${{ inputs.x }}` -> `${INPUT_X}` rewrite that already applies to
+    /// `${{ secrets.x }}`. A value therefore cannot become shell syntax, and a
+    /// job that never mentions the input never sees it.
+    pub fn to_ci_config_with_inputs(
+        &self,
+        ctx: &WorkflowContext,
+        inputs: &HashMap<String, String>,
+    ) -> Result<CiConfig> {
         let mut job_configs: HashMap<String, JobConfig> = HashMap::new();
         let job_stages = job_stages(&self.jobs)?;
         let max_stage = job_stages.values().copied().max().unwrap_or_default();
@@ -463,6 +486,17 @@ implemented. Convert them to run: commands or use .ironforge-ci.yml",
             // Copy job-level env
             for (k, v) in &job.env {
                 job_vars.insert(k.clone(), substitute_expr(v, name, &self.env, &job.env));
+            }
+            // Dispatch inputs, as the environment variables a job reads.
+            //
+            // Written after the declared env so a workflow cannot shadow them
+            // by declaring `env: { INPUT_FOO: ... }`, and prefixed so they can
+            // never collide with a secret or a built-in CI variable.
+            for (input, value) in inputs {
+                job_vars.insert(
+                    rg_core::ci::workflow_inputs::input_env_name(input),
+                    value.clone(),
+                );
             }
 
             if let Some(uses) = &job.uses {
@@ -1844,6 +1878,14 @@ jobs:
         assert!(!only_pull.matches_event("push", "refs/heads/topic", "main"));
         let only_push = GiteaWorkflow::parse("on:\n  push: {}\njobs: {}\n").unwrap();
         assert!(!only_push.matches_event("pull_request", "refs/heads/topic", "main"));
+    }
+
+    #[test]
+    fn dispatch_without_inputs_is_distinct_from_an_absent_dispatch() {
+        let dispatch = GiteaWorkflow::parse("on:\n  workflow_dispatch:\njobs: {}\n").unwrap();
+        let push = GiteaWorkflow::parse("on:\n  push:\njobs: {}\n").unwrap();
+        assert!(dispatch.matches_event("workflow_dispatch", "refs/heads/main", "main"));
+        assert!(!push.matches_event("workflow_dispatch", "refs/heads/main", "main"));
     }
 
     #[test]
