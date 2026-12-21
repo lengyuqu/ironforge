@@ -476,6 +476,54 @@ mod tests {
         let _ = std::fs::remove_file(&path);
     }
 
+    /// Pin a WAL snapshot, then advance it on a second connection. A write
+    /// from the stale reader returns SQLITE_BUSY_SNAPSHOT without a timing race.
+    #[tokio::test]
+    async fn sqlite_busy_recognizes_returning_and_plain_writes() {
+        use sea_orm::TransactionTrait;
+
+        let path = std::env::temp_dir().join(format!("ironforge-busy-{}.db", uuid::Uuid::new_v4()));
+        let db = connect_with_pool(&format!("sqlite://{}?mode=rwc", path.display()), 5, 60, 2)
+            .await
+            .unwrap();
+        let sql = |text: &str| Statement::from_string(DatabaseBackend::Sqlite, text.to_owned());
+        db.execute_raw(sql("CREATE TABLE t (id INTEGER PRIMARY KEY)"))
+            .await
+            .unwrap();
+
+        for returning in [false, true] {
+            let reader = db.begin().await.unwrap();
+            reader
+                .query_one_raw(sql("SELECT COUNT(*) FROM t"))
+                .await
+                .unwrap();
+            db.execute_raw(sql("INSERT INTO t DEFAULT VALUES"))
+                .await
+                .unwrap();
+            let err = if returning {
+                reader
+                    .query_one_raw(sql("INSERT INTO t DEFAULT VALUES RETURNING id"))
+                    .await
+                    .unwrap_err()
+            } else {
+                reader
+                    .execute_raw(sql("INSERT INTO t DEFAULT VALUES"))
+                    .await
+                    .unwrap_err()
+            };
+            reader.rollback().await.unwrap();
+            assert!(is_sqlite_busy(&err), "returning={returning}: {err:?}");
+        }
+
+        let duplicate = db
+            .query_one_raw(sql("INSERT INTO t VALUES (1) RETURNING id"))
+            .await
+            .unwrap_err();
+        assert!(!is_sqlite_busy(&duplicate));
+        db.close().await.unwrap();
+        std::fs::remove_file(path).unwrap();
+    }
+
     /// Stands in for a load test: hammer the multi-connection pool with
     /// concurrent writers and readers and assert nothing errors and no write
     /// is lost. Proves WAL + per-connection busy_timeout safely absorb the
@@ -1318,10 +1366,20 @@ where
 /// with a busy timeout. Only retry before any application mutation has run.
 pub fn is_sqlite_busy(error: &sea_orm::DbErr) -> bool {
     match error {
-        sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(error)) => {
+        // SeaORM fetches rows for INSERT ... RETURNING and reports a
+        // failed write as Query. Both paths can hit SQLITE_BUSY_SNAPSHOT.
+        sea_orm::DbErr::Exec(sea_orm::RuntimeErr::SqlxError(error))
+        | sea_orm::DbErr::Query(sea_orm::RuntimeErr::SqlxError(error)) => {
             let sea_orm::sqlx::Error::Database(db) = error.as_ref() else {
                 return false;
             };
+            // Only SQLite encodes the primary result in the low byte.
+            if db
+                .try_downcast_ref::<sea_orm::sqlx::sqlite::SqliteError>()
+                .is_none()
+            {
+                return false;
+            }
             db.code()
                 .and_then(|c| c.parse::<u32>().ok())
                 .is_some_and(|c| c & 0xff == 5)
