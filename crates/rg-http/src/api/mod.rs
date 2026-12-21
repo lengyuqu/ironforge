@@ -84,6 +84,7 @@ pub mod reviews;
 pub mod runners;
 pub mod scoped_webhooks;
 pub mod search;
+pub mod search_commits;
 pub mod skills;
 pub mod ssh_keys;
 pub mod sso;

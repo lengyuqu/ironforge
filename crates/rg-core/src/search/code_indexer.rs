@@ -157,6 +157,130 @@ pub struct CodeSearchResult {
     pub snippet: String,
 }
 
+/// Structured filters shared by indexed search and explicit Git tree reads.
+#[derive(Default)]
+pub struct CodeFilters {
+    pub path: Option<String>,
+    pub filename: Option<String>,
+    pub language: Option<String>,
+}
+
+impl CodeFilters {
+    fn matches(&self, file: &str, name: &str, language: &str) -> bool {
+        self.path.as_ref().is_none_or(|p| {
+            file == p
+                || file
+                    .strip_prefix(p)
+                    .is_some_and(|rest| rest.starts_with('/'))
+        }) && self.filename.as_ref().is_none_or(|n| n == name)
+            && self
+                .language
+                .as_ref()
+                .is_none_or(|l| l.eq_ignore_ascii_case(language))
+    }
+
+    fn apply_sql(&self, predicate: &mut String, params: &mut Vec<Value>) {
+        let mut add = |condition: &str| {
+            if !predicate.is_empty() {
+                predicate.push_str(" AND ");
+            }
+            predicate.push_str(condition);
+        };
+        if let Some(path) = &self.path {
+            // The separator prevents "src" matching "src2". A literal prefix
+            // comparison also handles paths containing SQL wildcards.
+            add("(file_path = ? OR substr(file_path, 1, ?) = ?)");
+            params.push(path.clone().into());
+            params.push((path.chars().count() as i32 + 1).into());
+            params.push(format!("{path}/").into());
+        }
+        if let Some(name) = &self.filename {
+            add("file_name = ?");
+            params.push(name.clone().into());
+        }
+        if let Some(language) = &self.language {
+            add("lower(language) = ?");
+            params.push(language.to_lowercase().into());
+        }
+    }
+}
+
+/// An explicit ref never reuses or overwrites the default branch index.
+/// Bound both the tree walk and total bytes, and reject incomplete results.
+pub fn search_git_tree(
+    root: &Path,
+    repo_id: i64,
+    git_ref: &str,
+    query: &str,
+    filters: &CodeFilters,
+    limit: u64,
+    offset: u64,
+) -> crate::error::CoreResult<(Vec<CodeSearchResult>, i64)> {
+    use crate::error::CoreError;
+    use rg_git::ops::{self, TreeFileKind};
+    let needle = query.trim().to_lowercase();
+    if git_ref.trim().is_empty() || needle.is_empty() {
+        return Err(CoreError::invalid_input(
+            "a Git ref and a search term are required",
+        ));
+    }
+    let sha = ops::try_rev_parse(root, git_ref)?
+        .ok_or_else(|| CoreError::not_found("unknown Git ref"))?;
+    let listing = ops::list_tree_files(root, &sha, "", 10_000)?
+        .ok_or_else(|| CoreError::not_found("Git tree not found"))?;
+    if listing.truncated {
+        return Err(CoreError::invalid_input(
+            "Git search exceeds 10000 tree entries; use the default branch index",
+        ));
+    }
+    let mut budget = 32 * 1024 * 1024u64;
+    let mut files = Vec::new();
+    for entry in listing.entries {
+        if !matches!(entry.kind, TreeFileKind::File | TreeFileKind::Executable)
+            || entry.size > 1_048_576
+        {
+            continue;
+        }
+        let path = Path::new(&entry.path);
+        let name = entry.path.rsplit('/').next().unwrap_or_default();
+        let lang = infer_language(path);
+        if !filters.matches(&entry.path, name, &lang) || !should_index(path, &[]) {
+            continue;
+        }
+        budget = budget.checked_sub(entry.size).ok_or_else(|| {
+            CoreError::invalid_input("Git search exceeds 32 MiB; narrow the file filters")
+        })?;
+        files.push((entry, lang));
+    }
+    let mut hits = Vec::new();
+    let mut total = 0u64;
+    for batch in files.chunks(64) {
+        let ids: Vec<_> = batch.iter().map(|(f, _)| f.blob_sha.clone()).collect();
+        for ((file, language), contents) in batch.iter().zip(ops::read_blobs(root, &ids)?) {
+            if !should_index(Path::new(&file.path), &contents) {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&contents);
+            if let Some(line) = text
+                .lines()
+                .find(|line| line.to_lowercase().contains(&needle))
+            {
+                if total >= offset && (hits.len() as u64) < limit {
+                    hits.push(CodeSearchResult {
+                        repo_id,
+                        file_path: file.path.clone(),
+                        file_name: file.path.rsplit('/').next().unwrap_or_default().to_string(),
+                        language: language.clone(),
+                        snippet: line.chars().take(500).collect(),
+                    });
+                }
+                total += 1;
+            }
+        }
+    }
+    Ok((hits, total as i64))
+}
+
 /// Code indexer service.
 pub struct CodeIndexer {
     db: DatabaseConnection,
@@ -373,6 +497,18 @@ impl CodeIndexer {
         limit: u64,
         offset: u64,
     ) -> Result<(Vec<CodeSearchResult>, i64)> {
+        self.search_filtered(query, repo_id, limit, offset, &CodeFilters::default())
+            .await
+    }
+
+    pub async fn search_filtered(
+        &self,
+        query: &str,
+        repo_id: Option<i64>,
+        limit: u64,
+        offset: u64,
+        filters: &CodeFilters,
+    ) -> Result<(Vec<CodeSearchResult>, i64)> {
         let backend = self.db.get_database_backend();
         let raw = query.trim();
         let has_query = !raw.is_empty();
@@ -385,7 +521,7 @@ impl CodeIndexer {
 
         let snippet_expr = code_fts_snippet_expr(backend, "code_fts", has_query);
 
-        let where_body = match (match_pred.is_empty(), repo_id.is_some()) {
+        let mut where_body = match (match_pred.is_empty(), repo_id.is_some()) {
             (true, true) => "repo_id = ?".to_string(),
             (true, false) => "1=1".to_string(),
             (false, true) => format!("{} AND repo_id = ?", match_pred),
@@ -403,16 +539,16 @@ impl CodeIndexer {
         if let Some(rid) = repo_id {
             params.push(Value::from(rid));
         }
+        filters.apply_sql(&mut where_body, &mut params);
+        let count_params = params.clone();
         if let Some(order_value) = query_values.get(1) {
             params.push(Value::from(order_value.clone()));
         }
-        let count_params: Vec<Value> = query_values
-            .first()
-            .cloned()
-            .map(Value::from)
-            .into_iter()
-            .chain(repo_id.map(Value::from))
-            .collect();
+        let order_clause = if order_clause.is_empty() {
+            "ORDER BY file_path".to_string()
+        } else {
+            format!("{order_clause}, file_path")
+        };
 
         let count_sql = rg_db::prepare_sql(
             backend,

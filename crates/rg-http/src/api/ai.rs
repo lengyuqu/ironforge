@@ -91,6 +91,10 @@ pub struct TreeQuery {
 /// Query params for code search endpoint
 #[derive(Deserialize)]
 pub struct SearchCodeQuery {
+    pub source: Option<String>,
+    pub path: Option<String>,
+    pub filename: Option<String>,
+    pub language: Option<String>,
     pub q: String,
     #[serde(default)]
     pub r#ref: Option<String>,
@@ -794,7 +798,11 @@ pub struct CodeSearchResult {
         ("owner" = String, Path, description = "Repository owner"),
         ("name" = String, Path, description = "Repository name"),
         ("q" = String, Query, description = "Search query"),
-        ("ref" = Option<String>, Query, description = "Only the default branch is indexed; any other ref is rejected with 400"),
+        ("ref" = Option<String>, Query, description = "Indexed default branch, or a Git ref with source=git"),
+        ("source" = Option<String>, Query, description = "index (default) or git for bounded literal search at a ref"),
+        ("path" = Option<String>, Query, description = "Exact file or directory prefix"),
+        ("filename" = Option<String>, Query, description = "Exact file name"),
+        ("language" = Option<String>, Query, description = "Language name"),
         ("limit" = Option<i64>, Query, description = "Max results (default 20, max 100)"),
         ("offset" = Option<i64>, Query, description = "Results to skip (default 0); total in the x-total-count header"),
     ),
@@ -813,6 +821,39 @@ pub async fn ai_search_code(
 ) -> Result<axum::response::Response, AppError> {
     let repo = repo_access::require_read(&state, &headers, &owner, &name).await?;
 
+    let limit = params.limit.unwrap_or(20).clamp(1, 100) as u64;
+    let offset = params.offset.unwrap_or(0).max(0) as u64;
+
+    let filters = rg_core::search::code_indexer::CodeFilters {
+        path: params
+            .path
+            .map(|p| p.trim_end_matches('/').to_owned())
+            .filter(|p| !p.is_empty()),
+        language: params.language,
+        filename: params.filename,
+    };
+    match params.source.as_deref() {
+        Some("git") => {
+            let root = crate::api::repo_content::existing_repo_path(&state, &owner, &name)?;
+            let git_ref = params.r#ref.unwrap_or(repo.default_branch);
+            let (results, total) = crate::api::repo_content::run_blocking(move || {
+                rg_core::search::code_indexer::search_git_tree(
+                    &root, repo.id, &git_ref, &params.q, &filters, limit, offset,
+                )
+            })
+            .await?;
+            return Ok((
+                [
+                    ("x-total-count", total.to_string()),
+                    ("x-code-search-source", "git".to_owned()),
+                ],
+                Json(results),
+            )
+                .into_response());
+        }
+        None | Some("index") => {}
+        _ => return Err(AppError::bad_request("expected source=index or source=git")),
+    }
     // The index is built from the default branch only; silently answering a
     // query about another ref from it would return results for the wrong tree.
     if let Some(requested) = params.r#ref.as_deref() {
@@ -824,9 +865,6 @@ pub async fn ai_search_code(
             )));
         }
     }
-
-    let limit = params.limit.unwrap_or(20).clamp(1, 100) as u64;
-    let offset = params.offset.unwrap_or(0).max(0) as u64;
 
     let indexer = rg_core::search::code_indexer::CodeIndexer::new(state.db.clone());
 
@@ -857,7 +895,7 @@ pub async fn ai_search_code(
     }
 
     let (results, total) = indexer
-        .search_code(&params.q, Some(repo.id), limit, offset)
+        .search_filtered(&params.q, Some(repo.id), limit, offset, &filters)
         .await
         .map_err(|e| AppError::internal(format!("Search error: {}", e)))?;
 
@@ -874,7 +912,10 @@ pub async fn ai_search_code(
 
     Ok((
         StatusCode::OK,
-        [("x-total-count", total.to_string())],
+        [
+            ("x-total-count", total.to_string()),
+            ("x-code-search-source", "index".to_owned()),
+        ],
         Json(api_results),
     )
         .into_response())
