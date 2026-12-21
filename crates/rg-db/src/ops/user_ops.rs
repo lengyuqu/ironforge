@@ -148,11 +148,16 @@ pub async fn update_by_id_guarded<C: ConnectionTrait>(
 
     // The write and its condition in one statement. `EXISTS` is true when an
     // *other* active human administrator remains; the row is only touched then.
+    //
+    // Each profile column has two parameters: a flag saying "this field was
+    // present in the request" and the value. They cannot be collapsed into one
+    // `CASE WHEN ? THEN ?`: a present-but-null field has to write NULL, and a
+    // single parameter cannot distinguish that from "absent".
     let sql = "UPDATE users SET \
                    is_admin = COALESCE(?, is_admin), \
                    is_active = COALESCE(?, is_active), \
-                   display_name = CASE WHEN ? THEN ? ELSE display_name END, \
-                   bio = CASE WHEN ? THEN ? ELSE bio END, \
+                   display_name = CASE WHEN ? = 1 THEN ? ELSE display_name END, \
+                   bio = CASE WHEN ? = 1 THEN ? ELSE bio END, \
                    updated_at = CURRENT_TIMESTAMP \
                  WHERE id = ? \
                    AND EXISTS (SELECT 1 FROM users AS other \
@@ -165,9 +170,9 @@ pub async fn update_by_id_guarded<C: ConnectionTrait>(
         [
             is_admin.map(|v| v as i8 as i64).into(),
             is_active.map(|v| v as i8 as i64).into(),
-            display_name.is_some().into(),
+            i64::from(display_name.is_some()).into(),
             display_name.clone().flatten().into(),
-            bio.is_some().into(),
+            i64::from(bio.is_some()).into(),
             bio.clone().flatten().into(),
             id.into(),
             id.into(),
