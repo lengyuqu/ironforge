@@ -1,9 +1,10 @@
 //! Database operations for organizations, teams, and org/team membership.
 
 use anyhow::{Context, Result};
+use sea_orm::sea_query::Expr;
 use sea_orm::*;
 
-use crate::entities::{organization, organization_member, team, team_member};
+use crate::entities::{organization, organization_member, repository, team, team_member};
 
 // ── Organization ops ──────────────────────────────────────────
 
@@ -200,9 +201,13 @@ pub async fn remove_org_member<C: ConnectionTrait>(
 }
 
 /// Hand an organization to a new owner.
-pub async fn set_owner<C: ConnectionTrait>(db: &C, org_id: i64, owner_id: i64) -> Result<()> {
+pub async fn set_owner(db: &DatabaseConnection, org_id: i64, owner_id: i64) -> Result<()> {
+    use sea_orm::TransactionTrait;
+
+    let tx = db.begin().await.context("db: begin owner change")?;
+
     let model = organization::Entity::find_by_id(org_id)
-        .one(db)
+        .one(&tx)
         .await
         .context("db: find organization for owner change")?
         .ok_or_else(|| anyhow::anyhow!("organization {} not found", org_id))?;
@@ -210,9 +215,28 @@ pub async fn set_owner<C: ConnectionTrait>(db: &C, org_id: i64, owner_id: i64) -
     active.owner_id = Set(owner_id);
     active.updated_at = Set(chrono::Utc::now());
     active
-        .update(db)
+        .update(&tx)
         .await
         .context("db: set organization owner")?;
+
+    // A repository an organization owns records the organization's *owner user*
+    // in `repositories.owner_id`, and that column cascades on delete. Leaving it
+    // on the previous owner means deleting that account silently deletes the
+    // organization's repository rows — the directories stay on disk as orphans
+    // and every view answers 404. Move them with the ownership, in the same
+    // transaction, so the two cannot disagree.
+    repository::Entity::update_many()
+        .col_expr(repository::Column::OwnerId, Expr::value(owner_id))
+        .col_expr(
+            repository::Column::UpdatedAt,
+            Expr::value(chrono::Utc::now()),
+        )
+        .filter(repository::Column::OrgId.eq(org_id))
+        .exec(&tx)
+        .await
+        .context("db: move organization repositories to the new owner")?;
+
+    tx.commit().await.context("db: commit owner change")?;
     Ok(())
 }
 
