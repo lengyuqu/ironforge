@@ -73,6 +73,13 @@ describe('Navbar.svelte', () => {
     expect(screen.queryByText('nav.notifications')).not.toBeInTheDocument();
   });
 
+  it.each(['/login', '/register'])('keeps the device approval destination on %s', (route) => {
+    pageState.setPath(route + '?redirect=/settings/device');
+    render(Navbar);
+    expect(screen.getByText('nav.sign_in')).toHaveAttribute('href', '/login?redirect=%2Fsettings%2Fdevice');
+    expect(screen.getByText('nav.sign_up')).toHaveAttribute('href', '/register?redirect=%2Fsettings%2Fdevice');
+  });
+
   it('marks the active route link with aria-current="page"', () => {
     pageState.setPath('/explore');
     render(Navbar);

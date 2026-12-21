@@ -36,7 +36,7 @@ const cards = [
 ] as unknown as BoardCardType[];
 
 function renderColumn(overrides: Record<string, unknown> = {}) {
-  render(BoardColumn, {
+  return render(BoardColumn, {
     owner: 'alice',
     repo: 'demo',
     boardId: 5,
@@ -70,7 +70,7 @@ describe('BoardColumn.svelte', () => {
     expect(screen.getByText('2')).toBeInTheDocument();
     expect(screen.getByText('first task')).toBeInTheDocument();
     expect(screen.getByText('second task')).toBeInTheDocument();
-    expect(screen.getByText('+ Add card')).toBeInTheDocument();
+    expect(screen.getByText('+ Add Card')).toBeInTheDocument();
   });
 
   it('adds a card through the inline form and refreshes', async () => {
@@ -78,7 +78,7 @@ describe('BoardColumn.svelte', () => {
     const onRefresh = vi.fn().mockResolvedValue(undefined);
     renderColumn({ onRefresh });
 
-    await fireEvent.click(screen.getByText('+ Add card'));
+    await fireEvent.click(screen.getByText('+ Add Card'));
     await fireEvent.input(screen.getByPlaceholderText('Add a note…'), {
       target: { value: '  new note ' },
     });
@@ -88,6 +88,22 @@ describe('BoardColumn.svelte', () => {
       expect(boardsCreateCard).toHaveBeenCalledWith('alice', 'demo', 5, 1, { note: 'new note' })
     );
     await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
+  });
+
+  it('ignores IME confirmation and prevents duplicate submissions', async () => {
+    let resolve!: () => void;
+    boardsCreateCard.mockReturnValueOnce(new Promise<void>(done => { resolve = done; }));
+    renderColumn();
+    await fireEvent.click(screen.getByText('+ Add Card'));
+    const input = screen.getByPlaceholderText('Add a note…');
+    await fireEvent.input(input, { target: { value: '待办' } });
+    await fireEvent.keyDown(input, { key: 'Enter', isComposing: true });
+    expect(boardsCreateCard).not.toHaveBeenCalled();
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    await fireEvent.keyDown(input, { key: 'Enter' });
+    expect(boardsCreateCard).toHaveBeenCalledTimes(1);
+    resolve();
+    await waitFor(() => expect(screen.getByText('+ Add Card')).toBeInTheDocument());
   });
 
   it('drops a foreign card into the column via the API', async () => {
@@ -109,6 +125,19 @@ describe('BoardColumn.svelte', () => {
     await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
   });
 
+  it('allows a card that has moved out to be dragged back', async () => {
+    const view = renderColumn();
+    await fireEvent.dragStart(screen.getByText('first task').closest('.card')!);
+    // A refresh reuses the keyed column and replaces its cards.
+    await view.rerender({ owner: 'alice', repo: 'demo', boardId: 5, column, cards: cards.slice(1), onRefresh: () => {} });
+    await fireEvent.drop(screen.getByRole('list', { name: 'To Do' }), {
+      dataTransfer: { getData: () => '11' },
+    });
+    expect(boardsMoveCard).toHaveBeenCalledWith('alice', 'demo', 5, 11, {
+      column_id: 1, position: 1,
+    });
+  });
+
   it('ignores drops of cards already in this column', async () => {
     const onRefresh = vi.fn();
     renderColumn({ onRefresh });
@@ -120,6 +149,28 @@ describe('BoardColumn.svelte', () => {
 
     expect(boardsMoveCard).not.toHaveBeenCalled();
     expect(onRefresh).not.toHaveBeenCalled();
+  });
+
+  it('moves without dragging and appends after the destination cards', async () => {
+    const onRefresh = vi.fn();
+    renderColumn({ onRefresh, columns: [
+      { column, cards },
+      { column: { id: 3, name: 'Done' }, cards: [{ id: 20 }] },
+    ] });
+    const select = screen.getByRole('combobox', { name: /Move to.*first task/ });
+    expect(screen.queryByRole('option', { name: 'To Do' })).toBeNull();
+    await fireEvent.change(select, { target: { value: '3' } });
+    expect(boardsMoveCard).toHaveBeenCalledWith('alice', 'demo', 5, 11, { column_id: 3, position: 1 });
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce());
+    expect(select).toHaveValue('');
+  });
+
+  it('leaves the card in place when removal is cancelled', async () => {
+    confirmMock.mockReturnValue(false);
+    renderColumn();
+    await fireEvent.click(screen.getAllByTitle('Remove card')[0]);
+    expect(confirmMock).toHaveBeenCalledOnce();
+    expect(boardsDeleteCard).not.toHaveBeenCalled();
   });
 
   it('deletes the column after confirmation', async () => {

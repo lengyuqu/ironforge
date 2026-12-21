@@ -2233,6 +2233,7 @@
     "cardTitlePlaceholder": "Card title",
     "addCard": "Add Card",
     "noBoardsHint": "Create your first project board to organize issues.",
+    "confirmRemoveCard": "Remove this card from the board? Linked issues will be kept.",
     "removeCard": "Remove card",
     "deleteColumn": "Delete column",
     "notePlaceholder": "Add a note…",

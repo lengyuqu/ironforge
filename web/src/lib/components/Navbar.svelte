@@ -1,6 +1,7 @@
 <script lang="ts">
   import { goto } from '$app/navigation';
   import { page } from '$app/state';
+  import { authFormLink } from '$lib/utils/authReturn';
   import { getUser, isLoggedIn, isAdmin, logout } from '$lib/stores/auth.svelte';
   import { locale, createT, type Locale } from '$lib/i18n';
   import Dropdown from './Dropdown.svelte';
@@ -13,6 +14,11 @@
   let search = $state('');
   let unread = $derived(getUnreadCount());
   let pathname = $derived(page?.url?.pathname || '');
+
+  // Switching forms from the navigation must keep the same destination.
+  function authLink(form: '/login' | '/register') {
+    return pathname === '/login' || pathname === '/register' ? authFormLink(form, page.url) : form;
+  }
 
   function isActive(prefix: string): boolean {
     return pathname === prefix || pathname.startsWith(`${prefix}/`);
@@ -144,8 +150,8 @@
           </Dropdown>
         </div>
       {:else}
-        <a href="/register" class="btn-outline">{t('nav.sign_up')}</a>
-        <a href="/login" class="btn-outline">{t('nav.sign_in')}</a>
+        <a href={authLink('/register')} class="btn-outline">{t('nav.sign_up')}</a>
+        <a href={authLink('/login')} class="btn-outline">{t('nav.sign_in')}</a>
       {/if}
     </div>
   </div>

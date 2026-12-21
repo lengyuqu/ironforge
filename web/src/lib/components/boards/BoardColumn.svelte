@@ -4,7 +4,7 @@
   import { boards } from '$lib/api/client.svelte';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
-  import type { BoardCard as BoardCardType, BoardColumn as BoardColumnType } from '$lib/types/entities';
+  import type { BoardCard as BoardCardType, BoardColumn as BoardColumnType, BoardColumnFull } from '$lib/types/entities';
   import BoardCard from './BoardCard.svelte';
 
 
@@ -15,6 +15,7 @@
     boardId,
     column,
     cards,
+    columns = [],
     onRefresh,
   }: {
     owner: string;
@@ -22,6 +23,7 @@
     boardId: number;
     column: BoardColumnType;
     cards: BoardCardType[];
+    columns?: BoardColumnFull[];
     onRefresh: () => void | Promise<void>;
   } = $props();
 
@@ -29,7 +31,7 @@
   let dragOver = $state(false);
   let showAddCard = $state(false);
   let newCardNote = $state('');
-  let cardIds = $state<number[]>([]); // card ids currently being dragged within this column
+  let adding = $state(false);
 
   function onDragOver(e: DragEvent) {
     e.preventDefault();
@@ -51,28 +53,29 @@
     const cardId = raw ? Number(raw) : NaN;
     if (!cardId || Number.isNaN(cardId)) return;
 
-    // Same-column drop: no-op (matches original behaviour)
-    if (cards.some((c) => c.id === cardId) || cardIds.includes(cardId)) {
-      cardIds = [];
-      return;
-    }
+    // Keyed columns survive refreshes. Only current membership matters
+    // when a previously moved card returns to its old column.
+    if (cards.some((c) => c.id === cardId)) return;
 
+    await moveCard(cardId, { column, cards });
+  }
+
+  async function moveCard(cardId: number, destination: BoardColumnFull) {
     try {
       await boards.moveCard(owner, repo, boardId, cardId, {
-        column_id: column.id,
-        position: cards.length,
+        column_id: destination.column.id,
+        position: destination.cards.length,
       });
       await onRefresh();
     } catch (err) {
       toast.error(toErrorMessage(err, t('board.moveFailed')));
-    } finally {
-      cardIds = [];
     }
   }
 
   async function handleAddCard() {
     const note = newCardNote.trim();
-    if (!note) return;
+    if (!note || adding) return;
+    adding = true;
     try {
       await boards.createCard(owner, repo, boardId, column.id, { note });
       newCardNote = '';
@@ -80,10 +83,13 @@
       await onRefresh();
     } catch (err) {
       toast.error(toErrorMessage(err, t('board.addCardFailed')));
+    } finally {
+      adding = false;
     }
   }
 
   async function handleDeleteCard(cardId: number) {
+    if (!(await confirmDialog({ variant: 'danger', message: t('board.confirmRemoveCard') }))) return;
     try {
       await boards.deleteCard(owner, repo, boardId, cardId);
       await onRefresh();
@@ -120,15 +126,14 @@
     </div>
   </div>
 
-  <div class="column-body" role="listitem">
+  <div class="column-body">
     {#each cards as card (card.id)}
       <BoardCard
         {owner}
         {repo}
         {card}
-        onDragStart={(id) => {
-          cardIds = [id];
-        }}
+        {columns}
+        onMove={moveCard}
         onDelete={handleDeleteCard}
       />
     {/each}
@@ -139,17 +144,18 @@
           class="card-textarea"
           rows="2"
           placeholder={t('board.notePlaceholder')}
+          disabled={adding}
           bind:value={newCardNote}
-          onkeydown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAddCard(); } }}
+          onkeydown={(e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); handleAddCard(); } }}
         ></textarea>
         <div class="add-card-actions">
-          <button class="btn-primary btn-xs" onclick={handleAddCard}>{t('common.add')}</button>
-          <button class="btn-ghost btn-xs" onclick={() => showAddCard = false}>{t('common.cancel')}</button>
+          <button class="btn-primary btn-xs" disabled={adding || !newCardNote.trim()} onclick={handleAddCard}>{t('common.add')}</button>
+          <button class="btn-ghost btn-xs" disabled={adding} onclick={() => showAddCard = false}>{t('common.cancel')}</button>
         </div>
       </div>
     {:else}
       <button class="add-card-btn" onclick={() => showAddCard = true}>
-        + Add card
+        + {t('board.addCard')}
       </button>
     {/if}
   </div>

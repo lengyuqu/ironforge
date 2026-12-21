@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { BoardCard as BoardCardType } from '$lib/types/entities';
+  import type { BoardCard as BoardCardType, BoardColumnFull } from '$lib/types/entities';
   import { createT } from '$lib/i18n';
 
   const t = createT();
@@ -8,30 +8,45 @@
     owner,
     repo,
     card,
-    onDragStart,
+    columns = [],
+    onMove,
     onDelete,
   }: {
     owner: string;
     repo: string;
     card: BoardCardType;
-    onDragStart: (cardId: number, e: DragEvent) => void;
+    columns?: BoardColumnFull[];
+    onMove?: (cardId: number, destination: BoardColumnFull) => Promise<void>;
     onDelete: (cardId: number) => void;
   } = $props();
+
+  let moving = $state(false);
+  let destinations = $derived(columns.filter(({ column }) => column.id !== card.column_id));
+
+  async function chooseColumn(select: HTMLSelectElement) {
+    const destination = destinations.find(({ column }) => column.id === Number(select.value));
+    select.selectedIndex = 0;
+    if (!destination || !onMove || moving) return;
+    moving = true;
+    try {
+      await onMove(card.id, destination);
+    } finally {
+      moving = false;
+    }
+  }
 
   function handleDragStart(e: DragEvent) {
     // Card id travels with the drag payload; drop targets read it via dataTransfer.
     e.dataTransfer?.setData('text/plain', String(card.id));
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-    onDragStart(card.id, e);
   }
 </script>
 
 <div
   class="card"
-  draggable="true"
+  draggable={!moving}
   ondragstart={handleDragStart}
-  role="button"
-  tabindex="0"
+  role="listitem"
 >
   <div class="card-content">
     {#if card.issue}
@@ -39,10 +54,24 @@
         #{card.issue.number}
       </a>
     {/if}
-    <span class="card-note">{card.note || ''}</span>
+    <span class="card-note">{card.note || card.issue?.title || ''}</span>
+    {#if onMove && destinations.length}
+      <select
+        aria-label={t('board.moveTo') + ' · ' + (card.note || card.issue?.title || '#' + card.id)}
+        disabled={moving}
+        onchange={(event) => chooseColumn(event.currentTarget)}
+      >
+        <option value="" disabled selected>{t('board.moveTo')}</option>
+        {#each destinations as { column } (column.id)}
+          <option value={column.id}>{column.name}</option>
+        {/each}
+      </select>
+    {/if}
   </div>
   <button
     class="card-delete"
+    disabled={moving}
+    aria-label={t('board.removeCard')}
     onclick={() => onDelete(card.id)}
     title={t('board.removeCard')}
   >✕</button>
@@ -62,11 +91,21 @@
     display: block; margin-bottom: 2px;
   }
   .card-note { font-size: 13px; color: var(--text-primary); word-break: break-word; }
+  select {
+    display: block; margin-top: 6px; max-width: 100%; width: fit-content;
+    background: var(--bg-primary); color: var(--text-secondary); cursor: pointer;
+    border: 1px solid var(--border); border-radius: var(--radius);
+    font-size: 12px; padding: 3px 6px;
+  }
   .card-delete {
     flex: 0 0 auto; background: none; border: none; color: var(--text-muted);
     font-size: 12px; cursor: pointer; padding: 0; line-height: 1;
     opacity: 0; transition: opacity 0.1s;
   }
-  .card:hover .card-delete { opacity: 1; }
+  .card:hover .card-delete, .card:focus-within .card-delete { opacity: 1; }
+  @media (hover: none), (pointer: coarse) {
+    .card-delete { opacity: 1; min-width: 32px; min-height: 32px; }
+    select { min-height: 36px; }
+  }
   .card-delete:hover { color: var(--red); }
 </style>
