@@ -2233,6 +2233,7 @@
     "cardTitlePlaceholder": "卡片标题",
     "addCard": "添加卡片",
     "noBoardsHint": "创建第一个项目看板来整理 Issue。",
+    "confirmRemoveCard": "从看板移除这张卡片？关联的问题会保留。",
     "removeCard": "移除卡片",
     "deleteColumn": "删除列",
     "notePlaceholder": "添加备注…",

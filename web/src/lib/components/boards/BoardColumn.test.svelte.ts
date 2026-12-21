@@ -151,6 +151,28 @@ describe('BoardColumn.svelte', () => {
     expect(onRefresh).not.toHaveBeenCalled();
   });
 
+  it('moves without dragging and appends after the destination cards', async () => {
+    const onRefresh = vi.fn();
+    renderColumn({ onRefresh, columns: [
+      { column, cards },
+      { column: { id: 3, name: 'Done' }, cards: [{ id: 20 }] },
+    ] });
+    const select = screen.getByRole('combobox', { name: /Move to.*first task/ });
+    expect(screen.queryByRole('option', { name: 'To Do' })).toBeNull();
+    await fireEvent.change(select, { target: { value: '3' } });
+    expect(boardsMoveCard).toHaveBeenCalledWith('alice', 'demo', 5, 11, { column_id: 3, position: 1 });
+    await waitFor(() => expect(onRefresh).toHaveBeenCalledOnce());
+    expect(select).toHaveValue('');
+  });
+
+  it('leaves the card in place when removal is cancelled', async () => {
+    confirmMock.mockReturnValue(false);
+    renderColumn();
+    await fireEvent.click(screen.getAllByTitle('Remove card')[0]);
+    expect(confirmMock).toHaveBeenCalledOnce();
+    expect(boardsDeleteCard).not.toHaveBeenCalled();
+  });
+
   it('deletes the column after confirmation', async () => {
     boardsDeleteColumn.mockResolvedValue(undefined);
     const onRefresh = vi.fn().mockResolvedValue(undefined);

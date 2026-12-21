@@ -4,7 +4,7 @@
   import { boards } from '$lib/api/client.svelte';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
-  import type { BoardCard as BoardCardType, BoardColumn as BoardColumnType } from '$lib/types/entities';
+  import type { BoardCard as BoardCardType, BoardColumn as BoardColumnType, BoardColumnFull } from '$lib/types/entities';
   import BoardCard from './BoardCard.svelte';
 
 
@@ -15,6 +15,7 @@
     boardId,
     column,
     cards,
+    columns = [],
     onRefresh,
   }: {
     owner: string;
@@ -22,6 +23,7 @@
     boardId: number;
     column: BoardColumnType;
     cards: BoardCardType[];
+    columns?: BoardColumnFull[];
     onRefresh: () => void | Promise<void>;
   } = $props();
 
@@ -55,10 +57,14 @@
     // when a previously moved card returns to its old column.
     if (cards.some((c) => c.id === cardId)) return;
 
+    await moveCard(cardId, { column, cards });
+  }
+
+  async function moveCard(cardId: number, destination: BoardColumnFull) {
     try {
       await boards.moveCard(owner, repo, boardId, cardId, {
-        column_id: column.id,
-        position: cards.length,
+        column_id: destination.column.id,
+        position: destination.cards.length,
       });
       await onRefresh();
     } catch (err) {
@@ -83,6 +89,7 @@
   }
 
   async function handleDeleteCard(cardId: number) {
+    if (!(await confirmDialog({ variant: 'danger', message: t('board.confirmRemoveCard') }))) return;
     try {
       await boards.deleteCard(owner, repo, boardId, cardId);
       await onRefresh();
@@ -119,12 +126,14 @@
     </div>
   </div>
 
-  <div class="column-body" role="listitem">
+  <div class="column-body">
     {#each cards as card (card.id)}
       <BoardCard
         {owner}
         {repo}
         {card}
+        {columns}
+        onMove={moveCard}
         onDelete={handleDeleteCard}
       />
     {/each}

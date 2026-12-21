@@ -33,6 +33,11 @@ describe('BoardCard.svelte', () => {
     expect(screen.getByText('Remember the milk')).toBeInTheDocument();
   });
 
+  it('shows the issue title for a linked card without a note', () => {
+    render(BoardCard, { owner: 'alice', repo: 'demo', card: makeCard({note: null}), onDelete: () => {} });
+    expect(screen.getByText('Bug')).toBeInTheDocument();
+  });
+
   it('omits the issue link for plain note cards (issue = null)', () => {
     render(BoardCard, {
       owner: 'alice',

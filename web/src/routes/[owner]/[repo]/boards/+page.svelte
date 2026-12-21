@@ -166,6 +166,7 @@
           boardId={activeBoard!.board.id}
           {column}
           {cards}
+          columns={activeBoard.columns}
           onRefresh={async () => {
             if (activeBoardId != null) await loadBoard(activeBoardId);
           }}
