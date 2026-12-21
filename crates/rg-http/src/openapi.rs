@@ -30,6 +30,9 @@ pub struct PaginatedRepoResponse {
         // Users
         crate::api::users::register,
         crate::api::users::login,
+        crate::api::device::start,
+        crate::api::device::confirm,
+        crate::api::device::exchange,
         crate::api::users::me,
         crate::api::dashboard::my_work,
         crate::api::dashboard::my_milestones,

@@ -707,7 +707,16 @@ fn build_routes(
     // the brute-force target. `None` (test routers) wires the routes without
     // any limiter — integration tests create dozens of users from 127.0.0.1.
     let registration_routes = Router::new().route("/users/register", post(api::users::register));
+    let grants = axum::Extension(api::device::Grants::default());
     let credential_routes = Router::new()
+        .route(
+            "/oauth/device/code",
+            post(api::device::start).layer(grants.clone()),
+        )
+        .route(
+            "/oauth/device/confirm",
+            post(api::device::confirm).layer(grants.clone()),
+        )
         .route("/users/login", post(api::users::login))
         .route("/users/forgot-password", post(api::users::forgot_password))
         .route("/users/reset-password", post(api::users::reset_password));
@@ -730,6 +739,9 @@ fn build_routes(
     // ── REST API routes ───────────────────────────────────────────────────
     let api_v1 = Router::new()
         .merge(auth_routes)
+        // A legitimate poller must not exhaust the login budget. Each device
+        // has its own enforced polling interval and a high-entropy secret.
+        .route("/oauth/token", post(api::device::exchange).layer(grants))
         // Users
         .route("/users/logout", post(api::users::logout))
         .route("/users/me", get(api::users::me))

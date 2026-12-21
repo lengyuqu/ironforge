@@ -86,6 +86,10 @@ ifg collab task list -R owner/name
 - 在 checkout 内 `ifg` 会从 `origin` 推断 `OWNER/NAME`；在仓库外要传 `-R`。
 - 其他平台的安装方式见 [ifg 仓库](https://github.com/lengyuqu/ifg)。
 
+配套客户端可使用 `ifg auth login --web`。在 `/settings/device` 输入本人终端显示的验证码，并由已登录的真人账户确认。验证码 10 分钟内可兑换一次，服务重启会取消待授权请求。签发的令牌有效期 90 天，具有 `repo` 和 `user` 权限，包含令牌管理，可在「设置 → 访问令牌」撤销。自动化任务建议使用权限受限的 PAT。
+
+`GET /api/v1/repos/{owner}/{name}/commits/{sha}/status?include_ci=true` 会把该仓库同一提交的最新内置流水线与外部检查合并。省略参数时仍只返回外部检查。
+
 ## 快速开始
 
 环境要求：

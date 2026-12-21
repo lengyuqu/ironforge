@@ -1374,6 +1374,12 @@ pub async fn list_commit_statuses(
     }
 }
 
+#[derive(serde::Deserialize)]
+pub struct StatusOptions {
+    #[serde(default)]
+    include_ci: bool,
+}
+
 /// GET /api/v1/repos/:owner/:name/commits/:sha/status
 #[utoipa::path(
     get,
@@ -1383,6 +1389,7 @@ pub async fn list_commit_statuses(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
         ("sha" = String, Path, description = "sha"),
+        ("include_ci" = Option<bool>, Query, description = "Include the latest native pipeline for this exact commit"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
@@ -1393,12 +1400,21 @@ pub async fn get_combined_status(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((owner, name, sha)): Path<(String, String, String)>,
+    axum::extract::Query(options): axum::extract::Query<StatusOptions>,
 ) -> impl IntoResponse {
     if let Err(e) = require_read(&state, &headers, &owner, &name).await {
         return e.into_response();
     }
 
-    match rg_core::repo::service::get_combined_status(&state.db, &owner, &name, &sha).await {
+    match rg_core::repo::service::combined_status_with_ci(
+        &state.db,
+        &owner,
+        &name,
+        &sha,
+        options.include_ci,
+    )
+    .await
+    {
         Ok(combined) => (StatusCode::OK, Json(combined)).into_response(),
         Err(e) => AppError::internal(e.to_string()).into_response(),
     }

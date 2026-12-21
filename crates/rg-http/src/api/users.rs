@@ -601,22 +601,50 @@ pub(crate) async fn issue_token(
     body: CreateTokenRequest,
     for_agent: bool,
 ) -> axum::response::Response {
+    match mint_token(state, user_id, body, for_agent).await {
+        Ok((token, raw_token)) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "id": token.id,
+                "name": token.name,
+                "token": raw_token,
+                "scopes": token.scopes,
+                "repos": token
+                    .repo_allowlist
+                    .as_deref()
+                    .map(rg_core::auth::pat_scope::parse_repo_allowlist),
+                "refs": token
+                    .ref_allowlist
+                    .as_deref()
+                    .map(rg_core::auth::pat_scope::parse_ref_allowlist),
+                "expires_at": token.expires_at,
+                "created_at": token.created_at,
+            })),
+        )
+            .into_response(),
+        Err(e) => e.into_response(),
+    }
+}
+
+pub(super) async fn mint_token(
+    state: &AppState,
+    user_id: i64,
+    body: CreateTokenRequest,
+    for_agent: bool,
+) -> Result<(rg_db::entities::access_token::Model, String), AppError> {
     if body.name.trim().is_empty() {
-        return AppError::bad_request("token name cannot be empty".to_string()).into_response();
+        return Err(AppError::bad_request(
+            "token name cannot be empty".to_string(),
+        ));
     }
     let raw_token = generate_token();
     let token_hash = hash_token(&raw_token);
     let default_scopes = if for_agent { "repo:write" } else { "repo" };
-    let scopes = match rg_core::auth::pat_scope::normalize_scopes(
+    let scopes = rg_core::auth::pat_scope::normalize_scopes(
         body.scopes.as_deref().unwrap_or(default_scopes),
-    ) {
-        Ok(scopes) => scopes,
-        Err(e) => return AppError::from(e).into_response(),
-    };
+    )?;
     if for_agent {
-        if let Err(e) = rg_core::agent::validate_agent_token_scopes(&scopes) {
-            return AppError::from(e).into_response();
-        }
+        rg_core::agent::validate_agent_token_scopes(&scopes)?;
     }
     // A token limited to some repositories is an agent-style token: it may only
     // carry repository scopes, so it can never mint another token or reach the
@@ -625,16 +653,12 @@ pub(crate) async fn issue_token(
         None => None,
         Some(repos) => {
             if scopes.split(',').any(|scope| !scope.starts_with("repo")) {
-                return AppError::bad_request(
+                return Err(AppError::bad_request(
                     "a token limited to repositories may only have repository scopes (repo, repo:write, repo:collab, repo:read)"
                         .to_string(),
-                )
-                .into_response();
+                ));
             }
-            match rg_core::auth::pat_scope::normalize_repo_allowlist(repos) {
-                Ok(json) => Some(json),
-                Err(e) => return AppError::from(e).into_response(),
-            }
+            Some(rg_core::auth::pat_scope::normalize_repo_allowlist(repos)?)
         }
     };
     // A branch limit only means something inside a repository limit, and it keeps
@@ -643,16 +667,12 @@ pub(crate) async fn issue_token(
         None => None,
         Some(refs) => {
             if repo_allowlist.is_none() {
-                return AppError::bad_request(
+                return Err(AppError::bad_request(
                     "refs needs repos: a token limited to branches must also be limited to repositories"
                         .to_string(),
-                )
-                .into_response();
+                ));
             }
-            match rg_core::auth::pat_scope::normalize_ref_allowlist(refs) {
-                Ok(json) => Some(json),
-                Err(e) => return AppError::from(e).into_response(),
-            }
+            Some(rg_core::auth::pat_scope::normalize_ref_allowlist(refs)?)
         }
     };
     let expires_at = body
@@ -673,29 +693,8 @@ pub(crate) async fn issue_token(
         last_used_at: sea_orm::Set(None),
         created_at: sea_orm::Set(now),
     };
-    match rg_db::ops::token_ops::create(&state.db, model).await {
-        Ok(token) => (
-            StatusCode::CREATED,
-            Json(serde_json::json!({
-                "id": token.id,
-                "name": token.name,
-                "token": raw_token,
-                "scopes": token.scopes,
-                "repos": token
-                    .repo_allowlist
-                    .as_deref()
-                    .map(rg_core::auth::pat_scope::parse_repo_allowlist),
-                "refs": token
-                    .ref_allowlist
-                    .as_deref()
-                    .map(rg_core::auth::pat_scope::parse_ref_allowlist),
-                "expires_at": token.expires_at,
-                "created_at": token.created_at,
-            })),
-        )
-            .into_response(),
-        Err(e) => AppError::from(e).into_response(),
-    }
+    let token = rg_db::ops::token_ops::create(&state.db, model).await?;
+    Ok((token, raw_token))
 }
 
 /// DELETE /api/v1/users/tokens/:id

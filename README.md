@@ -86,6 +86,10 @@ ifg collab task list -R owner/name
 - Inside a checkout `ifg` infers `OWNER/NAME` from `origin`; outside, pass `-R`.
 - Other platforms: see the [ifg repository](https://github.com/lengyuqu/ifg) for install options.
 
+With a compatible client, `ifg auth login --web` uses the device authorization flow. Enter the code from your own terminal at `/settings/device`. A signed-in human must approve the request. Each code lasts ten minutes and can be redeemed once. Restarting the server cancels pending authorizations. The issued token lasts 90 days and grants `repo` and `user`, including token management. Revoke it under **Settings → Access Tokens**. Use a restricted PAT for automation.
+
+`GET /api/v1/repos/{owner}/{name}/commits/{sha}/status?include_ci=true` combines external statuses with the latest native pipeline for the same repository and commit. Omitting the parameter preserves external-only results.
+
 ## Quick start
 
 Requirements:
