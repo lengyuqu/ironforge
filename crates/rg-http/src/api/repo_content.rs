@@ -678,6 +678,7 @@ pub(crate) fn delete_branch_error(error: rg_core::repo::branch::DeleteBranchErro
     match error {
         E::InvalidName(message) => AppError::bad_request(message),
         E::NotFound => AppError::not_found("branch not found"),
+        E::Archived => AppError::forbidden("repository is archived"),
         E::DefaultBranch => AppError::conflict_because(
             "DEFAULT_BRANCH",
             false,

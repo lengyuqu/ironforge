@@ -842,6 +842,18 @@ fn build_routes(
             "/repos/{owner}/{name}/template",
             put(api::repos::set_repo_template),
         )
+        .route(
+            "/repos/{owner}/{name}/rename",
+            post(api::repos::rename_repo),
+        )
+        .route(
+            "/repos/{owner}/{name}/archive",
+            post(api::repos::archive_repo),
+        )
+        .route(
+            "/repos/{owner}/{name}/unarchive",
+            post(api::repos::unarchive_repo),
+        )
         // Milestones (before issues to avoid routing conflicts)
         .route(
             "/repos/{owner}/{name}/milestones",
@@ -888,6 +900,34 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/issues/{number}",
             get(api::issues::get_issue).patch(api::issues::update_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/pin",
+            axum::routing::post(api::issues::pin_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/unpin",
+            axum::routing::post(api::issues::unpin_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/lock",
+            axum::routing::post(api::issues::lock_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/unlock",
+            axum::routing::post(api::issues::unlock_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/transfer",
+            axum::routing::post(api::issues::transfer_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/develop",
+            axum::routing::post(api::issues::develop_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/branches",
+            get(api::issues::list_issue_develop),
         )
         .route(
             "/repos/{owner}/{name}/issues/{number}/labels",
@@ -1102,6 +1142,23 @@ fn build_routes(
             post(api::webhooks::redeliver),
         )
         // CI/CD Pipelines
+        // Workflow definitions: what the repository declares, not what ran.
+        .route(
+            "/repos/{owner}/{name}/workflows",
+            get(api::workflows::list_workflows),
+        )
+        .route(
+            "/repos/{owner}/{name}/workflows/{workflow_id}",
+            get(api::workflows::get_workflow),
+        )
+        .route(
+            "/repos/{owner}/{name}/workflows/{workflow_id}/enabled",
+            put(api::workflows::enable_workflow).delete(api::workflows::disable_workflow),
+        )
+        .route(
+            "/repos/{owner}/{name}/workflows/{workflow_id}/dispatches",
+            post(api::workflows::dispatch_workflow),
+        )
         .route(
             "/repos/{owner}/{name}/pipelines",
             get(api::ci::list_pipelines).post(api::ci::trigger_pipeline),
@@ -1435,6 +1492,24 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/actions/secrets/{secret_name}",
             axum::routing::put(api::ci_secrets::put).delete(api::ci_secrets::delete),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/variables",
+            get(api::ci_variables::list),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/variables/{variable_name}",
+            get(api::ci_variables::get)
+                .put(api::ci_variables::put)
+                .delete(api::ci_variables::delete),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/caches",
+            get(api::ci_caches::list),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/caches/{cache_id}",
+            axum::routing::delete(api::ci_caches::delete),
         )
         // Repository archive download
         .route(
@@ -1801,6 +1876,10 @@ fn build_routes(
             get(api::releases::get_release_by_tag),
         )
         .route(
+            "/repos/{owner}/{name}/releases/generate-notes",
+            axum::routing::post(api::releases::generate_release_notes),
+        )
+        .route(
             "/repos/{owner}/{name}/releases/{id}",
             get(api::releases::get_release)
                 .patch(api::releases::update_release)
@@ -1831,6 +1910,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/forks",
             get(api::repos::list_forks_handler),
+        )
+        .route(
+            "/repos/{owner}/{name}/fork/sync",
+            post(api::repos::sync_fork),
         )
         // Transfer
         .route(
@@ -2123,6 +2206,13 @@ fn build_routes(
     let api_v1 = api_v1.layer(axum::middleware::from_fn_with_state(
         state.clone(),
         idempotency::idempotency_middleware,
+    ));
+    // Archived repositories are read-only: refuse REST writes before handlers
+    // (including handlers that only require read permission, such as issue
+    // creation). Runs after PAT translation so the caller is known.
+    let api_v1 = api_v1.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        middleware::archived_repo_guard,
     ));
     // Accept Personal Access Tokens on the REST API by translating them to a
     // Bearer JWT before the (JWT-only) handlers run.
@@ -2792,6 +2882,26 @@ async fn check_git_access(
     actor_id: Option<i64>,
     require_write: bool,
 ) -> Result<(), (StatusCode, [(header::HeaderName, &'static str); 1], String)> {
+    // Archived repositories are read-only. Say so when the caller already has
+    // write permission; a stranger still gets the ordinary denial/401 below.
+    if require_write {
+        if let Ok(Some(repo)) =
+            rg_core::repo::service::find_repo_by_owner_name(db, owner, repo_name).await
+        {
+            if repo.archived
+                && matches!(
+                    rg_core::repo::service::write_permission_repo(db, &repo, actor_id).await,
+                    Ok(true)
+                )
+            {
+                return Err((
+                    StatusCode::FORBIDDEN,
+                    [(header::CONTENT_TYPE, "text/plain")],
+                    "repository is archived".to_string(),
+                ));
+            }
+        }
+    }
     let access = if require_write {
         rg_core::repo::service::can_write(db, owner, repo_name, actor_id).await
     } else {

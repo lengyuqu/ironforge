@@ -31,6 +31,8 @@ mod repo_content_error_semantics_tests;
 mod repo_delete_cleanup_tests;
 #[path = "http_repositories/repo_events_tests.rs"]
 mod repo_events_tests;
+#[path = "http_repositories/repo_lifecycle_tests.rs"]
+mod repo_lifecycle_tests;
 #[path = "http_repositories/repository_ref_management_tests.rs"]
 mod repository_ref_management_tests;
 #[path = "http_repositories/repository_watchers_tests.rs"]

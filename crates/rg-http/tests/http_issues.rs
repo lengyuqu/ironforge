@@ -11,6 +11,8 @@ mod issue_assignee_tests;
 mod issue_reaction_tests;
 #[path = "http_issues/issue_template_tests.rs"]
 mod issue_template_tests;
+#[path = "http_issues/issue_workflow_tests.rs"]
+mod issue_workflow_tests;
 #[path = "http_issues/issues_boards_error_semantics_tests.rs"]
 mod issues_boards_error_semantics_tests;
 #[path = "http_issues/milestone_tests.rs"]

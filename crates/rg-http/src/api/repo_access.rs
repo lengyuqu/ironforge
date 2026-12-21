@@ -93,7 +93,10 @@ pub(crate) async fn require_write(
         .ok_or_else(|| AppError::unauthorized("authentication required"))?;
     let repo = resolve_repo(state, owner, name).await?;
 
-    match rg_core::repo::service::can_write_repo(&state.db, &repo, Some(actor_id)).await {
+    // Check the underlying grant first so a stranger still gets the ordinary
+    // denial; only a caller who could write is told the repository is archived.
+    match rg_core::repo::service::write_permission_repo(&state.db, &repo, Some(actor_id)).await {
+        Ok(true) if repo.archived => Err(AppError::forbidden("repository is archived")),
         Ok(true) => Ok((repo, actor_id)),
         Ok(false) => Err(AppError::forbidden("write access denied")),
         Err(e) => Err(AppError::from(e)),

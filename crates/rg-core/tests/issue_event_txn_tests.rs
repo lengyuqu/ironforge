@@ -293,6 +293,10 @@ async fn an_event_in_a_rolled_back_transaction_is_neither_logged_nor_delivered()
         updated_at: Set(chrono::Utc::now()),
         closed_at: Set(None),
         deleted_at: Set(None),
+        is_pinned: Set(false),
+        is_locked: Set(false),
+        original_repo_id: Set(None),
+        original_number: Set(None),
     }
     .insert(&txn)
     .await

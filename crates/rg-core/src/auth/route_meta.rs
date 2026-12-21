@@ -250,6 +250,25 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/pull_request_template"),
     repo("/repos/{owner}/{name}/issues").open().idem(),
     repo("/repos/{owner}/{name}/issues/{number}").open().idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/pin")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/unpin")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/lock")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/unlock")
+        .open()
+        .idem(),
+    other_repos("/repos/{owner}/{name}/issues/{number}/transfer").open(),
+    repo("/repos/{owner}/{name}/issues/{number}/develop")
+        .checked()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/branches")
+        .open()
+        .idem(),
     repo("/repos/{owner}/{name}/issues/{number}/labels")
         .open()
         .idem(),
@@ -328,6 +347,18 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/hooks/{id}/test").idem(),
     repo("/repos/{owner}/{name}/hooks/{id}/deliveries"),
     repo("/repos/{owner}/{name}/hooks/{id}/deliveries/{delivery_id}/redeliver"),
+    // Workflow definitions. Reads need `repo:read`; enabling, disabling and
+    // dispatching are writes. The workflow id is a repository-relative path,
+    // not a reference to another repository, so `other_repos` stays unset.
+    //
+    // The two writes stay fail-closed for a branch-limited token: the enabled
+    // flag is repository-wide (not a property of one branch), and a dispatch
+    // runs whatever ref it names, which is not the branch the token is limited
+    // to unless the handler checks it — and it does not.
+    repo("/repos/{owner}/{name}/workflows"),
+    repo("/repos/{owner}/{name}/workflows/{workflow_id}"),
+    repo("/repos/{owner}/{name}/workflows/{workflow_id}/enabled"),
+    repo("/repos/{owner}/{name}/workflows/{workflow_id}/dispatches"),
     repo("/repos/{owner}/{name}/pipelines"),
     repo("/repos/{owner}/{name}/pipelines/{id}"),
     repo("/repos/{owner}/{name}/pipelines/{id}/retry"),
@@ -349,6 +380,10 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/actions/retention/expired"),
     repo("/repos/{owner}/{name}/actions/secrets"),
     repo("/repos/{owner}/{name}/actions/secrets/{secret_name}"),
+    repo("/repos/{owner}/{name}/actions/variables"),
+    repo("/repos/{owner}/{name}/actions/variables/{variable_name}"),
+    repo("/repos/{owner}/{name}/actions/caches"),
+    repo("/repos/{owner}/{name}/actions/caches/{cache_id}"),
     repo("/repos/{owner}/{name}/archive/{archive}"),
     repo("/repos/{owner}/{name}/branches/protection").idem(),
     repo("/repos/{owner}/{name}/branches/protection/{id}").idem(),
@@ -396,6 +431,9 @@ pub const ROUTES: &[RouteMeta] = &[
         .checked()
         .idem(),
     repo("/repos/{owner}/{name}/template"),
+    repo("/repos/{owner}/{name}/rename"),
+    repo("/repos/{owner}/{name}/archive"),
+    repo("/repos/{owner}/{name}/unarchive"),
     repo("/repos/templates/available"),
     repo("/repos/{owner}/{name}/mirror"),
     repo("/repos/{owner}/{name}/mirror/sync"),
@@ -459,12 +497,14 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/watch"),
     repo("/repos/{owner}/{name}/releases").idem(),
     repo("/repos/{owner}/{name}/releases/tags/{tag}").idem(),
+    repo("/repos/{owner}/{name}/releases/generate-notes").idem(),
     repo("/repos/{owner}/{name}/releases/{id}").idem(),
     repo("/repos/{owner}/{name}/releases/{id}/pipelines"),
     repo("/repos/{owner}/{name}/releases/{release_id}/assets").idem(),
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}").idem(),
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}/download").idem(),
     other_repos("/repos/{owner}/{name}/fork"),
+    other_repos("/repos/{owner}/{name}/fork/sync"),
     other_repos("/repos/{owner}/{name}/forks"),
     other_repos("/repos/{owner}/{name}/transfer"),
     // Skill registry. Publishing builds from a ref but moves no branch or tag, so

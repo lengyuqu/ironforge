@@ -15,6 +15,8 @@ mod ci_permission_tests;
 mod ci_quota_push_tests;
 #[path = "http_ci/ci_rerun_tests.rs"]
 mod ci_rerun_tests;
+#[path = "http_ci/ci_resources_tests.rs"]
+mod ci_resources_tests;
 #[path = "http_ci/ci_secrets_tag_protection_tests.rs"]
 mod ci_secrets_tag_protection_tests;
 #[path = "http_ci/runner_auth_tests.rs"]

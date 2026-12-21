@@ -50,6 +50,10 @@ pub async fn create_issue(
         updated_at: Set(Utc::now()),
         closed_at: Set(None),
         deleted_at: Set(None),
+        is_pinned: Set(false),
+        is_locked: Set(false),
+        original_repo_id: Set(None),
+        original_number: Set(None),
     };
 
     // FTS sync is handled by database triggers created in the migration chain.

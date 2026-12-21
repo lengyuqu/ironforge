@@ -106,6 +106,7 @@ pub async fn update_branch(
     if pr.head_repo_id.is_some() {
         return Err(UpdateBranchError::ForkUnsupported);
     }
+    crate::repo::service::ensure_repo_writable(db, pr.repo_id).await?;
     if let Some(refusal) = state_gate(pr).state_refusal() {
         return Err(refusal.into());
     }

@@ -927,7 +927,7 @@ pub async fn rerun_job(
 /// error. A `CoreError` the engine raised on purpose (invalid CI config,
 /// concurrency conflict) is recovered from the `anyhow` wrapper so the caller
 /// sees 400/409; anything else is an internal failure.
-fn engine_error(error: anyhow::Error) -> AppError {
+pub(crate) fn engine_error(error: anyhow::Error) -> AppError {
     match error.downcast::<rg_core::error::CoreError>() {
         Ok(core) => AppError::from(core),
         Err(other) => AppError::from(other),

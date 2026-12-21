@@ -60,6 +60,8 @@ pub struct IssueFilters<'a> {
     pub milestone: Option<MilestoneFilter>,
     pub label_ids: &'a [i64],
     pub assignee_id: Option<i64>,
+    /// Filter by issue author user id.
+    pub author_id: Option<i64>,
     pub keyword: Option<&'a str>,
     pub sort: IssueSort,
 }
@@ -162,6 +164,9 @@ pub async fn list_by_repo_filtered(
             ),
         );
     }
+    if let Some(author) = filters.author_id {
+        base = base.filter(issue::Column::AuthorId.eq(author));
+    }
     if let Some(keyword) = filters.keyword {
         let pattern = super::like_pattern(keyword);
         let matches = |column| {
@@ -189,6 +194,7 @@ pub async fn list_by_repo_filtered(
         IssueSort::LeastRecentlyUpdated => (issue::Column::UpdatedAt, Order::Asc),
     };
     let issues = base
+        .order_by_desc(issue::Column::IsPinned)
         .order_by(column, order.clone())
         .order_by(issue::Column::Id, order)
         .offset(offset)
@@ -282,6 +288,10 @@ mod tests {
             updated_at: Set(Utc::now()),
             closed_at: Set(None),
             deleted_at: Set(None),
+            is_pinned: Set(false),
+            is_locked: Set(false),
+            original_repo_id: Set(None),
+            original_number: Set(None),
         };
         create(db, model).await.expect("create test issue")
     }

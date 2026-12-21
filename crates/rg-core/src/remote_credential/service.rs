@@ -592,6 +592,7 @@ mod tests {
             deleted_at: None,
             origin_repo_id: None,
             is_template: false,
+            archived: false,
             topics: None,
             site: None,
             license: None,

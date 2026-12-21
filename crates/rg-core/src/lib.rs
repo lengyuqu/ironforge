@@ -96,6 +96,11 @@ pub fn validate_repo_name(name: &str) -> CoreResult<()> {
             "repository name cannot be empty".into(),
         ));
     }
+    if name == "." || name == ".." {
+        return Err(CoreError::InvalidInput(
+            "repository name cannot be a dot segment".into(),
+        ));
+    }
     if name.len() > 100 {
         return Err(CoreError::InvalidInput(
             "repository name too long (max 100 characters)".into(),

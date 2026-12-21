@@ -509,12 +509,16 @@ impl PipelineRunner {
         } else {
             None
         };
-        let (mut job_environment, secret_values) = self
-            .job_environment(ci_job_token.as_deref(), variables)
-            .await?;
         let job = pipeline_ops::get_job(&self.db, job_id)
             .await?
             .context("job not found while preparing outputs")?;
+        let (mut job_environment, secret_values) = self
+            .job_environment(
+                ci_job_token.as_deref(),
+                variables,
+                job.environment_name.as_deref(),
+            )
+            .await?;
         job_environment
             .extend(pipeline_ops::job_output_environment(&self.db, self.pipeline_id, &job).await?);
         let cache = cache_spec(cache_key, cache_paths, &job_environment)?;
@@ -827,6 +831,7 @@ impl PipelineRunner {
         &self,
         ci_job_token: Option<&str>,
         variables: Option<&str>,
+        environment_name: Option<&str>,
     ) -> Result<(Vec<(String, String)>, Vec<String>)> {
         let pipeline = pipeline_ops::get_pipeline(&self.db, self.pipeline_id)
             .await?
@@ -845,6 +850,23 @@ impl PipelineRunner {
             }
         }
         if self.repo_id > 0 {
+            // Plain repository/environment variables override workflow-level
+            // variables of the same name; environment scope overrides the
+            // repository scope. Secrets are inserted afterwards and override
+            // both, so a secret can never be shadowed by a plain variable.
+            for (name, value) in rg_db::ops::ci_variable_ops::effective_for_job(
+                &self.db,
+                self.repo_id,
+                environment_name,
+            )
+            .await?
+            {
+                if valid_environment_name(&name) && !is_reserved_ci_variable(&name) {
+                    env.insert(name, value);
+                } else {
+                    tracing::warn!(variable = %name, "ignoring invalid or reserved CI variable");
+                }
+            }
             // A draft branch is written by the party whose CI config runs here,
             // and nobody reviews a draft. Injecting the repository's secrets
             // into a job whose script the pusher chose would hand every secret
@@ -1037,11 +1059,12 @@ impl PipelineRunner {
     async fn restore_cache(&self, key: &str) -> Result<()> {
         let archive = self.cache_archive_path(key);
         let key_hash = cache_key_hash(key);
+        let _guard = rg_db::ops::ci_retention_ops::lock_cache_key(self.repo_id, &key_hash).await;
         let policy = rg_db::ops::ci_retention_ops::get_policy(&self.db, self.repo_id).await?;
-        if let Some(entry) =
+        let entry =
             rg_db::ops::ci_retention_ops::find_cache_entry(&self.db, self.repo_id, &key_hash)
-                .await?
-        {
+                .await?;
+        if let Some(entry) = &entry {
             if entry.expires_at <= chrono::Utc::now() {
                 let _ = std::fs::remove_file(&archive);
                 rg_db::ops::ci_retention_ops::delete_cache_entry(&self.db, entry.id).await?;
@@ -1049,6 +1072,10 @@ impl PipelineRunner {
             }
         }
         if !archive.exists() {
+            // Metadata without an archive is stale.
+            if let Some(entry) = &entry {
+                rg_db::ops::ci_retention_ops::delete_cache_entry(&self.db, entry.id).await?;
+            }
             return Ok(());
         }
         let size = std::fs::metadata(&archive)?.len() as i64;
@@ -1069,29 +1096,46 @@ impl PipelineRunner {
 
     async fn save_cache(&self, key: &str, paths: &[String]) -> Result<()> {
         let archive = self.cache_archive_path(key);
+        let key_hash = cache_key_hash(key);
+        let _guard = rg_db::ops::ci_retention_ops::lock_cache_key(self.repo_id, &key_hash).await;
         if let Some(parent) = archive.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let temporary = archive.with_extension("tar.tmp");
-        let file = std::fs::File::create(&temporary)?;
-        let mut builder = tar::Builder::new(file);
-        let workspace = self.workspace_path();
-        for path in paths {
-            let source = workspace.join(path);
-            if source.is_dir() {
-                builder.append_dir_all(path, &source)?;
-            } else if source.is_file() {
-                builder.append_path_with_name(&source, path)?;
+        let temporary = archive.with_extension(format!(
+            "tar.{}.{}.tmp",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or_default()
+        ));
+        let result = (|| -> Result<()> {
+            let file = std::fs::File::create(&temporary)?;
+            let mut builder = tar::Builder::new(file);
+            let workspace = self.workspace_path();
+            for path in paths {
+                let source = workspace.join(path);
+                if source.is_dir() {
+                    builder.append_dir_all(path, &source)?;
+                } else if source.is_file() {
+                    builder.append_path_with_name(&source, path)?;
+                }
             }
+            builder.finish()?;
+            drop(builder);
+            std::fs::rename(&temporary, &archive)?;
+            Ok(())
+        })();
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&temporary);
+            return Err(error);
         }
-        builder.finish()?;
-        std::fs::rename(temporary, &archive)?;
         let size = std::fs::metadata(&archive)?.len() as i64;
         let policy = rg_db::ops::ci_retention_ops::get_policy(&self.db, self.repo_id).await?;
         if let Err(error) = rg_db::ops::ci_retention_ops::upsert_cache_entry(
             &self.db,
             self.repo_id,
-            &cache_key_hash(key),
+            &key_hash,
             archive.to_string_lossy().as_ref(),
             size,
             policy.cache_retention_days,
@@ -1099,6 +1143,12 @@ impl PipelineRunner {
         .await
         {
             let _ = std::fs::remove_file(&archive);
+            let _ = rg_db::ops::ci_retention_ops::delete_cache_entry_by_key(
+                &self.db,
+                self.repo_id,
+                &key_hash,
+            )
+            .await;
             return Err(error);
         }
         Ok(())
@@ -2113,7 +2163,8 @@ mod tests {
         let mut runner = PipelineRunner::new_local_only(db.clone(), &repo_path, draft_pipeline.id);
         runner.set_repo_id(repo.id);
         runner.set_jwt_secret(jwt_secret.into());
-        let (draft_env, draft_secret_values) = runner.job_environment(None, None).await.unwrap();
+        let (draft_env, draft_secret_values) =
+            runner.job_environment(None, None, None).await.unwrap();
         assert!(
             !draft_env.iter().any(|(name, _)| name == "DEPLOY_SECRET"),
             "a draft job must not receive repository secrets: {draft_env:?}"
@@ -2139,7 +2190,8 @@ mod tests {
             PipelineRunner::new_local_only(db.clone(), &repo_path, main_pipeline.id);
         main_runner.set_repo_id(repo.id);
         main_runner.set_jwt_secret(jwt_secret.into());
-        let (main_env, main_secret_values) = main_runner.job_environment(None, None).await.unwrap();
+        let (main_env, main_secret_values) =
+            main_runner.job_environment(None, None, None).await.unwrap();
         assert!(
             main_env
                 .iter()

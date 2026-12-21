@@ -37,6 +37,8 @@ pub enum DeleteBranchError {
         current: String,
         expected: String,
     },
+    /// The repository is archived and read-only.
+    Archived,
     Other(anyhow::Error),
 }
 
@@ -59,6 +61,7 @@ pub fn delete_branch_message(error: &DeleteBranchError) -> String {
         DeleteBranchError::RefAdvanced { current, .. } => {
             format!("the branch is now at {current}")
         }
+        DeleteBranchError::Archived => "the repository is archived".to_string(),
         DeleteBranchError::Other(error) => {
             tracing::warn!(%error, "deleting a branch failed");
             "the branch could not be deleted".to_string()
@@ -101,6 +104,9 @@ pub async fn delete_branch(
     expected_sha: Option<&str>,
     dry_run: bool,
 ) -> Result<DeleteBranchReport, DeleteBranchError> {
+    if repo.archived {
+        return Err(DeleteBranchError::Archived);
+    }
     if !valid_branch_name(branch) {
         return Err(DeleteBranchError::InvalidName(format!(
             "'{branch}' is not a valid branch name"

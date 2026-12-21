@@ -1,6 +1,8 @@
 //! CI/CD business logic and utilities.
 
 pub mod log_write_queue;
+pub mod workflow;
+pub mod workflow_inputs;
 
 use anyhow::Result;
 use sea_orm::DatabaseConnection;
@@ -48,6 +50,32 @@ pub struct ResumePipelineParams<'a> {
     pub external_url: Option<&'a str>,
 }
 
+/// Parameters for dispatching one named workflow by hand.
+///
+/// A dispatch is not a retry and not a plain trigger: it names a workflow
+/// *definition*, carries values for the inputs that definition declares, and
+/// must not run any other workflow that happens to match the same event.
+pub struct DispatchWorkflowParams<'a> {
+    pub db: &'a DatabaseConnection,
+    pub repo_path: &'a Path,
+    pub repo_id: i64,
+    /// Stable id of the workflow (repository-relative path).
+    pub workflow_id: &'a str,
+    pub commit_sha: &'a str,
+    pub ref_name: &'a str,
+    /// Declared inputs, already type-checked by the caller.
+    pub inputs: std::collections::HashMap<String, String>,
+    /// Workflow ids whose stored state is disabled.
+    pub disabled: std::collections::HashSet<String>,
+    pub triggered_by: Option<i64>,
+    pub docker_enabled: bool,
+    pub external_runners: bool,
+    /// See [`TriggerPipelineParams::allow_host_execution`].
+    pub allow_host_execution: bool,
+    pub jwt_secret: Option<&'a str>,
+    pub external_url: Option<&'a str>,
+}
+
 /// Trait for CI pipeline triggering, implemented by `rg-ci`.
 ///
 /// M-14: This trait decouples `rg-http` from `rg-ci`. The HTTP layer
@@ -67,6 +95,24 @@ pub trait CiTrigger: Send + Sync {
         &'a self,
         params: ResumePipelineParams<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+
+    /// Run one named workflow on one ref. Returns the pipeline ID.
+    fn dispatch_workflow<'a>(
+        &'a self,
+        params: DispatchWorkflowParams<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>>;
+
+    /// Read every workflow definition the repository declares at a commit.
+    ///
+    /// Returns the engine's own error type through `anyhow`: a repository that
+    /// cannot be opened is a storage failure, while a file that cannot be
+    /// parsed is reported per definition inside the catalog, not as an error
+    /// for the whole list.
+    fn workflow_catalog(
+        &self,
+        repo_path: &Path,
+        commit_sha: &str,
+    ) -> Result<workflow::WorkflowCatalog>;
 }
 
 /// Check if a repo has any CI config at the given commit.

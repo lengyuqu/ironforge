@@ -1,12 +1,15 @@
 //! Shared HTTP middleware for IronForge.
 
 use axum::body::{to_bytes, Body};
-use axum::extract::{MatchedPath, Request};
+use axum::extract::{MatchedPath, Request, State};
 use axum::http::Method;
 use axum::http::{header, HeaderName, HeaderValue};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Json, Response};
 use std::time::Instant;
+
+use crate::error::AppError;
+use crate::AppState;
 
 /// Per-request unique ID, generated from `X-Request-Id` header or a fresh UUID.
 #[derive(Clone, Debug)]
@@ -240,6 +243,70 @@ pub async fn maintenance_middleware(request: Request, next: Next) -> Response {
                 .headers_mut()
                 .insert(header::RETRY_AFTER, HeaderValue::from_static("300"));
             return response;
+        }
+    }
+    next.run(request).await
+}
+
+/// Refuse every REST write on an archived repository before the handler runs.
+///
+/// Archiving is an independent read-only state, so it must hold for routes
+/// whose handlers only ask for read permission (creating an issue is one).
+/// A small whitelist keeps the administrator's lifecycle operations
+/// (archive/unarchive/rename/transfer/fork source and delete) reachable.
+/// Anonymous callers and callers who cannot read a private repository fall
+/// through to the handler so its ordinary 401/403 answer (and visibility)
+/// stays unchanged.
+pub async fn archived_repo_guard(
+    State(state): State<AppState>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let method = request.method().clone();
+    if !matches!(
+        method,
+        Method::POST | Method::PUT | Method::PATCH | Method::DELETE
+    ) {
+        return next.run(request).await;
+    }
+    let raw_path = request.uri().path();
+    let path = raw_path.strip_prefix("/api/v1").unwrap_or(raw_path);
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    if segments.len() < 3
+        || segments[0] != "repos"
+        || segments[1].is_empty()
+        || segments[2].is_empty()
+        || segments[1] == "templates"
+        || segments[1] == "explore"
+    {
+        return next.run(request).await;
+    }
+    let owner = segments[1];
+    let name = segments[2];
+    let rest = &segments[3..];
+    let allowed = matches!(
+        (method.as_str(), rest),
+        ("DELETE", [])
+            | (
+                "POST",
+                ["fork"] | ["archive"] | ["unarchive"] | ["rename"] | ["transfer"],
+            )
+    );
+    if allowed {
+        return next.run(request).await;
+    }
+    let repo = match rg_core::repo::service::find_repo_by_owner_name(&state.db, owner, name).await {
+        Ok(Some(repo)) if repo.archived => repo,
+        _ => return next.run(request).await,
+    };
+    if let Some(actor_id) = crate::api::auth::extract_user_id(request.headers(), &state.jwt_secret)
+    {
+        if rg_core::repo::service::can_read_repo(&state.db, &repo, Some(actor_id))
+            .await
+            .unwrap_or(false)
+        {
+            return AppError::forbidden("repository is archived; unarchive it before writing")
+                .into_response();
         }
     }
     next.run(request).await

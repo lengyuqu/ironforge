@@ -390,6 +390,74 @@ pub async fn delete_release(
     }
 }
 
+/// Request body for generating release notes (read-only preview).
+#[derive(Deserialize, ToSchema)]
+pub struct GenerateNotesBody {
+    pub tag_name: String,
+    #[serde(default)]
+    pub target_commitish: Option<String>,
+    #[serde(default)]
+    pub previous_tag_name: Option<String>,
+}
+
+/// POST /api/v1/repos/:owner/:name/releases/generate-notes
+///
+/// Generates release notes for `previous..target` without writing anything.
+/// With no previous release the whole history reachable from the target is
+/// listed. Drafts are never used as the previous release; an explicit
+/// `previous_tag_name` must name an existing tag.
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/releases/generate-notes",
+    tag = "Releases",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+    ),
+    request_body(content = serde_json::Value),
+    responses(
+        (status = 200, description = "Generated release notes", body = serde_json::Value),
+        (status = 400, description = "Invalid target or tag", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Write access required", body = serde_json::Value),
+        (status = 404, description = "Repository or tag not found", body = serde_json::Value),
+    ),
+)]
+pub async fn generate_release_notes(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+    Json(body): Json<GenerateNotesBody>,
+) -> impl IntoResponse {
+    let (repo, _user) =
+        match super::repo_access::require_write(&state, &headers, &owner, &name).await {
+            Ok(pair) => pair,
+            Err(error) => return error.into_response(),
+        };
+    if let Err(error) = rg_core::platform::validate_repo_path(&owner) {
+        return AppError::bad_request(error.to_string()).into_response();
+    }
+    if let Err(error) = rg_core::platform::validate_repo_path(&name) {
+        return AppError::bad_request(error.to_string()).into_response();
+    }
+    if body.tag_name.trim().is_empty() {
+        return AppError::bad_request("tag_name cannot be empty").into_response();
+    }
+    let repo_path = state.repo_root.join(format!("{owner}/{name}.git"));
+    let request = rg_core::release::notes::GenerateNotesRequest {
+        repo_id: repo.id,
+        repo_path: &repo_path,
+        tag_name: &body.tag_name,
+        target_commitish: body.target_commitish.as_deref(),
+        default_branch: &repo.default_branch,
+        previous_tag_name: body.previous_tag_name.as_deref(),
+    };
+    match rg_core::release::notes::generate_notes(&state.db, request).await {
+        Ok(notes) => (StatusCode::OK, Json(serde_json::json!(notes))).into_response(),
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
 // ─── Release Assets ────────────────────────────────────────────────────────
 
 /// GET /api/v1/repos/:owner/:name/releases/:release_id/assets
