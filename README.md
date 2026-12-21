@@ -242,16 +242,18 @@ ironforge/
 |---|---|
 | Async runtime | tokio 1 |
 | HTTP | axum 0.8 |
-| SSH | russh 0.65 |
+| SSH | russh 0.66 |
 | Git | gix 0.91 (native production path; mirror sync is the only git-CLI exception) |
-| Database | SeaORM 1.1 over SQLite, PostgreSQL or MySQL |
+| Database | SeaORM 2.0 over SQLite, PostgreSQL or MySQL |
 | Auth | argon2 + JWT (HS256) + LDAP/SSO + TOTP |
-| Frontend | SvelteKit 5 SPA with English and Chinese i18n |
+| Frontend | Svelte 5 + SvelteKit 3 SPA with English and Chinese i18n |
 | MCP | Rust, stdio and streamable HTTP |
 
 ## Status and limitations
 
-Current release: **0.5.3**. See [CHANGELOG.md](CHANGELOG.md) for the version history.
+Current release: **0.6.0**. See [CHANGELOG.md](CHANGELOG.md) for the version history.
+
+Use ifg 0.11.0 for browser authorization, workflow dispatch, board management and commit search.
 
 - **Single instance only.** Multi-instance deployment and rolling upgrades are not supported: the database, repository storage, startup migrations and periodic jobs are not externalised. See [docs/operations.md](docs/operations.md).
 - **Repository permissions are still three-tier** (read / write / admin). Unit-level permissions are designed but not implemented (see [docs/design/authorization.md](docs/design/authorization.md) §9).

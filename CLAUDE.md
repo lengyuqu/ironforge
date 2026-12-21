@@ -1,7 +1,7 @@
 # IronForge — AI 协作上下文
 
 > 所有 AI 工具的统一深度入口。**当前状态以本文件与 `docs/design/` 为准**；实现细节以代码为准。
-> 状态：维护中 ｜ 最后更新：2026-12-01（0.5.3）｜ 来源：仓库代码 / 运行结果
+> 状态：维护中 ｜ 最后更新：2026-12-22（0.6.0）｜ 来源：仓库代码 / 运行结果
 
 ---
 
@@ -12,7 +12,7 @@
 评估新功能先问「是否让 Agent 更省 token、更可控、更可追溯」，而不是「Gitea 有没有」。Gitea 差距清单只作参考，不是目标。
 
 - 阶段：Phase 1~21 全部完成
-- 技术栈：Rust（Axum 0.8 / SeaORM 2.0）+ SvelteKit 5，SQLite / PostgreSQL / MySQL，gix 0.91 + Git CLI gateway（仅测试与 mirror）
+- 技术栈：Rust（Axum 0.8 / SeaORM 2.0）+ Svelte 5 + SvelteKit 3，SQLite / PostgreSQL / MySQL，gix 0.91 + Git CLI gateway（仅测试与 mirror）
 
 ---
 
@@ -73,17 +73,17 @@ cargo test -p <crate>      # 单 crate
 
 ---
 
-## 当前实现（0.5.3）
+## 当前实现（0.6.0）
 
 | 领域 | 模块 | 说明 |
 |---|---|---|
 | Git 协议 | `rg-git` | V1/V2、pkt-line、sideband、gix 原生传输，引用 CAS 与按仓库排序的推送钩子 |
-| SSH | `rg-ssh` | russh 0.65，公钥/密码认证、Deploy Key |
+| SSH | `rg-ssh` | russh 0.66，公钥/密码认证、Deploy Key |
 | HTTP | `rg-http` | Axum 0.8，REST + Git Smart HTTP + OCI + WebSocket + OpenAPI + SPA |
 | 业务 | `rg-core` | auth / repo / issue / pr / wiki / lfs / webhook / review / branch_protection / collaborator / org / notification / email / package_registry / mirror / board / time_tracking / import / audit / search / code_indexer / collaboration |
-| 数据库 | `rg-db` | SeaORM 1.1 + SQLite/PostgreSQL/MySQL，启动自动迁移 |
-| CI | `rg-ci` + `rg-runner` + `rg-ci-isolation` | Pipeline、Docker/外部 Runner、运行时条件与输出、取消和重试、composite action、缓存/矩阵/环境/OIDC/保留、容器加固 |
-| 前端 | `web/` | SvelteKit 5 SPA，中英双语（key 一致性由 `scripts/i18n-key-check.mjs` 校验） |
+| 数据库 | `rg-db` | SeaORM 2.0 + SQLite/PostgreSQL/MySQL，启动自动迁移 |
+| CI | `rg-ci` + `rg-runner` + `rg-ci-isolation` | 工作流发现与手动触发、Pipeline、Docker/外部 Runner、运行时条件与输出、取消和重试、composite action、缓存/矩阵/环境/OIDC/保留、容器加固 |
+| 前端 | `web/` | Svelte 5 + SvelteKit 3 SPA，中英双语（key 一致性由 `scripts/i18n-key-check.mjs` 校验） |
 | MCP | `rg-mcp` | Tools + Resources，stdio 与 streamable HTTP |
 
 细节见 [ARCHITECTURE.md](ARCHITECTURE.md) 与 `docs/design/`。
