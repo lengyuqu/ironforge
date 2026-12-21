@@ -252,13 +252,13 @@ if (ADMIN_TOKEN) {
 
   await expectJson(
     'Backend /admin/audit/logs with admin token should allow',
-    `${API_BASE}/admin/audit/logs?page=0&page_size=1`,
+    `${API_BASE}/admin/audit/logs?page=1&per_page=1`,
     ADMIN_API_TOKEN_INIT,
     (body) => {
       return hasObject(body)
         && Number.isInteger(body.total)
-        && Number.isInteger(body.page)
-        && Number.isInteger(body.page_size)
+        && body.page === 1
+        && body.per_page === 1
         && hasArray(body.logs);
     },
   );
@@ -271,7 +271,8 @@ if (ADMIN_TOKEN) {
       return hasObject(body)
         && typeof body.maintenance_mode === 'boolean'
         && (typeof body.banner_message === 'string' || body.banner_message === null)
-        && ['info', 'warning', 'error'].includes(body.banner_type);
+        && (['info', 'warning', 'error'].includes(body.banner_type)
+          || (body.banner_message === null && body.banner_type === ''));
     },
   );
 

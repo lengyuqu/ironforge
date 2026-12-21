@@ -16,3 +16,9 @@ export function authFormLink(form: '/register' | '/login', url: ReturnUrl): stri
   const destination = authReturnPath(url);
   return destination === '/dashboard' ? form : form + '?redirect=' + encodeURIComponent(destination);
 }
+
+// Route guards must agree on the destination, even if the layout and page
+// both notice a missing session during the same render.
+export function loginLink(url: Pick<URL, 'pathname' | 'search' | 'hash'>): string {
+  return '/login?redirect=' + encodeURIComponent(url.pathname + url.search + url.hash);
+}

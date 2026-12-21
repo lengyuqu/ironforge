@@ -205,47 +205,45 @@ async function openTab(url) {
   return { id: target.id, ...session };
 }
 
-async function currentPath(tab) {
+async function currentPath(tab, requireAdmin) {
   const loc = await tab.send('Runtime.evaluate', {
-    expression: 'window.location.pathname',
+    // The initial URL matches the request even before the SPA checks the
+    // session. Do not pass until the authenticated UI has actually mounted.
+    expression: requireAdmin
+      ? "document.querySelector('.user-menu-container') && document.querySelector('.admin-layout') ? location.pathname : ''"
+      : 'window.location.pathname',
     returnByValue: true,
   });
   return normalizePath(loc?.result?.value || '');
 }
 
-async function waitForPath(tab, predicate) {
+async function waitForPath(tab, requireAdmin, predicate) {
   const deadline = Date.now() + WAIT_MS;
-  let path = await currentPath(tab);
+  let path = await currentPath(tab, requireAdmin);
   while (Date.now() < deadline) {
     if (predicate(path)) return path;
     await sleep(100);
-    path = await currentPath(tab);
+    path = await currentPath(tab, requireAdmin);
   }
   return path;
 }
 
 async function checkAdminRoute(route, hasToken) {
   const routeName = hasToken ? 'authenticated' : 'unauthenticated';
-  const tab = await openTab(`${FRONTEND_URL}/login`);
+  const tab = await openTab('about:blank');
 
   try {
-    // Ensure origin is loaded first so localStorage is writeable without
-    // triggering unrelated logged-out dashboard API calls.
-    await tab.send('Page.navigate', { url: `${FRONTEND_URL}/login` });
-    await tab.waitForLoad();
-    await sleep(300);
-
     if (hasToken) {
-      await tab.send('Runtime.evaluate', {
-        expression: `window.localStorage.setItem('ironforge_token', ${JSON.stringify(ADMIN_TOKEN)});`,
-        awaitPromise: true,
+      const { success } = await tab.send('Network.setCookie', {
+        url: FRONTEND_URL, name: 'ironforge_token', value: ADMIN_TOKEN,
+        path: '/', httpOnly: true, sameSite: 'Lax', secure: FRONTEND_URL.startsWith('https:'),
       });
-      await sleep(200);
+      if (!success) throw new Error('Could not set the admin session cookie');
     }
-
+    const loaded = tab.waitForLoad();
     await tab.send('Page.navigate', { url: `${FRONTEND_URL}${route}` });
-    await tab.waitForLoad();
-    const pathNormalized = await waitForPath(tab, (path) => {
+    await loaded;
+    const pathNormalized = await waitForPath(tab, hasToken, (path) => {
       if (hasToken) return path === normalizePath(route);
       return path === '/login' || path.startsWith('/login');
     });

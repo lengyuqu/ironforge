@@ -3,7 +3,6 @@
   import SuccessBanner from '$lib/components/SuccessBanner.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
-  import { goto } from '$app/navigation';
   import { isAuthReady, isLoggedIn } from '$lib/stores/auth.svelte';
   import { mfa, type MfaBackupStatus, type MfaSetupResponse } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
@@ -25,11 +24,7 @@
   let newBackupCodes = $state<string[]>([]);
 
   $effect(() => {
-    if (!isAuthReady()) return;
-    if (!isLoggedIn()) {
-      goto('/login');
-      return;
-    }
+    if (!isAuthReady() || !isLoggedIn()) return;
     void loadSecurity();
   });
 

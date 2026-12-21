@@ -3,7 +3,6 @@
   import SuccessBanner from '$lib/components/SuccessBanner.svelte';
   import EmptyState from '$lib/components/EmptyState.svelte';
   import { confirmDialog } from '$lib/components/confirm.svelte';
-  import { goto } from '$app/navigation';
   import { sshKeys, type SshKey } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
@@ -21,11 +20,7 @@
   let publicKey = $state('');
 
   $effect(() => {
-    if (!isAuthReady()) return;
-    if (!isLoggedIn()) {
-      goto('/login');
-      return;
-    }
+    if (!isAuthReady() || !isLoggedIn()) return;
     void loadKeys();
   });
 

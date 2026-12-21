@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loginLink } from '$lib/utils/authReturn';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { isAuthReady, isLoggedIn, isAdmin } from '$lib/stores/auth.svelte';
@@ -16,7 +17,7 @@
   $effect(() => {
     if (!isAuthReady()) return;
     if (!isLoggedIn()) {
-      goto('/login');
+      goto(loginLink(page.url));
       return;
     }
     if (!isAdmin()) {
@@ -41,6 +42,7 @@
   ]);
 </script>
 
+{#if isAuthReady() && isLoggedIn() && isAdmin()}
 <div class="page-container">
   <div class="admin-layout">
     <aside class="sidebar">
@@ -64,6 +66,8 @@
     </div>
   </div>
 </div>
+
+{/if}
 
 <style>
   .admin-layout {

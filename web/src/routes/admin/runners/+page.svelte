@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loginLink } from '$lib/utils/authReturn';
   // Admin runners page — orchestration layer: auth guard, list loading
   // and pagination. Registration (with token banner) and delete
   // confirmation are handled by the self-contained components.
@@ -32,7 +33,7 @@
   $effect(() => {
     if (!isAuthReady()) return;
     if (!isLoggedIn()) {
-      goto('/login');
+      goto(loginLink(page.url));
       return;
     }
     if (!isAdmin()) {

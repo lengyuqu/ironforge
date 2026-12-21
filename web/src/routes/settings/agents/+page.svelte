@@ -1,7 +1,6 @@
 <script lang="ts">
   import { toErrorMessage } from '$lib/utils/error';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import { goto } from '$app/navigation';
   import { agents, type AgentInfo } from '$lib/api/client.svelte';
   import { isAuthReady, isLoggedIn } from '$lib/stores/auth.svelte';
   import AgentCreateForm from '$lib/components/settings/AgentCreateForm.svelte';
@@ -19,11 +18,7 @@
   let tokenAgent = $state<AgentInfo | null>(null);
 
   $effect(() => {
-    if (!isAuthReady()) return;
-    if (!isLoggedIn()) {
-      goto('/login');
-      return;
-    }
+    if (!isAuthReady() || !isLoggedIn()) return;
     void loadAgents();
   });
 

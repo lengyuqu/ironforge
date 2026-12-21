@@ -69,10 +69,11 @@ describe('/admin/audit/+page.svelte', () => {
   });
 
   it('redirects unauthenticated users to /login and non-admin users to /dashboard', () => {
+    currentUrl = new URL('http://localhost/admin/audit?page=2#events');
     authFlags.loggedIn = false;
     authFlags.admin = false;
     render(Page);
-    expect(gotoMock).toHaveBeenCalledWith('/login');
+    expect(gotoMock).toHaveBeenCalledWith('/login?redirect=%2Fadmin%2Faudit%3Fpage%3D2%23events');
     expect(listAuditLogsMock).not.toHaveBeenCalled();
 
     gotoMock.mockReset();
