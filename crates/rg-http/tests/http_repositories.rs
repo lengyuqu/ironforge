@@ -37,6 +37,14 @@ mod repo_lifecycle_tests;
 mod repository_ref_management_tests;
 #[path = "http_repositories/repository_watchers_tests.rs"]
 mod repository_watchers_tests;
+#[path = "http_repositories/search_commit_tests.rs"]
+mod search_commit_tests;
+#[path = "http_repositories/search_filters_tests.rs"]
+mod search_filters_tests;
+#[path = "http_repositories/search_paging_tests.rs"]
+mod search_paging_tests;
+#[path = "http_repositories/search_pat_tests.rs"]
+mod search_pat_tests;
 #[path = "http_repositories/search_privacy_tests.rs"]
 mod search_privacy_tests;
 

@@ -2163,6 +2163,10 @@ fn build_routes(
         )
         // Global Search
         .route("/search", get(api::search::search))
+        .route(
+            "/repos/{owner}/{name}/search/commits",
+            get(api::search_commits::search_commits),
+        )
         // External CI/CD Webhook
         .route(
             "/repos/{owner}/{name}/webhooks/external/ci",

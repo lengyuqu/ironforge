@@ -575,6 +575,7 @@ pub const ROUTES: &[RouteMeta] = &[
     admin("/admin/hooks/{kind}/{id}/deliveries/{delivery_id}/redeliver"),
     admin("/admin/settings"),
     repo("/search"),
+    repo("/repos/{owner}/{name}/search/commits"),
     repo("/repos/{owner}/{name}/webhooks/external/ci"),
     repo("/ai/repos/{owner}/{name}/summary"),
     repo("/ai/repos/{owner}/{name}/issues"),

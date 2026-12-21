@@ -1,0 +1,242 @@
+//! Commit search inside one repository (`GET /repos/{owner}/{name}/search/commits`).
+//!
+//! Commit search is repository-scoped on purpose: there is no cross-repository
+//! commit index, and building one by walking every private repository is
+//! exactly the shape the platform forbids. A caller names one repository, one
+//! ref, and gets that ref's history filtered by the same qualifiers the other
+//! search types take (`author:`, `created:`, `sort:`, `order:`, `path:`).
+//!
+//! The walk is bounded: it reads at most [`MAX_WALK`] commits and returns at
+//! most [`MAX_LIMIT`] rows, reporting `truncated` when the bound cut the
+//! history short. A silently short answer would look like "no more matches".
+
+use axum::{
+    extract::{Path, Query, State},
+    http::HeaderMap,
+    Json,
+};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::api::repo_access;
+use crate::api::repo_content::existing_repo_path;
+use crate::error::AppError;
+use crate::AppState;
+
+use rg_core::search::commit_search::CommitQuery;
+use rg_core::search::filters::{Order, SearchFilters};
+
+/// Most commits one request will walk before giving up.
+pub const MAX_WALK: usize = 2_000;
+/// Most commits one page may return.
+pub const MAX_LIMIT: u64 = 100;
+/// Rows returned when `limit` is not given.
+pub const DEFAULT_LIMIT: u64 = 20;
+
+#[derive(Debug, Deserialize)]
+pub struct CommitSearchQuery {
+    /// Free text plus qualifiers; the text matches the commit subject.
+    #[serde(default)]
+    pub q: Option<String>,
+    /// Branch, tag or commit SHA (default: the repository's default branch).
+    #[serde(default)]
+    pub r#ref: Option<String>,
+    /// Only commits touching this repository-relative path.
+    #[serde(default)]
+    pub path: Option<String>,
+    /// Max rows (default 20, max 100).
+    #[serde(default)]
+    pub limit: Option<u64>,
+    /// Rows to skip (default 0).
+    #[serde(default)]
+    pub offset: Option<u64>,
+    /// Author filter: name or email substring (same as `author:`).
+    #[serde(default)]
+    pub author: Option<String>,
+    /// Sort key: created or updated (both are the author date here).
+    #[serde(default)]
+    pub sort: Option<String>,
+    /// Sort direction: asc or desc (default desc, newest first).
+    #[serde(default)]
+    pub order: Option<String>,
+}
+
+/// One matching commit.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CommitSearchHit {
+    pub sha: String,
+    /// First line of the commit message.
+    pub message: String,
+    pub author: String,
+    pub author_email: String,
+    /// Author date, RFC 3339.
+    pub date: String,
+    pub parents: Vec<String>,
+}
+
+/// The commit search answer.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct CommitSearchPage {
+    /// The ref the walk started from, as it was resolved.
+    pub r#ref: String,
+    /// The commit that ref points at.
+    pub commit_sha: String,
+    pub commits: Vec<CommitSearchHit>,
+    /// Matches across the whole walk, not just this page.
+    pub total: u64,
+    pub limit: u64,
+    pub offset: u64,
+    /// The walk hit [`MAX_WALK`] before the history ended, so `total` is a
+    /// lower bound.
+    pub truncated: bool,
+}
+
+/// GET /api/v1/repos/{owner}/{name}/search/commits
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/search/commits",
+    tag = "Repository Content",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+        ("q" = Option<String>, Query, description = "Text matched against the commit subject, plus qualifiers (author:, created:, sort:, order:)"),
+        ("ref" = Option<String>, Query, description = "Branch, tag or commit SHA (default: the default branch)"),
+        ("path" = Option<String>, Query, description = "Only commits touching this repository-relative path"),
+        ("limit" = Option<u64>, Query, description = "Max rows (default 20, max 100)"),
+        ("offset" = Option<u64>, Query, description = "Rows to skip (default 0)"),
+    ),
+    responses(
+        (status = 200, description = "Matching commits, newest first unless sort says otherwise", body = CommitSearchPage),
+        (status = 400, description = "Invalid qualifier or path", body = serde_json::Value),
+        (status = 401, description = "Authentication required", body = serde_json::Value),
+        (status = 404, description = "Repository or ref not found", body = serde_json::Value),
+    ),
+)]
+pub async fn search_commits(
+    State(state): State<AppState>,
+    Path((owner, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    Query(params): Query<CommitSearchQuery>,
+) -> Result<Json<CommitSearchPage>, AppError> {
+    let repo = repo_access::require_read(&state, &headers, &owner, &name).await?;
+    let repo_path = existing_repo_path(&state, &owner, &name)?;
+
+    let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
+    let offset = params.offset.unwrap_or(0);
+    let raw = params.q.clone().unwrap_or_default();
+    let mut filters = SearchFilters::parse(&raw, rg_core::search::filters::Kind::Commits)
+        .map_err(|error| AppError::bad_request(error.0))?;
+    // `path:` is a qualifier in `q` as well as a parameter; the parameter is
+    // the explicit form and wins when the qualifier is absent.
+    if filters.path.is_none() {
+        filters.path = params.path.clone();
+    } else if params.path.is_some() && filters.path != params.path {
+        return Err(AppError::bad_request(
+            "the path parameter conflicts with the path: qualifier",
+        ));
+    }
+    if let Some(path) = &filters.path {
+        if path.split('/').any(|part| part == ".." || part == ".") {
+            return Err(AppError::bad_request("invalid path"));
+        }
+    }
+    // The explicit parameters spell the same filters as the qualifiers; a
+    // disagreement is reported rather than silently resolved.
+    if let Some(author) = &params.author {
+        match &filters.author {
+            Some(existing) if existing != author => {
+                return Err(AppError::bad_request(
+                    "the author parameter conflicts with the author: qualifier",
+                ))
+            }
+            _ => filters.author = Some(author.clone()),
+        }
+    }
+    if let Some(sort) = &params.sort {
+        if filters.sort.is_none() {
+            filters.sort = parse_sort(sort)?;
+        }
+    }
+    if let Some(order) = &params.order {
+        if filters.order.is_none() {
+            filters.order = Some(parse_order(order)?);
+        }
+    }
+
+    let requested_ref = params
+        .r#ref
+        .clone()
+        .unwrap_or_else(|| format!("refs/heads/{}", repo.default_branch));
+    let query = CommitQuery {
+        git_ref: requested_ref,
+        path: filters.path.clone(),
+        text: filters.query.clone(),
+        author: filters.author.clone(),
+        created: filters.created.clone(),
+        sort: filters.sort,
+        order: filters.order.unwrap_or(Order::Desc),
+        limit,
+        offset,
+    };
+
+    // The walk is git work over potentially many commits: keep it off the
+    // async workers.
+    let page = crate::api::repo_content::run_blocking(move || {
+        rg_core::search::commit_search::search_commits(&repo_path, &query)
+    })
+    .await
+    .map_err(AppError::from)?;
+
+    Ok(Json(CommitSearchPage {
+        r#ref: page.git_ref,
+        commit_sha: page.commit_sha,
+        commits: page
+            .commits
+            .into_iter()
+            .map(|hit| CommitSearchHit {
+                sha: hit.sha,
+                message: hit.message,
+                author: hit.author,
+                author_email: hit.author_email,
+                date: hit.date,
+                parents: hit.parents,
+            })
+            .collect(),
+        total: page.total,
+        limit,
+        offset,
+        truncated: page.truncated,
+    }))
+}
+
+/// Parse a sort key through the qualifier parser, so the accepted values
+/// cannot drift from `sort:`.
+fn parse_sort(raw: &str) -> Result<Option<rg_core::search::filters::SortKey>, AppError> {
+    SearchFilters::parse(
+        &format!("sort:{raw}"),
+        rg_core::search::filters::Kind::Commits,
+    )
+    .map(|filters| filters.sort)
+    .map_err(|error| AppError::bad_request(error.0))
+}
+
+/// Parse a sort direction through the qualifier parser.
+fn parse_order(raw: &str) -> Result<Order, AppError> {
+    SearchFilters::parse(
+        &format!("order:{raw}"),
+        rg_core::search::filters::Kind::Commits,
+    )
+    .map(|filters| filters.order.unwrap_or(Order::Desc))
+    .map_err(|error| AppError::bad_request(error.0))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MAX_LIMIT, MAX_WALK};
+
+    #[test]
+    fn bounds_are_documented_and_sane() {
+        assert_eq!(MAX_LIMIT, 100);
+        assert!(MAX_WALK as u64 > MAX_LIMIT);
+    }
+}
