@@ -1258,6 +1258,7 @@ async fn try_auto_merge_pinned(
     expected_head: Option<&str>,
 ) -> CoreResult<AutoMergeOutcome> {
     let pr = get_pr(db, owner, repo_name, number).await?;
+    crate::repo::service::ensure_repo_writable(db, pr.repo_id).await?;
     let evaluated_head = expected_head
         .map(str::to_string)
         .or_else(|| pr.head_sha.clone());
@@ -1474,6 +1475,9 @@ pub async fn merge_pr_expecting_head(
     expected_head: Option<&str>,
 ) -> Result<MergeResult, MergeError> {
     let mut pr = get_pr(db, owner, repo_name, number).await?;
+    crate::repo::service::ensure_repo_writable(db, pr.repo_id)
+        .await
+        .map_err(MergeError::Core)?;
 
     if pr.state == "merging"
         && pull_request_ops::recover_stale_merge_claim(

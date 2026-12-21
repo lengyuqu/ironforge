@@ -60,6 +60,8 @@ pub async fn pick_commit(
         }
     }
 
+    crate::repo::service::ensure_repo_writable(db, repo_id).await?;
+
     // Same verdict as the other REST commit paths: a pick must not be the way
     // around `require_pr` / `require_signed_commits`.
     crate::branch_protection::service::check_direct_commit_allowed(

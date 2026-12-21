@@ -904,11 +904,20 @@ async fn authorize_git_service(
                 rg_core::repo::service::can_read_repo(db, &repo, Some(*actor_id)).await?
             }
             "git-receive-pack" => {
-                rg_core::repo::service::can_write_repo(db, &repo, Some(*actor_id)).await?
+                let permitted =
+                    rg_core::repo::service::write_permission_repo(db, &repo, Some(*actor_id))
+                        .await?;
+                if permitted && repo.archived {
+                    anyhow::bail!("repository is archived");
+                }
+                permitted
             }
             _ => false,
         },
         AuthenticatedIdentity::DeployKey { repo_id, read_only } => {
+            if service == "git-receive-pack" && repo.archived {
+                anyhow::bail!("repository is archived");
+            }
             deploy_key_allows(*repo_id, *read_only, repo.id, service)
         }
     };
@@ -951,7 +960,10 @@ async fn start_server(config: SshServerConfig, post_push: Option<PostPushHook>) 
 
 #[cfg(test)]
 mod tests {
-    use super::{deploy_key_allows, parse_git_command, parse_repo_owner_name};
+    use super::{
+        authorize_git_service, deploy_key_allows, parse_git_command, parse_repo_owner_name,
+        AuthenticatedIdentity,
+    };
 
     #[test]
     fn parses_git_command_with_quoted_repo_path() {
@@ -980,6 +992,91 @@ mod tests {
     #[test]
     fn rejects_nested_repo_paths_for_db_permission_lookup() {
         assert!(parse_repo_owner_name("alice/team/project").is_err());
+    }
+
+    #[tokio::test]
+    async fn archived_repository_refuses_ssh_push_but_allows_fetch() {
+        use sea_orm::{Database, Set};
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        // SQLite in-memory foreign keys are off by default; migrations run cleanly.
+        rg_db::run_migrations(&db).await.unwrap();
+        let user = rg_db::ops::user_ops::create_user(
+            &db,
+            "ssharch",
+            "ssharch@example.com",
+            "unused",
+            "SSH Archive",
+        )
+        .await
+        .unwrap();
+        let now = chrono::Utc::now();
+        let repo = rg_db::ops::repo_ops::create(
+            &db,
+            rg_db::entities::repository::ActiveModel {
+                owner_id: Set(user.id),
+                name: Set("proj".to_string()),
+                is_private: Set(false),
+                default_branch: Set("main".to_string()),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        assert!(authorize_git_service(
+            &db,
+            "git-receive-pack",
+            "ssharch/proj.git",
+            Some(&AuthenticatedIdentity::User(user.id)),
+        )
+        .await
+        .is_ok());
+
+        rg_core::repo::service::archive_repo(&db, repo.id, true)
+            .await
+            .unwrap();
+        let err = authorize_git_service(
+            &db,
+            "git-receive-pack",
+            "ssharch/proj.git",
+            Some(&AuthenticatedIdentity::User(user.id)),
+        )
+        .await
+        .expect_err("archived repo must refuse pushes");
+        assert!(err.to_string().contains("archived"), "{err}");
+        assert!(authorize_git_service(
+            &db,
+            "git-upload-pack",
+            "ssharch/proj.git",
+            Some(&AuthenticatedIdentity::User(user.id)),
+        )
+        .await
+        .is_ok());
+        let deploy_err = authorize_git_service(
+            &db,
+            "git-receive-pack",
+            "ssharch/proj.git",
+            Some(&AuthenticatedIdentity::DeployKey {
+                repo_id: repo.id,
+                read_only: false,
+            }),
+        )
+        .await
+        .expect_err("archived repo must refuse deploy-key pushes too");
+        assert!(deploy_err.to_string().contains("archived"), "{deploy_err}");
+
+        rg_core::repo::service::archive_repo(&db, repo.id, false)
+            .await
+            .unwrap();
+        assert!(authorize_git_service(
+            &db,
+            "git-receive-pack",
+            "ssharch/proj.git",
+            Some(&AuthenticatedIdentity::User(user.id)),
+        )
+        .await
+        .is_ok());
     }
 
     #[test]
