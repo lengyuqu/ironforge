@@ -1073,3 +1073,54 @@ async fn git_http_respects_archive_and_follows_rename() {
     git_ok(&["commit", "-m", "two"], Some(path));
     git_ok(&["push", &new_remote, "HEAD:main"], Some(path));
 }
+
+/// Archive protection must also cover changes initiated at a different
+/// repository's URL, which cannot be rejected by the destination's middleware.
+#[tokio::test]
+async fn archive_blocks_incoming_issue_transfers_and_ci_configuration() {
+    let (base, _, _) = spawn_test_app_with_root().await;
+    let user = "archive_integration";
+    let (owner, _) = register_full(&base, user, "archive_integration@example.test").await;
+    create_repo(&base, &owner, "source").await;
+    let destination = create_repo(&base, &owner, "destination").await;
+    let (issue_id, number) = common::create_issue(&base, &owner, user, "source", "Move me").await;
+    let client = reqwest::Client::new();
+    let repos = format!("{base}/api/v1/repos/{user}");
+    let change_state = |action: &str| {
+        client
+            .post(format!("{repos}/destination/{action}"))
+            .bearer_auth(&owner)
+    };
+    let transfer = || {
+        client
+            .post(format!("{repos}/source/issues/{number}/transfer"))
+            .bearer_auth(&owner)
+            .json(&json!({"new_owner": user, "repo_name": "destination"}))
+    };
+    let configure = || {
+        client
+            .put(format!("{repos}/destination/actions/variables/MODE"))
+            .bearer_auth(&owner)
+            .json(&json!({"value":"ci"}))
+    };
+
+    assert_eq!(change_state("archive").send().await.unwrap().status(), 200);
+    assert_eq!(transfer().send().await.unwrap().status(), 403);
+    assert_eq!(configure().send().await.unwrap().status(), 403);
+    assert_eq!(
+        change_state("unarchive").send().await.unwrap().status(),
+        200
+    );
+    let moved = transfer()
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(moved["repo_id"], destination);
+    assert_eq!(moved["id"], issue_id);
+    assert!(configure().send().await.unwrap().status().is_success());
+}
