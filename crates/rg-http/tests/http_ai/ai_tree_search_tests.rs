@@ -363,3 +363,100 @@ async fn code_search_paginates_and_reports_the_total() {
     seen.dedup();
     assert_eq!(seen.len(), 5, "pages must not overlap or skip: {seen:?}");
 }
+
+#[tokio::test]
+async fn code_filters_precede_paging_and_explicit_git_refs_use_their_own_tree() {
+    let env = env("code-scope").await;
+    push_files(
+        &env.bare,
+        &[
+            ("a.py", "needle = 1\n"),
+            ("src dir/m.rs", "pub fn needle() {}\n"),
+            ("src dir/n.rs", "pub fn needle() {}\n"),
+            ("src dir2/m.rs", "pub fn needle() {}\n"),
+        ],
+    );
+    let api = format!("{}/api/v1/ai/repos/tree_owner/code-scope", env.base);
+    let client = reqwest::Client::new();
+    client
+        .post(format!("{api}/index"))
+        .bearer_auth(&env.token)
+        .json(&serde_json::json!({}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let search = |q: &str| {
+        client
+            .get(format!("{api}/search/code?{q}"))
+            .bearer_auth(&env.token)
+    };
+    let filtered = search("q=needle&path=src%20dir&filename=m.rs&language=rust&limit=1")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(filtered.headers()["x-total-count"], "1");
+    let hits = filtered.json::<serde_json::Value>().await.unwrap();
+    assert_eq!(hits[0]["file_path"], "src dir/m.rs");
+
+    let work = tempfile::tempdir().unwrap();
+    git(
+        &["clone", "-b", "main", &env.bare.to_string_lossy(), "."],
+        Some(work.path()),
+    );
+    git(&["checkout", "-b", "topic"], Some(work.path()));
+    std::fs::write(work.path().join("only.rs"), "pub fn branchonly() {}\n").unwrap();
+    git(&["add", "only.rs"], Some(work.path()));
+    git(
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "topic",
+        ],
+        Some(work.path()),
+    );
+    git(&["push", "origin", "topic"], Some(work.path()));
+    let hits = search("q=branchonly&ref=topic&source=git&language=Rust")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(hits[0]["file_path"], "only.rs");
+    for q in [
+        "q=branchonly&ref=main&source=git",
+        "q=branchonly",
+        "q=needle&language=java",
+    ] {
+        assert_eq!(
+            search(q)
+                .send()
+                .await
+                .unwrap()
+                .error_for_status()
+                .unwrap()
+                .json::<serde_json::Value>()
+                .await
+                .unwrap(),
+            serde_json::json!([])
+        );
+    }
+    assert_eq!(
+        search("q=needle&ref=missing&source=git")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+}
