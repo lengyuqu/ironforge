@@ -30,23 +30,7 @@ fn response(secret: rg_db::entities::ci_secret::Model) -> SecretResponse {
 }
 
 pub(crate) fn valid_secret_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    matches!(chars.next(), Some('_' | 'A'..='Z'))
-        && chars.all(|ch| matches!(ch, '_' | 'A'..='Z' | '0'..='9'))
-        && name.len() <= 100
-        && !matches!(
-            name,
-            "CI" | "IRONFORGE"
-                | "CI_PIPELINE_ID"
-                | "CI_COMMIT_SHA"
-                | "CI_SHA"
-                | "CI_REF"
-                | "CI_EVENT"
-                | "CI_JOB_TOKEN"
-                | "CI_OIDC_TOKEN_URL"
-                | "HOME"
-                | "PATH"
-        )
+    super::ci_names::valid_ci_name(name)
 }
 
 #[utoipa::path(get, path = "/repos/{owner}/{name}/actions/secrets", tag = "CI/CD", params(("owner" = String, Path), ("name" = String, Path)), responses((status = 200, body = [SecretResponse]), (status = 403, body = serde_json::Value)))]

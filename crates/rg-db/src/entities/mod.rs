@@ -17,6 +17,7 @@ pub mod ci_environment;
 pub mod ci_environment_approval;
 pub mod ci_retention_policy;
 pub mod ci_secret;
+pub mod ci_variable;
 pub mod collab_answer;
 pub mod collab_completion_condition_set;
 pub mod collab_completion_confirmation;
