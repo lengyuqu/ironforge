@@ -8,13 +8,11 @@
     owner,
     repo,
     card,
-    onDragStart,
     onDelete,
   }: {
     owner: string;
     repo: string;
     card: BoardCardType;
-    onDragStart: (cardId: number, e: DragEvent) => void;
     onDelete: (cardId: number) => void;
   } = $props();
 
@@ -22,7 +20,6 @@
     // Card id travels with the drag payload; drop targets read it via dataTransfer.
     e.dataTransfer?.setData('text/plain', String(card.id));
     if (e.dataTransfer) e.dataTransfer.effectAllowed = 'move';
-    onDragStart(card.id, e);
   }
 </script>
 

@@ -26,7 +26,6 @@ describe('BoardCard.svelte', () => {
       owner: 'alice',
       repo: 'demo',
       card: makeCard(),
-      onDragStart: () => {},
       onDelete: () => {},
     });
 
@@ -39,7 +38,6 @@ describe('BoardCard.svelte', () => {
       owner: 'alice',
       repo: 'demo',
       card: makeCard({ issue: null, issue_id: null }),
-      onDragStart: () => {},
       onDelete: () => {},
     });
 
@@ -48,21 +46,20 @@ describe('BoardCard.svelte', () => {
     expect(document.querySelector('.card')).toBeInTheDocument();
   });
 
-  it('delegates deletion and drag start to the parent with the card id', () => {
-    const onDragStart = vi.fn();
+  it('delegates deletion and transfers the card id on drag', () => {
     const onDelete = vi.fn();
     render(BoardCard, {
       owner: 'alice',
       repo: 'demo',
       card: makeCard(),
-      onDragStart,
       onDelete,
     });
 
     fireEvent.click(screen.getByTitle('Remove card'));
     expect(onDelete).toHaveBeenCalledWith(42);
 
-    fireEvent.dragStart(document.querySelector('.card') as HTMLElement);
-    expect(onDragStart).toHaveBeenCalledWith(42, expect.anything());
+    const setData = vi.fn();
+    fireEvent.dragStart(document.querySelector('.card') as HTMLElement, { dataTransfer: { setData } });
+    expect(setData).toHaveBeenCalledWith('text/plain', '42');
   });
 });
