@@ -72,11 +72,28 @@ pub struct CreateCardRequest {
     pub note: Option<String>,
 }
 
+/// Distinguish an omitted `issue_id` (leave the link alone) from an explicit
+/// JSON `null` (unlink the card). Plain serde collapses both to `None` for
+/// `Option<Option<T>>`, so a present field always wraps the inner option in
+/// `Some`.
+fn deserialize_nullable_i64<'de, D>(deserializer: D) -> Result<Option<Option<i64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<i64>::deserialize(deserializer).map(Some)
+}
+
 #[derive(Deserialize, ToSchema)]
 pub struct UpdateCardRequest {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// Omit to leave the linked issue unchanged; send `null` to unlink it; send
+    /// an issue database id from this repository to link or re-link it.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nullable_i64"
+    )]
     pub issue_id: Option<Option<i64>>,
 }
 
