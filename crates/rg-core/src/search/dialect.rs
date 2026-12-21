@@ -73,6 +73,24 @@ pub fn fts_match(
     }
 }
 
+/// A timestamp column rendered as comparable text.
+///
+/// Date filters compare the leading `YYYY-MM-DD hh:mm:ss` part, which is
+/// fixed-width and therefore orders identically on all three backends:
+/// SQLite stores text, PostgreSQL renders `2026-06-15 12:00:00+00`, MySQL
+/// `2026-06-15 12:00:00`. Binding a date string straight to a `timestamptz`
+/// column would fail on PostgreSQL instead, and MySQL has no `TEXT` cast
+/// target at all — it needs `CHAR`.
+pub fn date_text_expr(backend: DatabaseBackend, column: &str) -> String {
+    match backend {
+        DatabaseBackend::Sqlite | DatabaseBackend::Postgres => {
+            format!("CAST({column} AS TEXT)")
+        }
+        DatabaseBackend::MySql => format!("CAST({column} AS CHAR)"),
+        _ => panic!("unsupported database backend: {backend:?}"),
+    }
+}
+
 /// SELECT expression for a highlighted snippet of `content` in code search.
 ///
 /// * SQLite uses FTS5 `snippet()` (HTML-bold markers).

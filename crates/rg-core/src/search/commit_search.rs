@@ -1,0 +1,202 @@
+//! Commit search inside one repository.
+//!
+//! A repository's history is walked newest-first from one ref, each commit's
+//! subject is matched against the query text, and the surviving commits are
+//! filtered by author and date before paging. The walk is bounded by
+//! [`MAX_WALK`]; when the bound cuts the history short the answer says so
+//! instead of pretending the history ended.
+
+use std::path::Path;
+
+use anyhow::Context;
+use chrono::{DateTime, Utc};
+
+use crate::error::{CoreError, CoreResult};
+use crate::search::filters::{DateRange, Order, SortKey};
+
+/// Most commits one request will walk before giving up.
+pub const MAX_WALK: usize = 2_000;
+
+/// One matching commit.
+#[derive(Debug, Clone)]
+pub struct CommitHit {
+    pub sha: String,
+    pub message: String,
+    pub author: String,
+    pub author_email: String,
+    pub date: String,
+    pub parents: Vec<String>,
+}
+
+/// A commit search request, already validated by the caller.
+#[derive(Debug, Clone)]
+pub struct CommitQuery {
+    /// Ref to walk from (a branch, tag or SHA).
+    pub git_ref: String,
+    /// Only commits that changed this path.
+    pub path: Option<String>,
+    /// Text matched against the commit subject, case-insensitively.
+    pub text: String,
+    /// Author username or name.
+    pub author: Option<String>,
+    /// Author-date range.
+    pub created: Option<DateRange>,
+    /// Sort key: created (author date) or updated (also author date; commit
+    /// history has no other monotonic timestamp).
+    pub sort: Option<SortKey>,
+    pub order: Order,
+    pub limit: u64,
+    pub offset: u64,
+}
+
+/// One page of the answer.
+#[derive(Debug, Clone)]
+pub struct CommitPage {
+    pub git_ref: String,
+    pub commit_sha: String,
+    pub commits: Vec<CommitHit>,
+    pub total: u64,
+    pub truncated: bool,
+}
+
+/// Walk `query.git_ref` and return one page of matching commits.
+pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<CommitPage> {
+    let repo = gix::open(repo_path).map_err(|error| {
+        CoreError::internal(format!("failed to open repository {repo_path:?}: {error}"))
+    })?;
+    let tip = repo
+        .rev_parse_single(query.git_ref.as_str())
+        .map_err(|error| CoreError::not_found(format!("unknown ref '{}': {error}", query.git_ref)))?
+        .detach();
+
+    // A path filter walks history with git's simplification rules; the whole
+    // walk stays in gix so it matches `git log -- <path>`.
+    let candidates: Vec<gix::ObjectId> = match &query.path {
+        Some(path) if !path.is_empty() => {
+            rg_git::history::commits_touching_path(repo_path, &query.git_ref, path, MAX_WALK)
+                .map_err(|error| CoreError::internal(error.to_string()))?
+        }
+        _ => {
+            let walk = repo
+                .rev_walk([tip])
+                .all()
+                .map_err(|error| CoreError::internal(format!("failed to walk history: {error}")))?;
+            walk.take(MAX_WALK)
+                .filter_map(|info| info.ok().map(|info| info.id))
+                .collect()
+        }
+    };
+    let truncated = candidates.len() >= MAX_WALK;
+
+    let needle = query.text.trim().to_lowercase();
+    let mut matches: Vec<(i64, CommitHit)> = Vec::new();
+    for id in candidates {
+        let Ok(object) = repo.find_object(id) else {
+            continue;
+        };
+        let Ok(commit) = object.try_into_commit() else {
+            continue;
+        };
+        let message = commit.message_raw().unwrap_or_default().to_string();
+        let subject = message.lines().next().unwrap_or_default().to_string();
+        if !needle.is_empty() && !subject.to_lowercase().contains(&needle) {
+            continue;
+        }
+
+        let author = commit.author().unwrap_or_default();
+        let author_name = String::from_utf8_lossy(author.name).into_owned();
+        let author_email = String::from_utf8_lossy(author.email).into_owned();
+        let timestamp = author
+            .time
+            .split_whitespace()
+            .next()
+            .unwrap_or("0")
+            .parse::<i64>()
+            .unwrap_or(0);
+        let date = DateTime::<Utc>::from_timestamp(timestamp, 0)
+            .map(|dt| dt.to_rfc3339())
+            .unwrap_or_default();
+
+        if let Some(author_filter) = &query.author {
+            let wanted = author_filter.to_lowercase();
+            let matches_author = author_name.to_lowercase().contains(&wanted)
+                || author_email.to_lowercase().contains(&wanted);
+            if !matches_author {
+                continue;
+            }
+        }
+        if let Some(range) = &query.created {
+            let stamp = DateTime::<Utc>::from_timestamp(timestamp, 0)
+                .map(|dt| dt.format("%Y-%m-%d %H:%M:%S").to_string())
+                .unwrap_or_default();
+            if let Some(from) = &range.from {
+                if stamp < *from {
+                    continue;
+                }
+            }
+            if let Some(to) = &range.to {
+                if stamp > *to {
+                    continue;
+                }
+            }
+        }
+
+        matches.push((
+            timestamp,
+            CommitHit {
+                sha: commit.id.to_string(),
+                message: subject,
+                author: author_name,
+                author_email,
+                date,
+                parents: commit
+                    .parent_ids()
+                    .map(|id| id.detach().to_string())
+                    .collect(),
+            },
+        ));
+    }
+
+    // `git log` already walks newest-first, but a path-filtered walk and an
+    // explicit ascending request both need a total order. The SHA is the
+    // tie-breaker: two commits can share a second.
+    let ascending = query.order == Order::Asc;
+    let sort_by_date = matches!(query.sort, Some(SortKey::Created) | Some(SortKey::Updated));
+    if sort_by_date || ascending {
+        matches.sort_by(|a, b| {
+            let order = a.0.cmp(&b.0).then_with(|| a.1.sha.cmp(&b.1.sha));
+            if ascending {
+                order
+            } else {
+                order.reverse()
+            }
+        });
+    }
+
+    let total = matches.len() as u64;
+    let commits = matches
+        .into_iter()
+        .skip(query.offset as usize)
+        .take(query.limit as usize)
+        .map(|(_, hit)| hit)
+        .collect();
+
+    Ok(CommitPage {
+        git_ref: query.git_ref.clone(),
+        commit_sha: tip.to_string(),
+        commits,
+        total,
+        truncated,
+    })
+}
+
+/// Resolve a ref to the commit it points at, for callers that need the SHA
+/// before walking.
+pub fn resolve_ref(repo_path: &Path, git_ref: &str) -> CoreResult<String> {
+    let repo = gix::open(repo_path)
+        .with_context(|| format!("failed to open repository: {}", repo_path.display()))
+        .map_err(|error| CoreError::internal(error.to_string()))?;
+    repo.rev_parse_single(git_ref)
+        .map(|id| id.detach().to_string())
+        .map_err(|error| CoreError::not_found(format!("unknown ref '{git_ref}': {error}")))
+}

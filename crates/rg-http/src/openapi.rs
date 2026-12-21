@@ -375,6 +375,7 @@ pub struct PaginatedRepoResponse {
         crate::api::notification_prefs::update_preferences,
         // Search
         crate::api::search::search,
+        crate::api::search_commits::search_commits,
         // Branch Protection
         crate::api::branch_protection::list_protections,
         crate::api::branch_protection::create_protection,

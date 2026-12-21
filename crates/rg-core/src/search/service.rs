@@ -1,23 +1,52 @@
 //! Global search service — cross-backend full-text search.
 //!
-//! Supports GitHub-style search qualifiers:
-//!   - `repo:owner/name` — filter by repository
-//!   - `author:username` — filter by author/owner
-//!   - `state:open|closed|all` — filter issue state
-//!   - `label:name` — filter by label
-//!   - `is:open|closed|merged` — filter issue state (alias)
-//!   - `language:rust` — filter by primary language (future)
+//! One request may cover several result types. The types are queried
+//! independently and stitched into one ordered page, which is why the paging
+//! is computed here rather than pushed into each query: a page boundary can
+//! fall in the middle of one type's rows.
 //!
-//! Example: `q=bug fix repo:owner/repo state:open`
+//! # Paging
 //!
-//! The actual FTS predicate / ordering is produced per-backend by
-//! [`crate::search::dialect`]; this module stays dialect-agnostic.
+//! Each type is asked for its **own** first `offset + per_page` rows; the
+//! merged list is then sliced to `[offset, offset + per_page)`. The earlier
+//! implementation passed the page offset into every per-type query *and*
+//! skipped the same offset over the concatenation, so page 2 started at row
+//! `2 * offset` of each type and the rows in between were unreachable. Every
+//! per-type query is capped by [`MAX_ROWS_PER_TYPE`], so a deep page cannot
+//! make the server materialise a whole index.
+//!
+//! # Ordering
+//!
+//! Within one type, rows are ordered by `(relevance, id)` — or by the caller's
+//! `sort:` key, then `id`. The `id` tie-breaker is what makes the order total:
+//! without it two rows of equal relevance (or equal timestamp, which MySQL
+//! stores at whole-second precision) could swap between requests, and a row
+//! could repeat on one page and vanish from the next.
+//!
+//! Across types the order is the type order the caller asked for: every
+//! repository, then every issue, then every wiki page. That is the shape the
+//! combined search has always had, and a single global relevance ranking across
+//! three independent FTS implementations is not comparable anyway.
+//!
+//! # Visibility
+//!
+//! Every query joins `repositories` and applies the same predicate as
+//! [`crate::repo::service::can_read_repo`], and the count is computed from that
+//! same filtered query. `total` is therefore the number of rows the caller may
+//! see, not the number of rows that matched.
 
 use anyhow::{Context, Result};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, Value};
 use serde::Serialize;
 
 use crate::search::dialect::{fts_match, ISSUES_FTS_COLS, REPOS_FTS_COLS, WIKI_FTS_COLS};
+use crate::search::filters::{Kind, Order, SearchFilters, SortKey, StateFilter, Visibility};
+
+/// Most rows one result type may contribute to a single request.
+///
+/// A page of 100 is the documented maximum; the cap leaves room for a deep
+/// page without letting `page=100000` pull an entire index into memory.
+pub const MAX_ROWS_PER_TYPE: u64 = 1_000;
 
 /// A unified search result.
 #[derive(Debug, Serialize)]
@@ -28,199 +57,91 @@ pub struct SearchResult {
     pub excerpt: Option<String>,
     pub repo_owner: Option<String>,
     pub repo_name: Option<String>,
-    /// For issues: the issue state (open/closed)
+    /// For issues and pull requests: `open` / `closed` / `merged`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
-    /// For issues: the issue number within its repo
+    /// For issues and pull requests: the number within the repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<i64>,
 }
 
-/// Parsed search qualifiers extracted from the query string.
-#[derive(Debug, Default, Clone)]
-pub struct SearchFilters {
-    /// Filter by repo: "owner/name" → resolved to repo_id
-    pub repo: Option<String>,
-    /// Filter by issue state: open, closed, all
-    pub state: Option<String>,
-    /// Filter by author username
-    pub author: Option<String>,
-    /// Filter by label name
-    pub label: Option<String>,
-    /// The remaining text query (without qualifiers)
-    pub query: String,
+/// One result type's contribution: its rows and its post-visibility count.
+struct TypeRows {
+    rows: Vec<SearchResult>,
+    total: i64,
 }
 
-impl SearchFilters {
-    /// Parse a search query string, extracting qualifiers and returning the clean text query.
-    pub fn parse(raw: &str) -> Self {
-        let mut filters = SearchFilters::default();
-        let mut query_parts = Vec::new();
-        let tokens: Vec<&str> = raw.split_whitespace().collect();
-
-        for token in tokens {
-            if let Some((key, value)) = token.split_once(':') {
-                let key_lower = key.to_lowercase();
-                let clean_value = value.trim_matches('"').to_string();
-
-                if clean_value.is_empty() {
-                    query_parts.push(token.to_string());
-                    continue;
-                }
-
-                match key_lower.as_str() {
-                    "repo" => filters.repo = Some(clean_value),
-                    "state" | "is" => filters.state = Some(clean_value.to_lowercase()),
-                    "author" | "user" => filters.author = Some(clean_value),
-                    "label" => filters.label = Some(clean_value),
-                    _ => query_parts.push(token.to_string()),
-                }
-            } else {
-                query_parts.push(token.to_string());
-            }
-        }
-
-        filters.query = query_parts.join(" ");
-        filters
-    }
-}
-
-/// Search across repositories, issues, and/or wiki pages.
-/// Supports qualifier-based filtering via `q` parameter.
+/// Search across the requested types, returning one page and the total.
+///
+/// `kinds` is the ordered set of types to search; the order is the tie-break
+/// order used when relevance is equal, so it is stable across requests.
 pub async fn search(
     db: &DatabaseConnection,
-    raw_query: &str,
-    search_type: &str,
+    filters: &SearchFilters,
+    kinds: &[Kind],
     actor_id: Option<i64>,
     page: u64,
     per_page: u64,
 ) -> Result<(Vec<SearchResult>, i64)> {
+    let per_page = per_page.clamp(1, 100);
     let offset = (page.saturating_sub(1)) * per_page;
-    let limit = per_page.min(100);
+    // Every type is asked for its own first `offset + per_page` rows, then the
+    // merged list is sliced. `want` is capped so a deep page cannot load an
+    // unbounded number of rows.
+    let want = (offset + per_page).min(MAX_ROWS_PER_TYPE);
 
-    let filters = SearchFilters::parse(raw_query);
-    let raw_text = filters.query.as_str();
-
-    let mut results = Vec::new();
+    let mut merged: Vec<SearchResult> = Vec::new();
     let mut total = 0i64;
-
-    if search_type == "all" || search_type == "repos" {
-        let (repos, count) = search_repos(db, raw_text, &filters, actor_id, offset, limit).await?;
+    for kind in kinds {
+        let TypeRows { rows, total: count } =
+            search_one(db, *kind, filters, actor_id, want).await?;
         total += count;
-        results.extend(repos);
+        merged.extend(rows);
     }
 
-    if search_type == "all" || search_type == "issues" {
-        let (issues, count) =
-            search_issues(db, raw_text, &filters, actor_id, offset, limit).await?;
-        total += count;
-        results.extend(issues);
-    }
-
-    if search_type == "all" || search_type == "wiki" {
-        let (wiki, count) = search_wiki(db, raw_text, &filters, actor_id, offset, limit).await?;
-        total += count;
-        results.extend(wiki);
-    }
-
-    // For pagination when search_type is "all", apply offset/limit to the combined set
-    if search_type == "all" {
-        let skip = offset as usize;
-        let take = limit as usize;
-        let trimmed = results.into_iter().skip(skip).take(take).collect();
-        return Ok((trimmed, total));
-    }
-
-    Ok((results, total))
+    // The page is a window over the concatenation of the per-type rows, each
+    // already ordered and each fetched deeply enough to cover this page — which
+    // is exactly what the `want` calculation above made complete.
+    let start = offset as usize;
+    let page_rows = if start >= merged.len() {
+        Vec::new()
+    } else {
+        merged
+            .into_iter()
+            .skip(start)
+            .take(per_page as usize)
+            .collect()
+    };
+    Ok((page_rows, total))
 }
 
-/// Build SQL WHERE clauses from filters (parameterized — no SQL injection).
-/// Returns (clauses, joins, params) where clauses/params must be used with `?` placeholders.
-fn build_filter_clauses(
+/// Search one result type.
+async fn search_one(
+    db: &DatabaseConnection,
+    kind: Kind,
     filters: &SearchFilters,
-    table_alias: &str,
-) -> (Vec<String>, Vec<String>, Vec<Value>) {
-    let mut clauses = Vec::new();
-    let mut joins = Vec::new();
-    let mut params = Vec::new();
-
-    if let Some(ref repo) = filters.repo {
-        if let Some((owner, name)) = repo.split_once('/') {
-            if table_alias == "r" {
-                clauses.push("u.username = ? AND r.name = ?".to_string());
-            } else {
-                joins.push(format!(
-                    "JOIN repositories r_filt ON r_filt.id = {}.repo_id",
-                    table_alias
-                ));
-                joins.push("LEFT JOIN users u_filt ON u_filt.id = r_filt.owner_id".to_string());
-                clauses.push("u_filt.username = ? AND r_filt.name = ?".to_string());
-            }
-            params.push(Value::from(owner.to_string()));
-            params.push(Value::from(name.to_string()));
-        } else if table_alias == "r" {
-            clauses.push("r.name = ?".to_string());
-            params.push(Value::from(repo.to_string()));
-        } else {
-            joins.push(format!(
-                "JOIN repositories r_filt ON r_filt.id = {}.repo_id",
-                table_alias
-            ));
-            clauses.push("r_filt.name = ?".to_string());
-            params.push(Value::from(repo.to_string()));
-        }
+    actor_id: Option<i64>,
+    want: u64,
+) -> Result<TypeRows> {
+    match kind {
+        Kind::Repos => search_repos(db, filters, actor_id, want).await,
+        Kind::Issues => search_issues(db, filters, actor_id, want).await,
+        Kind::Pulls => search_pulls(db, filters, actor_id, want).await,
+        Kind::Wiki => search_wiki(db, filters, actor_id, want).await,
+        Kind::Code | Kind::Commits => Err(anyhow::anyhow!(
+            "{} search is repository-scoped: pass a repository",
+            kind.result_type()
+        )),
     }
-
-    if let Some(ref author) = filters.author {
-        let user_id_column = if table_alias == "r" {
-            "owner_id"
-        } else {
-            "author_id"
-        };
-        joins.push(format!(
-            "LEFT JOIN users u_auth ON u_auth.id = {}.{}",
-            table_alias, user_id_column
-        ));
-        clauses.push("u_auth.username = ?".to_string());
-        params.push(Value::from(author.to_string()));
-    }
-
-    (clauses, joins, params)
 }
 
-/// Build issue-specific filter clauses (state, label) — parameterized.
-fn build_issue_filter_clauses(filters: &SearchFilters) -> (Vec<String>, Vec<String>, Vec<Value>) {
-    let mut clauses = Vec::new();
-    let mut joins = Vec::new();
-    let mut params = Vec::new();
-
-    if let Some(ref state) = filters.state {
-        if state != "all" {
-            let safe_state = match state.as_str() {
-                "open" | "closed" => state.as_str(),
-                _ => "open",
-            };
-            clauses.push("i.state = ?".to_string());
-            params.push(Value::from(safe_state.to_string()));
-        }
-    }
-
-    if let Some(ref label) = filters.label {
-        joins.push("LEFT JOIN issue_labels il_filt ON il_filt.issue_id = i.id".to_string());
-        joins.push("LEFT JOIN labels lbl_filt ON lbl_filt.id = il_filt.label_id".to_string());
-        clauses.push("lbl_filt.name = ?".to_string());
-        params.push(Value::from(label.to_string()));
-    }
-
-    (clauses, joins, params)
-}
-
-/// SQL predicate restricting FTS results to repositories `actor_id` may read.
+/// SQL predicate restricting results to repositories `actor_id` may read.
 ///
-/// This mirrors `repo::service::can_read_repo`: public repositories are visible
-/// to everyone, while a private repository is visible to its owner, its
-/// collaborators, and members of its organization. Read access is org-wide by
-/// design (team mappings restrict write only), so no team check is needed here.
+/// This mirrors [`crate::repo::service::can_read_repo`]: public repositories
+/// are visible to everyone, while a private repository is visible to its
+/// owner, its collaborators, and members of its organization. Read access is
+/// org-wide by design (team mappings restrict write only), so no team check is
+/// needed here.
 ///
 /// Soft-deleted repositories are never returned, whoever asks. This is filtered
 /// at query time rather than by pruning the index: the FTS row of a soft-deleted
@@ -253,20 +174,6 @@ fn visibility_clause(actor_id: Option<i64>) -> (String, Vec<Value>) {
     }
 }
 
-/// Combine the FTS predicate + filter clauses into a single WHERE clause and the
-/// parameter list (query values first, then filter values).
-fn combine_where(match_pred: &str, filter_clauses: &[String]) -> (String, Vec<Value>) {
-    match (match_pred.is_empty(), filter_clauses.is_empty()) {
-        (true, true) => ("1=1".to_string(), Vec::new()),
-        (true, false) => (filter_clauses.join(" AND "), Vec::new()),
-        (false, true) => (match_pred.to_string(), Vec::new()),
-        (false, false) => (
-            format!("{} AND ({})", match_pred, filter_clauses.join(" AND ")),
-            Vec::new(),
-        ),
-    }
-}
-
 /// Bind values in the order their placeholders appear in the generated SQL:
 /// FTS predicate, ordinary filters, then the repeated FTS ranking expression.
 fn search_params(
@@ -288,53 +195,221 @@ fn search_params(
         .collect()
 }
 
-/// Search repositories by name and description, with optional filters.
+/// Accumulates the WHERE clauses and their parameters in placeholder order.
+#[derive(Default)]
+struct Where {
+    clauses: Vec<String>,
+    params: Vec<Value>,
+}
+
+impl Where {
+    fn push(&mut self, clause: impl Into<String>) {
+        self.clauses.push(clause.into());
+    }
+
+    fn bind(&mut self, clause: impl Into<String>, param: Value) {
+        self.clauses.push(clause.into());
+        self.params.push(param);
+    }
+
+    fn sql(&self) -> String {
+        if self.clauses.is_empty() {
+            "1=1".to_string()
+        } else {
+            self.clauses.join(" AND ")
+        }
+    }
+}
+
+/// Add the filters every type shares (repository selector, dates).
+fn common_filters(
+    where_: &mut Where,
+    backend: sea_orm::DatabaseBackend,
+    filters: &SearchFilters,
+    repo_join: &mut Vec<String>,
+    repo_id_col: &str,
+    created_col: &str,
+    updated_col: &str,
+) {
+    if let Some(repo) = &filters.repo {
+        repo_join.push(format!(
+            "JOIN repositories r_filt ON r_filt.id = {repo_id_col}"
+        ));
+        where_.bind("r_filt.name = ?", Value::from(repo.name.clone()));
+        where_.bind(
+            "EXISTS (SELECT 1 FROM users u_filt WHERE u_filt.id = r_filt.owner_id AND u_filt.username = ?)",
+            Value::from(repo.owner.clone()),
+        );
+        where_.push("r_filt.deleted_at IS NULL");
+    }
+    if let Some(range) = &filters.created {
+        push_date_range(where_, backend, created_col, range);
+    }
+    if let Some(range) = &filters.updated {
+        push_date_range(where_, backend, updated_col, range);
+    }
+}
+
+/// Compare a timestamp column as text, which orders identically on all three
+/// backends (see [`crate::search::filters::DateRange`]).
+fn push_date_range(
+    where_: &mut Where,
+    backend: sea_orm::DatabaseBackend,
+    column: &str,
+    range: &crate::search::filters::DateRange,
+) {
+    let text = crate::search::dialect::date_text_expr(backend, column);
+    if let Some(from) = &range.from {
+        where_.bind(format!("{text} >= ?"), Value::from(from.clone()));
+    }
+    if let Some(to) = &range.to {
+        where_.bind(format!("{text} <= ?"), Value::from(to.clone()));
+    }
+}
+
+/// Add the author filter.
+///
+/// `@me` is resolved by the caller to the acting username before SQL, so the
+/// predicate stays a plain comparison and cannot drift from the identity the
+/// request was authenticated as.
+fn push_author(where_: &mut Where, filters: &SearchFilters, user_id_col: &str) {
+    if let Some(author) = &filters.author {
+        where_.bind(
+            format!(
+                "EXISTS (SELECT 1 FROM users u_auth WHERE u_auth.id = {user_id_col} AND u_auth.username = ?)"
+            ),
+            Value::from(author.clone()),
+        );
+    }
+}
+
+/// The `ORDER BY` for one type: relevance when there is a text query, then the
+/// caller's sort key, then `id` as the unique tie-breaker.
+fn order_by(
+    filters: &SearchFilters,
+    has_query: bool,
+    order_clause: &str,
+    default_col: &str,
+    id_col: &str,
+) -> String {
+    let direction = filters.order.unwrap_or(Order::Desc).sql();
+    let sort_col = match filters.sort {
+        Some(SortKey::Created) => Some("created_at"),
+        Some(SortKey::Updated) => Some("updated_at"),
+        Some(SortKey::Stars) => Some("r.stars_count"),
+        Some(SortKey::Forks) => Some("r.forks_count"),
+        Some(SortKey::Name) => Some("r.name"),
+        Some(SortKey::Path) => Some("file_path"),
+        None => None,
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if has_query && !order_clause.is_empty() {
+        parts.push(order_clause.trim_start_matches("ORDER BY ").to_string());
+    }
+    let column = sort_col.unwrap_or(default_col);
+    parts.push(format!("{column} {direction}"));
+    // The tie-breaker is what makes paging total: two rows with the same
+    // timestamp (MySQL stores whole seconds) must still have one fixed order.
+    parts.push(format!("{id_col} {direction}"));
+    format!("ORDER BY {}", parts.join(", "))
+}
+
+/// `LIMIT`/`OFFSET` for a per-type query, never above the per-type cap.
+fn limit_clause(want: u64) -> String {
+    format!("LIMIT {}", want.min(MAX_ROWS_PER_TYPE))
+}
+
+async fn count_rows(db: &DatabaseConnection, sql: String, params: Vec<Value>) -> Result<i64> {
+    let backend = db.get_database_backend();
+    let sql = rg_db::prepare_sql(backend, &sql);
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(backend, &sql, params))
+        .await
+        .context("fts: count rows")?;
+    Ok(rows
+        .first()
+        .and_then(|row| row.try_get_by_index::<i64>(0).ok())
+        .unwrap_or(0))
+}
+
 async fn search_repos(
     db: &DatabaseConnection,
-    raw_query: &str,
     filters: &SearchFilters,
     actor_id: Option<i64>,
-    offset: u64,
-    limit: u64,
-) -> Result<(Vec<SearchResult>, i64)> {
+    want: u64,
+) -> Result<TypeRows> {
     let backend = db.get_database_backend();
-    let (mut filter_clauses, extra_joins, mut filter_params) = build_filter_clauses(filters, "r");
-
+    let mut where_ = Where::default();
+    let mut repo_join = Vec::new();
+    common_filters(
+        &mut where_,
+        backend,
+        filters,
+        &mut repo_join,
+        "r.id",
+        "r.created_at",
+        "r.updated_at",
+    );
+    if let Some(visibility) = filters.visibility {
+        match visibility {
+            Visibility::Public => where_.push("NOT r.is_private"),
+            Visibility::Private => where_.push("r.is_private"),
+        }
+    }
+    if let Some(archived) = filters.archived {
+        where_.push(if archived {
+            "r.archived"
+        } else {
+            "NOT r.archived"
+        });
+    }
+    // On a repository, `author:` is its owner: the original behaviour, kept so
+    // an existing query keeps meaning what it meant.
+    push_author(&mut where_, filters, "r.owner_id");
     // Never return a private repository the actor cannot read.
     let (visibility_clause, visibility_params) = visibility_clause(actor_id);
-    filter_clauses.push(visibility_clause);
-    filter_params.extend(visibility_params);
+    where_.push(visibility_clause);
+    where_.params.extend(visibility_params);
 
-    let (match_pred, order_clause, query_values) = if raw_query.is_empty() {
+    let (match_pred, order_clause, query_values) = if filters.query.is_empty() {
         (String::new(), String::new(), Vec::new())
     } else {
-        fts_match(backend, "repos_fts", REPOS_FTS_COLS, raw_query)
+        fts_match(backend, "repos_fts", REPOS_FTS_COLS, &filters.query)
     };
+    if !match_pred.is_empty() {
+        where_.clauses.insert(0, match_pred);
+    }
 
-    let (where_clause, _) = combine_where(&match_pred, &filter_clauses);
-    let joins_sql = if extra_joins.is_empty() {
+    let order = order_by(
+        filters,
+        !query_values.is_empty(),
+        &order_clause,
+        "r.id",
+        "r.id",
+    );
+    let joins = if repo_join.is_empty() {
         String::new()
     } else {
-        format!("\n{}", extra_joins.join("\n"))
+        format!("\n{}", repo_join.join("\n"))
     };
-
     let sql = format!(
         r#"
         SELECT r.id, r.name as title, r.description as excerpt, u.username as owner_name
         FROM repos_fts
         JOIN repositories r ON r.id = repos_fts.rowid
         LEFT JOIN users u ON u.id = r.owner_id
-        {}
+        {joins}
         WHERE {}
-        {}
-        LIMIT {} OFFSET {}
-        "#,
-        joins_sql, where_clause, order_clause, limit, offset
+        {order}
+        {}"#,
+        where_.sql(),
+        limit_clause(want)
     );
 
-    let params = search_params(&query_values, &filter_params, true);
+    // The FTS predicate is bound first, then the ordinary filters, then the
+    // ranking expression the ORDER BY repeats.
+    let params = search_params(&query_values, &where_.params, !query_values.is_empty());
     let sql = rg_db::prepare_sql(backend, &sql);
-
     let rows = db
         .query_all_raw(Statement::from_sql_and_values(backend, &sql, params))
         .await
@@ -364,79 +439,130 @@ async fn search_repos(
         FROM repos_fts
         JOIN repositories r ON r.id = repos_fts.rowid
         LEFT JOIN users u ON u.id = r.owner_id
-        {}
-        WHERE {}
-        "#,
-        joins_sql, where_clause
+        {joins}
+        WHERE {}"#,
+        where_.sql()
     );
-    let count_params = search_params(&query_values, &filter_params, false);
-    let count_sql = rg_db::prepare_sql(backend, &count_sql);
-    let count_rows = db
-        .query_all_raw(Statement::from_sql_and_values(
-            backend,
-            &count_sql,
-            count_params,
-        ))
-        .await
-        .context("fts: count repos")?;
-    let total: i64 = count_rows
-        .first()
-        .and_then(|r| r.try_get_by_index::<i64>(0).ok())
-        .unwrap_or(0);
-
-    Ok((results, total))
+    let count_params = search_params(&query_values, &where_.params, false);
+    let total = count_rows(db, count_sql, count_params).await?;
+    Ok(TypeRows {
+        rows: results,
+        total,
+    })
+}
+/// Label filter shared by issues and pull requests.
+///
+/// Issues keep labels in `issue_labels`; pull requests store a JSON array in
+/// `pull_requests.labels`. Both are matched case-insensitively on the name.
+fn push_label_issue(where_: &mut Where, filters: &SearchFilters) {
+    for label in &filters.label {
+        where_.bind(
+            "EXISTS (SELECT 1 FROM issue_labels il \
+             JOIN labels lbl ON lbl.id = il.label_id \
+             WHERE il.issue_id = i.id AND LOWER(lbl.name) = LOWER(?))"
+                .to_string(),
+            Value::from(label.clone()),
+        );
+    }
 }
 
-/// Search issues by title and body, with optional filters (repo, state, author, label).
+fn push_label_pull(where_: &mut Where, filters: &SearchFilters) {
+    for label in &filters.label {
+        // `labels` is a JSON array of names; matching the quoted name keeps
+        // `bug` from matching `debugger`.
+        where_.bind(
+            "LOWER(COALESCE(p.labels, '')) LIKE LOWER(?)".to_string(),
+            Value::from(format!("%\"{}\"%", label.replace('"', ""))),
+        );
+    }
+}
+
+fn push_state_issue(where_: &mut Where, filters: &SearchFilters) {
+    if let Some(state) = filters.state {
+        where_.bind("i.state = ?", Value::from(state.as_str().to_string()));
+    }
+}
+
+/// Pull request state: `merged` is a closed PR with a merge timestamp, which
+/// is how a merged PR is recorded; `closed` must therefore exclude it.
+fn push_state_pull(where_: &mut Where, filters: &SearchFilters) {
+    match filters.state {
+        Some(StateFilter::Open) => where_.push("p.state = 'open'"),
+        Some(StateFilter::Closed) => where_.push("(p.state = 'closed' AND p.merged_at IS NULL)"),
+        Some(StateFilter::Merged) => where_.push("(p.state = 'merged' OR p.merged_at IS NOT NULL)"),
+        None => {}
+    }
+}
+
 async fn search_issues(
     db: &DatabaseConnection,
-    raw_query: &str,
     filters: &SearchFilters,
     actor_id: Option<i64>,
-    offset: u64,
-    limit: u64,
-) -> Result<(Vec<SearchResult>, i64)> {
+    want: u64,
+) -> Result<TypeRows> {
     let backend = db.get_database_backend();
-    let (mut common_clauses, common_joins, mut common_params) = build_filter_clauses(filters, "i");
-    let (issue_clauses, issue_joins, issue_params) = build_issue_filter_clauses(filters);
-
-    common_clauses.extend(issue_clauses);
-    common_params.extend(issue_params);
-
-    // Never return issues of a private repository the actor cannot read, nor
-    // soft-deleted issues.
+    let mut where_ = Where::default();
+    let mut repo_join = Vec::new();
+    common_filters(
+        &mut where_,
+        backend,
+        filters,
+        &mut repo_join,
+        "i.repo_id",
+        "i.created_at",
+        "i.updated_at",
+    );
+    push_state_issue(&mut where_, filters);
+    push_label_issue(&mut where_, filters);
+    push_author(&mut where_, filters, "i.author_id");
+    if let Some(assignee) = &filters.assignee {
+        where_.bind(
+            "EXISTS (SELECT 1 FROM users u_assignee WHERE u_assignee.id = i.assignee_id AND u_assignee.username = ?)",
+            Value::from(assignee.clone()),
+        );
+    }
+    where_.push("i.deleted_at IS NULL");
     let (visibility_clause, visibility_params) = visibility_clause(actor_id);
-    common_clauses.push("i.deleted_at IS NULL".to_string());
-    common_clauses.push(visibility_clause);
-    common_params.extend(visibility_params);
-    let all_joins = format!("{}\n{}", common_joins.join("\n"), issue_joins.join("\n"));
+    where_.push(visibility_clause);
+    where_.params.extend(visibility_params);
 
-    let (match_pred, order_clause, query_values) = if raw_query.is_empty() {
+    let (match_pred, order_clause, query_values) = if filters.query.is_empty() {
         (String::new(), String::new(), Vec::new())
     } else {
-        fts_match(backend, "issues_fts", ISSUES_FTS_COLS, raw_query)
+        fts_match(backend, "issues_fts", ISSUES_FTS_COLS, &filters.query)
     };
+    if !match_pred.is_empty() {
+        where_.clauses.insert(0, match_pred);
+    }
 
-    let (where_clause, _) = combine_where(&match_pred, &common_clauses);
-
+    let order = order_by(
+        filters,
+        !query_values.is_empty(),
+        &order_clause,
+        "i.id",
+        "i.id",
+    );
+    let joins = if repo_join.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", repo_join.join("\n"))
+    };
     let sql = format!(
         r#"
-        SELECT i.id, i.title, i.body as excerpt, i.repo_id, r.name as repo_name, u.username as owner_name, i.state, i.number
+        SELECT i.id, i.title, i.body as excerpt, r.name as repo_name, u.username as owner_name, i.state, i.number
         FROM issues_fts
         JOIN issues i ON i.id = issues_fts.rowid
         JOIN repositories r ON r.id = i.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
-        {}
+        {joins}
         WHERE {}
-        {}
-        LIMIT {} OFFSET {}
-        "#,
-        all_joins, where_clause, order_clause, limit, offset
+        {order}
+        {}"#,
+        where_.sql(),
+        limit_clause(want)
     );
-
-    let params = search_params(&query_values, &common_params, true);
+    let params = search_params(&query_values, &where_.params, !query_values.is_empty());
     let sql = rg_db::prepare_sql(backend, &sql);
-
     let rows = db
         .query_all_raw(Statement::from_sql_and_values(backend, &sql, params))
         .await
@@ -447,11 +573,10 @@ async fn search_issues(
         let id: i64 = row.try_get_by_index(0).unwrap_or(0);
         let title: String = row.try_get_by_index(1).unwrap_or_default();
         let excerpt: Option<String> = row.try_get_by_index(2).ok();
-        let _repo_id: i64 = row.try_get_by_index(3).unwrap_or(0);
-        let repo_name: Option<String> = row.try_get_by_index(4).ok();
-        let owner: Option<String> = row.try_get_by_index(5).ok();
-        let state: Option<String> = row.try_get_by_index(6).ok();
-        let number: Option<i64> = row.try_get_by_index(7).ok();
+        let repo_name: Option<String> = row.try_get_by_index(3).ok();
+        let owner: Option<String> = row.try_get_by_index(4).ok();
+        let state: Option<String> = row.try_get_by_index(5).ok();
+        let number: Option<i64> = row.try_get_by_index(6).ok();
         results.push(SearchResult {
             result_type: "issue".to_string(),
             id,
@@ -470,76 +595,219 @@ async fn search_issues(
         FROM issues_fts
         JOIN issues i ON i.id = issues_fts.rowid
         JOIN repositories r ON r.id = i.repo_id
-        {}
-        WHERE {}
-        "#,
-        all_joins, where_clause
+        LEFT JOIN users u ON u.id = r.owner_id
+        {joins}
+        WHERE {}"#,
+        where_.sql()
     );
-    let count_params = search_params(&query_values, &common_params, false);
-    let count_sql = rg_db::prepare_sql(backend, &count_sql);
-    let count_rows = db
-        .query_all_raw(Statement::from_sql_and_values(
-            backend,
-            &count_sql,
-            count_params,
-        ))
-        .await
-        .context("fts: count issues")?;
-    let total: i64 = count_rows
-        .first()
-        .and_then(|r| r.try_get_by_index::<i64>(0).ok())
-        .unwrap_or(0);
-
-    Ok((results, total))
+    let count_params = search_params(&query_values, &where_.params, false);
+    let total = count_rows(db, count_sql, count_params).await?;
+    Ok(TypeRows {
+        rows: results,
+        total,
+    })
 }
 
-/// Search wiki pages by title and content, with optional filters.
-async fn search_wiki(
+/// Pull requests have no FTS table; the text matches the title and the body
+/// case-insensitively. The row set is bounded by the repository and state
+/// filters first, so this stays a bounded scan rather than a full one.
+async fn search_pulls(
     db: &DatabaseConnection,
-    raw_query: &str,
     filters: &SearchFilters,
     actor_id: Option<i64>,
-    offset: u64,
-    limit: u64,
-) -> Result<(Vec<SearchResult>, i64)> {
+    want: u64,
+) -> Result<TypeRows> {
     let backend = db.get_database_backend();
-    let (mut filter_clauses, extra_joins, mut filter_params) = build_filter_clauses(filters, "w");
-
-    // Never return wiki pages of a private repository the actor cannot read.
+    let mut where_ = Where::default();
+    let mut repo_join = Vec::new();
+    common_filters(
+        &mut where_,
+        backend,
+        filters,
+        &mut repo_join,
+        "p.repo_id",
+        "p.created_at",
+        "p.updated_at",
+    );
+    push_state_pull(&mut where_, filters);
+    push_label_pull(&mut where_, filters);
+    if let Some(draft) = filters.draft {
+        where_.push(if draft {
+            "p.is_draft"
+        } else {
+            "NOT p.is_draft"
+        });
+    }
+    if let Some(base) = &filters.base {
+        where_.bind("p.base_branch = ?", Value::from(base.clone()));
+    }
+    if let Some(head) = &filters.head {
+        where_.bind("p.head_branch = ?", Value::from(head.clone()));
+    }
+    if let Some(range) = &filters.merged {
+        push_date_range(&mut where_, backend, "p.merged_at", range);
+    }
+    push_author(&mut where_, filters, "p.author_id");
     let (visibility_clause, visibility_params) = visibility_clause(actor_id);
-    filter_clauses.push(visibility_clause);
-    filter_params.extend(visibility_params);
+    where_.push(visibility_clause);
+    where_.params.extend(visibility_params);
 
-    let (match_pred, order_clause, query_values) = if raw_query.is_empty() {
-        (String::new(), String::new(), Vec::new())
+    let text = filters.query.trim();
+    let has_query = !text.is_empty();
+    if has_query {
+        // Parameterized LIKE, with `!` as the escape so `%` and `_` typed by
+        // the caller stay literal.
+        let pattern = format!("%{}%", escape_like(&text.to_lowercase()));
+        where_.clauses.insert(
+            0,
+            "(LOWER(p.title) LIKE ? ESCAPE '!' OR LOWER(COALESCE(p.body, '')) LIKE ? ESCAPE '!')"
+                .to_string(),
+        );
+        where_.params.insert(0, Value::from(pattern.clone()));
+        where_.params.insert(1, Value::from(pattern));
+    }
+
+    let order = order_by(filters, false, "", "p.id", "p.id");
+    let joins = if repo_join.is_empty() {
+        String::new()
     } else {
-        fts_match(backend, "wiki_pages_fts", WIKI_FTS_COLS, raw_query)
+        format!("\n{}", repo_join.join("\n"))
     };
-
-    let (where_clause, _) = combine_where(&match_pred, &filter_clauses);
-
     let sql = format!(
         r#"
-        SELECT w.id, w.title, SUBSTR(w.content, 1, 200) as excerpt, w.repo_id, r.name as repo_name, u.username as owner_name
+        SELECT p.id, p.title, p.body as excerpt, r.name as repo_name, u.username as owner_name,
+               CASE WHEN p.merged_at IS NOT NULL THEN 'merged' ELSE p.state END as state, p.number
+        FROM pull_requests p
+        JOIN repositories r ON r.id = p.repo_id
+        LEFT JOIN users u ON u.id = r.owner_id
+        {joins}
+        WHERE {}
+        {order}
+        {}"#,
+        where_.sql(),
+        limit_clause(want)
+    );
+    let sql = rg_db::prepare_sql(backend, &sql);
+    let rows = db
+        .query_all_raw(Statement::from_sql_and_values(
+            backend,
+            &sql,
+            where_.params.clone(),
+        ))
+        .await
+        .context("search pull requests")?;
+
+    let mut results = Vec::new();
+    for row in rows {
+        let id: i64 = row.try_get_by_index(0).unwrap_or(0);
+        let title: String = row.try_get_by_index(1).unwrap_or_default();
+        let excerpt: Option<String> = row.try_get_by_index(2).ok();
+        let repo_name: Option<String> = row.try_get_by_index(3).ok();
+        let owner: Option<String> = row.try_get_by_index(4).ok();
+        let state: Option<String> = row.try_get_by_index(5).ok();
+        let number: Option<i64> = row.try_get_by_index(6).ok();
+        results.push(SearchResult {
+            result_type: "pull".to_string(),
+            id,
+            title,
+            excerpt,
+            repo_owner: owner,
+            repo_name,
+            state,
+            number,
+        });
+    }
+
+    let count_sql = format!(
+        r#"
+        SELECT COUNT(*)
+        FROM pull_requests p
+        JOIN repositories r ON r.id = p.repo_id
+        LEFT JOIN users u ON u.id = r.owner_id
+        {joins}
+        WHERE {}"#,
+        where_.sql()
+    );
+    let total = count_rows(db, count_sql, where_.params).await?;
+    Ok(TypeRows {
+        rows: results,
+        total,
+    })
+}
+
+/// Escape LIKE metacharacters with `!`, the escape character every backend
+/// understands identically (`ESCAPE '!'` avoids MySQL's backslash handling).
+fn escape_like(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        if matches!(ch, '!' | '%' | '_') {
+            out.push('!');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+async fn search_wiki(
+    db: &DatabaseConnection,
+    filters: &SearchFilters,
+    actor_id: Option<i64>,
+    want: u64,
+) -> Result<TypeRows> {
+    let backend = db.get_database_backend();
+    let mut where_ = Where::default();
+    let mut repo_join = Vec::new();
+    common_filters(
+        &mut where_,
+        backend,
+        filters,
+        &mut repo_join,
+        "w.repo_id",
+        "w.created_at",
+        "w.updated_at",
+    );
+    push_author(&mut where_, filters, "w.author_id");
+    let (visibility_clause, visibility_params) = visibility_clause(actor_id);
+    where_.push(visibility_clause);
+    where_.params.extend(visibility_params);
+
+    let (match_pred, order_clause, query_values) = if filters.query.is_empty() {
+        (String::new(), String::new(), Vec::new())
+    } else {
+        fts_match(backend, "wiki_pages_fts", WIKI_FTS_COLS, &filters.query)
+    };
+    if !match_pred.is_empty() {
+        where_.clauses.insert(0, match_pred);
+    }
+
+    let order = order_by(
+        filters,
+        !query_values.is_empty(),
+        &order_clause,
+        "w.id",
+        "w.id",
+    );
+    let joins = if repo_join.is_empty() {
+        String::new()
+    } else {
+        format!("\n{}", repo_join.join("\n"))
+    };
+    let sql = format!(
+        r#"
+        SELECT w.id, w.title, SUBSTR(w.content, 1, 200) as excerpt, r.name as repo_name, u.username as owner_name
         FROM wiki_pages_fts
         JOIN wiki_pages w ON w.id = wiki_pages_fts.rowid
         JOIN repositories r ON r.id = w.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
-        {}
+        {joins}
         WHERE {}
-        {}
-        LIMIT {} OFFSET {}
-        "#,
-        extra_joins.join("\n"),
-        where_clause,
-        order_clause,
-        limit,
-        offset
+        {order}
+        {}"#,
+        where_.sql(),
+        limit_clause(want)
     );
-
-    let params = search_params(&query_values, &filter_params, true);
+    let params = search_params(&query_values, &where_.params, !query_values.is_empty());
     let sql = rg_db::prepare_sql(backend, &sql);
-
     let rows = db
         .query_all_raw(Statement::from_sql_and_values(backend, &sql, params))
         .await
@@ -550,9 +818,8 @@ async fn search_wiki(
         let id: i64 = row.try_get_by_index(0).unwrap_or(0);
         let title: String = row.try_get_by_index(1).unwrap_or_default();
         let excerpt: Option<String> = row.try_get_by_index(2).ok();
-        let _repo_id: i64 = row.try_get_by_index(3).unwrap_or(0);
-        let repo_name: Option<String> = row.try_get_by_index(4).ok();
-        let owner: Option<String> = row.try_get_by_index(5).ok();
+        let repo_name: Option<String> = row.try_get_by_index(3).ok();
+        let owner: Option<String> = row.try_get_by_index(4).ok();
         results.push(SearchResult {
             result_type: "wiki".to_string(),
             id,
@@ -565,12 +832,6 @@ async fn search_wiki(
         });
     }
 
-    let joins_sql = if extra_joins.is_empty() {
-        String::new()
-    } else {
-        format!("\n{}", extra_joins.join("\n"))
-    };
-
     let count_sql = format!(
         r#"
         SELECT COUNT(DISTINCT w.id)
@@ -578,25 +839,14 @@ async fn search_wiki(
         JOIN wiki_pages w ON w.id = wiki_pages_fts.rowid
         JOIN repositories r ON r.id = w.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
-        {}
-        WHERE {}
-        "#,
-        joins_sql, where_clause
+        {joins}
+        WHERE {}"#,
+        where_.sql()
     );
-    let count_params = search_params(&query_values, &filter_params, false);
-    let count_sql = rg_db::prepare_sql(backend, &count_sql);
-    let count_rows = db
-        .query_all_raw(Statement::from_sql_and_values(
-            backend,
-            &count_sql,
-            count_params,
-        ))
-        .await
-        .context("fts: count wiki")?;
-    let total: i64 = count_rows
-        .first()
-        .and_then(|r| r.try_get_by_index::<i64>(0).ok())
-        .unwrap_or(0);
-
-    Ok((results, total))
+    let count_params = search_params(&query_values, &where_.params, false);
+    let total = count_rows(db, count_sql, count_params).await?;
+    Ok(TypeRows {
+        rows: results,
+        total,
+    })
 }

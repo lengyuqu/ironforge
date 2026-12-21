@@ -116,10 +116,17 @@ async fn migrations_crud_counters_and_fts_work_on_server_database() {
     .await
     .expect("create wiki page and synchronize FTS");
 
+    // The filters travel as a parsed struct; `parse` is the same entry point the
+    // HTTP layer uses, so this exercises the real qualifier grammar.
+    let wiki_filters = rg_core::search::filters::SearchFilters::parse(
+        &format!("{wiki_term} repo:{username}/{repo_name}"),
+        rg_core::search::filters::Kind::Wiki,
+    )
+    .expect("parse wiki search filters");
     let (wiki_results, wiki_total) = rg_core::search::service::search(
         &db,
-        &format!("{wiki_term} repo:{username}/{repo_name}"),
-        "wiki",
+        &wiki_filters,
+        &[rg_core::search::filters::Kind::Wiki],
         None,
         1,
         20,
@@ -129,10 +136,15 @@ async fn migrations_crud_counters_and_fts_work_on_server_database() {
     assert_eq!(wiki_total, 1);
     assert_eq!(wiki_results.first().map(|result| result.id), Some(page.id));
 
+    let repo_filters = rg_core::search::filters::SearchFilters::parse(
+        &format!("{repo_name} author:{username}"),
+        rg_core::search::filters::Kind::Repos,
+    )
+    .expect("parse repository search filters");
     let (repo_results, repo_total) = rg_core::search::service::search(
         &db,
-        &format!("{repo_name} author:{username}"),
-        "repos",
+        &repo_filters,
+        &[rg_core::search::filters::Kind::Repos],
         None,
         1,
         20,
@@ -147,8 +159,8 @@ async fn migrations_crud_counters_and_fts_work_on_server_database() {
         .expect("delete wiki page and FTS row");
     let (_, wiki_total_after_delete) = rg_core::search::service::search(
         &db,
-        &format!("{wiki_term} repo:{username}/{repo_name}"),
-        "wiki",
+        &wiki_filters,
+        &[rg_core::search::filters::Kind::Wiki],
         None,
         1,
         20,
