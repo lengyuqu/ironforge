@@ -344,6 +344,30 @@ pub async fn poll_job(
                         variables.remove(reserved);
                     }
                     if let Some(pipeline) = &pipeline {
+                        // Plain repository/environment variables are injected
+                        // before secrets, so a secret with the same name wins.
+                        match rg_db::ops::ci_variable_ops::effective_for_job(
+                            &state.db,
+                            pipeline.repo_id,
+                            job.environment_name.as_deref(),
+                        )
+                        .await
+                        {
+                            Ok(values) => {
+                                for (name, value) in values {
+                                    if crate::api::ci_names::injectable_ci_name(&name) {
+                                        variables.insert(name, serde_json::json!(value));
+                                    }
+                                }
+                            }
+                            Err(error) => {
+                                tracing::error!(pipeline_id, %error, "failed to load CI variables for external runner");
+                                return Err(AppError::internal(
+                                    "failed to prepare job environment",
+                                )
+                                .into_response());
+                            }
+                        }
                         // A draft branch (#18) runs the pusher's own CI config
                         // unreviewed, so the repository's secrets are never sent
                         // to a runner for it. This is the external-runner half
@@ -705,13 +729,14 @@ pub async fn download_cache(
         Ok(key) => key,
         Err(error) => return error.into_response(),
     };
-    let path = cache_archive_path(&state, repo_id, key);
-    let key_hash = cache_key_hash(key);
+    let key_hash = crate::api::ci_caches::cache_key_hash(key);
+    let path = crate::api::ci_caches::cache_archive_path(&state, repo_id, &key_hash);
+    let _guard = rg_db::ops::ci_retention_ops::lock_cache_key(repo_id, &key_hash).await;
     if let Ok(Some(entry)) =
         rg_db::ops::ci_retention_ops::find_cache_entry(&state.db, repo_id, &key_hash).await
     {
         if entry.expires_at <= chrono::Utc::now() {
-            let _ = tokio::fs::remove_file(&path).await;
+            let _ = crate::api::ci_caches::remove_entry_archive(&state, repo_id, &entry).await;
             let _ = rg_db::ops::ci_retention_ops::delete_cache_entry(&state.db, entry.id).await;
             return AppError::not_found("cache entry expired").into_response();
         }
@@ -754,6 +779,8 @@ pub async fn upload_cache(
     headers: HeaderMap,
     body: Bytes,
 ) -> impl IntoResponse {
+    use tokio::io::AsyncWriteExt;
+
     let (job, repo_id) = match assigned_job_repo(&state, runner_id, job_id).await {
         Ok(value) => value,
         Err(error) => return error.into_response(),
@@ -768,38 +795,69 @@ pub async fn upload_cache(
         Ok(key) => key,
         Err(error) => return error.into_response(),
     };
-    let path = cache_archive_path(&state, repo_id, key);
-    if let Some(parent) = path.parent() {
-        if let Err(error) = tokio::fs::create_dir_all(parent).await {
-            return AppError::internal(error).into_response();
-        }
-    }
-    let temporary = path.with_extension("tar.tmp");
-    if let Err(error) = tokio::fs::write(&temporary, body).await {
+    let key_hash = crate::api::ci_caches::cache_key_hash(key);
+    let path = crate::api::ci_caches::cache_archive_path(&state, repo_id, &key_hash);
+    let _guard = rg_db::ops::ci_retention_ops::lock_cache_key(repo_id, &key_hash).await;
+    let parent = match path.parent() {
+        Some(parent) => parent,
+        None => return AppError::internal("cache path has no parent").into_response(),
+    };
+    if let Err(error) = tokio::fs::create_dir_all(parent).await {
         return AppError::internal(error).into_response();
     }
-    if let Err(error) = tokio::fs::rename(&temporary, &path).await {
+    // A unique temporary created with create_new cannot follow a planted
+    // symlink or collide with another upload; a failure removes it.
+    let temporary = parent.join(format!(
+        "{key_hash}.{}.{}.tmp",
+        std::process::id(),
+        uuid::Uuid::new_v4()
+    ));
+    let write_result = async {
+        let mut file = tokio::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)
+            .await?;
+        file.write_all(&body).await?;
+        file.flush().await?;
+        drop(file);
+        tokio::fs::rename(&temporary, &path).await
+    }
+    .await;
+    if let Err(error) = write_result {
+        let _ = tokio::fs::remove_file(&temporary).await;
         return AppError::internal(error).into_response();
     }
     let policy = match rg_db::ops::ci_retention_ops::get_policy(&state.db, repo_id).await {
         Ok(policy) => policy,
-        Err(error) => return AppError::internal(error).into_response(),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            return AppError::internal(error).into_response();
+        }
     };
     let size = match tokio::fs::metadata(&path).await {
         Ok(meta) => meta.len() as i64,
-        Err(error) => return AppError::internal(error).into_response(),
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&path).await;
+            return AppError::internal(error).into_response();
+        }
     };
     if let Err(error) = rg_db::ops::ci_retention_ops::upsert_cache_entry(
         &state.db,
         repo_id,
-        &cache_key_hash(key),
+        &key_hash,
         path.to_string_lossy().as_ref(),
         size,
         policy.cache_retention_days,
     )
     .await
     {
+        // The archive was replaced but metadata could not be written: drop
+        // both so a stale row never points at missing/old data.
         let _ = tokio::fs::remove_file(&path).await;
+        let _ =
+            rg_db::ops::ci_retention_ops::delete_cache_entry_by_key(&state.db, repo_id, &key_hash)
+                .await;
         return AppError::internal(error).into_response();
     }
     StatusCode::NO_CONTENT.into_response()
@@ -837,20 +895,6 @@ fn cache_key_header(headers: &HeaderMap) -> Result<&str, AppError> {
         return Err(AppError::bad_request("cache key must contain 1-512 bytes"));
     }
     Ok(key)
-}
-
-fn cache_archive_path(state: &AppState, repo_id: i64, key: &str) -> std::path::PathBuf {
-    let name = cache_key_hash(key);
-    state
-        .repo_root
-        .join("_ci_cache")
-        .join(repo_id.to_string())
-        .join(format!("{name}.tar"))
-}
-
-fn cache_key_hash(key: &str) -> String {
-    use sha2::{Digest, Sha256};
-    hex::encode(Sha256::digest(key.as_bytes()))
 }
 
 async fn decrypted_repo_secrets(

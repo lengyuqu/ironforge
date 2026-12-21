@@ -1476,6 +1476,24 @@ fn build_routes(
             "/repos/{owner}/{name}/actions/secrets/{secret_name}",
             axum::routing::put(api::ci_secrets::put).delete(api::ci_secrets::delete),
         )
+        .route(
+            "/repos/{owner}/{name}/actions/variables",
+            get(api::ci_variables::list),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/variables/{variable_name}",
+            get(api::ci_variables::get)
+                .put(api::ci_variables::put)
+                .delete(api::ci_variables::delete),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/caches",
+            get(api::ci_caches::list),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/caches/{cache_id}",
+            axum::routing::delete(api::ci_caches::delete),
+        )
         // Repository archive download
         .route(
             "/repos/{owner}/{name}/archive/{archive}",

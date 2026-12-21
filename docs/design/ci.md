@@ -40,6 +40,7 @@ Pipeline → Job → Step。每个 Job 可以有独立镜像、环境变量、Se
 ## 4. Secret 与令牌
 
 - 仓库/组织 Secret 注入 Job；值不进入日志与 API 响应。
+- 仓库 CI Variable 是普通配置（明文返回），可按仓库或部署环境作用域注入；作业内优先级为工作流变量 < 仓库变量 < 环境变量 < Secret。变量名共用 Secret 的保留名规则，写入需要仓库管理员。
 - CI Job 使用短时 job token，scope 由服务端按 job 签发；令牌有过期上限。
 - 受保护环境需要真人审批（1–10 人，Agent 不能作为审批人），见 [授权文档](authorization.md) §7。
 - OIDC：Job 可换取 audience 绑定的 EdDSA 令牌，claims 绑定 job/pipeline/repo 与实际执行主体。

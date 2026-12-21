@@ -328,7 +328,7 @@ erDiagram
 | 仓库 | `repositories`、`repo_collaborators`、`repo_stars`、`repo_watches`、`protected_branches`、`protected_tags`、`deploy_keys`、`commit_statuses` |
 | Issue / PR / Review | `issues`、`issue_comments`、`labels`、`issue_labels`、`milestones`、`pull_requests`、`pr_reviews`、`review_comments`、`pr_events`、`merge_queue_entries` |
 | Wiki / Release / LFS | `wiki_pages`、`wiki_revisions`、`releases`、`release_assets`、`lfs_objects`、`attachments` |
-| CI/CD | `pipelines`、`pipeline_stages`、`pipeline_jobs`、`runners`、`artifacts`、`ci_secrets`、`ci_environments`、`ci_environment_approvals`、`ci_retention_policies`、`ci_cache_entries` |
+| CI/CD | `pipelines`、`pipeline_stages`、`pipeline_jobs`、`runners`、`artifacts`、`ci_secrets`、`ci_variables`、`ci_environments`、`ci_environment_approvals`、`ci_retention_policies`、`ci_cache_entries` |
 | 组织与通知 | `organizations`、`teams`、`team_members`、`organization_members`、`notifications` |
 | Package / OCI | `package_registries`、`packages`、`package_versions`、`package_files`、`oci_repositories`、`oci_blobs`、`oci_manifests`、`oci_uploads` |
 | 扩展能力 | `webhooks`、`webhook_deliveries`、`mirrors`、`boards`、`board_columns`、`board_cards`、`time_entries`、`import_tasks`、`audit_logs` |

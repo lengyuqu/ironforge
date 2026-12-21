@@ -140,3 +140,86 @@ pub async fn delete_cache_entry(db: &DatabaseConnection, id: i64) -> Result<()> 
         .context("db: delete CI cache entry")?;
     Ok(())
 }
+
+/// Cache entries of one repository, newest first. Callers filter expired
+/// rows after reconciling their archive files.
+pub async fn list_by_repo(
+    db: &DatabaseConnection,
+    repo_id: i64,
+) -> Result<Vec<ci_cache_entry::Model>> {
+    ci_cache_entry::Entity::find()
+        .filter(ci_cache_entry::Column::RepoId.eq(repo_id))
+        .order_by_desc(ci_cache_entry::Column::CreatedAt)
+        .order_by_desc(ci_cache_entry::Column::Id)
+        .all(db)
+        .await
+        .context("db: list CI cache entries by repo")
+}
+
+pub async fn find_cache_entry_by_id(
+    db: &DatabaseConnection,
+    id: i64,
+) -> Result<Option<ci_cache_entry::Model>> {
+    ci_cache_entry::Entity::find_by_id(id)
+        .one(db)
+        .await
+        .context("db: find CI cache entry by id")
+}
+
+pub async fn delete_cache_entry_by_key(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    key_hash: &str,
+) -> Result<()> {
+    ci_cache_entry::Entity::delete_many()
+        .filter(ci_cache_entry::Column::RepoId.eq(repo_id))
+        .filter(ci_cache_entry::Column::KeyHash.eq(key_hash))
+        .exec(db)
+        .await
+        .context("db: delete CI cache entry by key")?;
+    Ok(())
+}
+
+pub async fn update_cache_size(db: &DatabaseConnection, id: i64, size: i64) -> Result<()> {
+    if let Some(model) = ci_cache_entry::Entity::find_by_id(id).one(db).await? {
+        let mut active: ci_cache_entry::ActiveModel = model.into();
+        active.size = Set(size);
+        active
+            .update(db)
+            .await
+            .context("db: update CI cache size")?;
+    }
+    Ok(())
+}
+
+type CacheKey = (i64, String);
+type CacheLocks =
+    std::sync::Mutex<std::collections::HashMap<CacheKey, std::sync::Weak<tokio::sync::Mutex<()>>>>;
+
+static CACHE_LOCKS: std::sync::OnceLock<CacheLocks> = std::sync::OnceLock::new();
+
+fn cache_lock_for(repo_id: i64, key_hash: &str) -> std::sync::Arc<tokio::sync::Mutex<()>> {
+    let locks = CACHE_LOCKS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    let mut guard = locks.lock().unwrap_or_else(|error| error.into_inner());
+    guard.retain(|_, lock| lock.strong_count() > 0);
+    if let Some(lock) = guard
+        .get(&(repo_id, key_hash.to_string()))
+        .and_then(std::sync::Weak::upgrade)
+    {
+        return lock;
+    }
+    let lock = std::sync::Arc::new(tokio::sync::Mutex::new(()));
+    guard.insert(
+        (repo_id, key_hash.to_string()),
+        std::sync::Arc::downgrade(&lock),
+    );
+    lock
+}
+
+/// Serialize mutations and reads of one repository cache key inside this
+/// process: runner restore/upload, user delete and retention cleanup all go
+/// through this lock so metadata and the archive file cannot disagree after a
+/// race.
+pub async fn lock_cache_key(repo_id: i64, key_hash: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    cache_lock_for(repo_id, key_hash).lock_owned().await
+}

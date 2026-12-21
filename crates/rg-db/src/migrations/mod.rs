@@ -115,6 +115,7 @@ pub mod m20261202_000002_create_webhook_delivery_payloads;
 pub mod m20261216_000001_add_import_full_migration_fields;
 pub mod m20261221_000001_add_issue_workflow_fields;
 pub mod m20261221_000001_add_repo_archived;
+pub mod m20261221_000001_create_ci_variables;
 
 use sea_orm_migration::prelude::*;
 
@@ -243,6 +244,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261216_000001_add_import_full_migration_fields::Migration),
             Box::new(m20261221_000001_add_issue_workflow_fields::Migration),
             Box::new(m20261221_000001_add_repo_archived::Migration),
+            Box::new(m20261221_000001_create_ci_variables::Migration),
         ]
     }
 }

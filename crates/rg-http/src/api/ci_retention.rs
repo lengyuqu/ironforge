@@ -7,7 +7,6 @@ use axum::{
     Json,
 };
 use serde::{Deserialize, Serialize};
-use std::path::{Path as FsPath, PathBuf};
 use utoipa::ToSchema;
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -100,7 +99,6 @@ pub async fn cleanup_expired_storage(
     state: &AppState,
     repo_filter: Option<i64>,
 ) -> anyhow::Result<CleanupResponse> {
-    let cache_root = state.repo_root.join("_ci_cache");
     let mut summary = CleanupResponse::default();
     for artifact in rg_db::ops::artifact_ops::list_expired(&state.db).await? {
         if let Some(repo_id) = repo_filter {
@@ -123,14 +121,25 @@ pub async fn cleanup_expired_storage(
         if repo_filter.is_some_and(|repo_id| repo_id != cache.repo_id) {
             continue;
         }
-        match safe_remove_file(PathBuf::from(&cache.file_path), &cache_root).await {
+        // Hold the same per-key lock runner uploads/downloads and user
+        // deletion take, and re-check expiry after acquiring it so a renewed
+        // entry is not removed.
+        let _guard =
+            rg_db::ops::ci_retention_ops::lock_cache_key(cache.repo_id, &cache.key_hash).await;
+        let current =
+            rg_db::ops::ci_retention_ops::find_cache_entry_by_id(&state.db, cache.id).await?;
+        let Some(current) = current else { continue };
+        if current.expires_at > chrono::Utc::now() {
+            continue;
+        }
+        match crate::api::ci_caches::remove_entry_archive(state, current.repo_id, &current).await {
             Ok(()) => {
-                rg_db::ops::ci_retention_ops::delete_cache_entry(&state.db, cache.id).await?;
+                rg_db::ops::ci_retention_ops::delete_cache_entry(&state.db, current.id).await?;
                 summary.caches_deleted += 1;
             }
             Err(error) => {
                 summary.failures += 1;
-                tracing::error!(cache_id = cache.id, %error, "refused to clean expired cache");
+                tracing::error!(cache_id = current.id, %error, "refused to clean expired cache");
             }
         }
     }
@@ -150,19 +159,6 @@ async fn artifact_repo_id(state: &AppState, job_id: i64) -> anyhow::Result<Optio
             .await?
             .map(|pipeline| pipeline.repo_id),
     )
-}
-
-async fn safe_remove_file(path: PathBuf, root: &FsPath) -> anyhow::Result<()> {
-    if !path.exists() {
-        return Ok(());
-    }
-    let canonical_path = tokio::fs::canonicalize(&path).await?;
-    let canonical_root = tokio::fs::canonicalize(root).await?;
-    if !canonical_path.starts_with(&canonical_root) {
-        anyhow::bail!("stored path is outside managed storage root");
-    }
-    tokio::fs::remove_file(canonical_path).await?;
-    Ok(())
 }
 
 pub async fn run_cleanup_loop(state: AppState) {
