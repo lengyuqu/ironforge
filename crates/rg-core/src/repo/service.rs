@@ -1664,7 +1664,9 @@ pub async fn combined_status_with_ci(
         {
             let state = match run.status.as_str() {
                 "success" => "success",
-                "running" | "pending" | "queued" | "waiting_approval" | "blocked" => "pending",
+                "running" | "pending" | "queued" | "manual" | "waiting_approval" | "blocked" => {
+                    "pending"
+                }
                 _ => "failure",
             };
             statuses.push(serde_json::json!({
