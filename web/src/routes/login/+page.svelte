@@ -13,7 +13,9 @@
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { auth, type PublicSsoProvider } from '$lib/api/client.svelte';
-  import { goto } from '$app/navigation';
+
+  import { page } from '$app/state';
+  import { authFormLink, authReturnPath } from '$lib/utils/authReturn';
 
   const t = createT();
   const ssoLatest = createLatest();
@@ -29,7 +31,7 @@
   // Redirect if already logged in (prevents flash of login form for authenticated users)
   $effect(() => {
     if (isLoggedIn()) {
-      goto('/dashboard');
+      window.location.replace(authReturnPath(page.url));
     }
   });
 
@@ -64,27 +66,11 @@
     }
   }
 
-  // Same-origin path to return to after login (`?redirect=`). Hard-fails to
-  // /dashboard unless it is a relative path starting with '/' (blocks
-  // `//evil.com` and absolute-URL open redirects).
-  function postLoginTarget(): string {
-    const params = new URLSearchParams(window.location.search);
-    const target = params.get('redirect');
-    if (target && target.startsWith('/') && !target.startsWith('//')) {
-      return target;
-    }
-    return '/dashboard';
-  }
-
   async function handleSubmit(e: Event) {
     e.preventDefault();
     localError = '';
     const ok = await login(username, password);
-    if (ok) {
-      window.location.href = postLoginTarget();
-    } else if (isMfaRequired()) {
-      localError = '';
-    } else {
+    if (!ok && !isMfaRequired()) {
       localError = getAuthError() || t('auth.login.failed');
     }
   }
@@ -93,9 +79,7 @@
     e.preventDefault();
     localError = '';
     const ok = await verifyMfa(mfaCode.trim(), useBackupCode);
-    if (ok) {
-      window.location.href = postLoginTarget();
-    } else {
+    if (!ok) {
       localError = getAuthError() || t('auth.login.mfa_failed');
     }
   }
@@ -174,7 +158,7 @@
 
     <p class="footer">
       {t('auth.login.footer', { link: '' })}
-      <a href="/register">{t('auth.login.footer_link')}</a>
+      <a href={authFormLink('/register', page.url)}>{t('auth.login.footer_link')}</a>
       <span class="separator">·</span>
       <a href="/forgot-password">{t('auth.login.forgot_password')}</a>
     </p>

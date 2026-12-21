@@ -4,6 +4,9 @@
   import { register, getAuthError, getAuthLoading } from '$lib/stores/auth.svelte';
   import { createT } from '$lib/i18n';
 
+  import { page } from '$app/state';
+  import { authFormLink, authReturnPath } from '$lib/utils/authReturn';
+
   const t = createT();
 
   let username = $state('');
@@ -16,7 +19,7 @@
     localError = '';
     const ok = await register(username, email, password);
     if (ok) {
-      window.location.href = '/dashboard';
+      window.location.replace(authReturnPath(page.url));
     } else {
       localError = getAuthError() || t('auth.register.failed');
     }
@@ -61,7 +64,7 @@
 
     <p class="footer">
       {t('auth.register.footer', { link: '' })}
-      <a href="/login">{t('auth.register.footer_link')}</a>
+      <a href={authFormLink('/login', page.url)}>{t('auth.register.footer_link')}</a>
     </p>
   </div>
 </div>
