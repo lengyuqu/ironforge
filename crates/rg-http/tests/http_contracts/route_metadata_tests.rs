@@ -65,6 +65,7 @@ mod legacy {
             || path.starts_with("/agents/")
             || path.starts_with("/notifications")
             || path.starts_with("/auth")
+            || matches!(path, "/oauth/device/code" | "/oauth/device/confirm" | "/oauth/token")
             || path == "/ws/notifications"
             // Gitea-client handshake endpoints: readable with any credential.
             || path == "/user"

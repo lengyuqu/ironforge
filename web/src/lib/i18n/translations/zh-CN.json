@@ -1428,6 +1428,16 @@
     "edit_title": "编辑发布"
   },
   "settings": {
+    "device": {
+      "title": "授权 ifg 登录",
+      "warning": "只输入你本人终端生成的验证码。请勿使用他人发来的验证码。",
+      "permissions": "ifg 将获得 90 天的仓库和账户权限（repo、user），包括写入和令牌管理。可在访问令牌页面撤销授权。",
+      "code": "设备验证码",
+      "allow": "授权",
+      "deny": "拒绝",
+      "accepted": "已授权，请返回终端。",
+      "denied": "已拒绝，未签发令牌。"
+    },
     "title": "设置",
     "nav_label": "仓库设置导航",
     "user_nav_label": "账号设置导航",

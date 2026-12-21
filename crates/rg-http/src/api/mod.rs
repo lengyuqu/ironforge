@@ -47,6 +47,7 @@ pub mod collab_work_packages;
 pub mod collaborators;
 pub mod dashboard;
 pub mod deploy_keys;
+pub mod device;
 pub mod drafts;
 pub mod gitea_compat;
 pub mod imports;

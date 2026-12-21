@@ -16,7 +16,7 @@
   $effect(() => {
     if (!isAuthReady()) return;
     if (!isLoggedIn()) {
-      goto('/login');
+      goto(page.url.pathname === '/settings/device' ? '/login?redirect=/settings/device' : '/login');
     }
   });
 

@@ -3,6 +3,8 @@ mod common;
 
 #[path = "http_accounts/api_tests.rs"]
 mod api_tests;
+#[path = "http_accounts/device_tests.rs"]
+mod device_tests;
 #[path = "http_accounts/jwt_revocation_tests.rs"]
 mod jwt_revocation_tests;
 #[path = "http_accounts/oauth_pkce_tests.rs"]

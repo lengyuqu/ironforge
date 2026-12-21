@@ -1638,40 +1638,57 @@ pub async fn get_combined_status(
     repo_name: &str,
     sha: &str,
 ) -> CoreResult<serde_json::Value> {
+    combined_status_with_ci(db, owner, repo_name, sha, false).await
+}
+
+/// Opt in to the latest native pipeline without changing legacy status clients.
+pub async fn combined_status_with_ci(
+    db: &DatabaseConnection,
+    owner: &str,
+    repo_name: &str,
+    sha: &str,
+    include_ci: bool,
+) -> CoreResult<serde_json::Value> {
     let repo = find_repo_by_owner_name(db, owner, repo_name)
         .await?
         .ok_or_else(|| CoreError::not_found("repository not found"))?;
 
-    let counts = rg_db::ops::commit_status_ops::get_combined_status(db, repo.id, sha).await?;
-    let total: i64 = counts.iter().map(|(_, c)| c).sum();
-
-    if total == 0 {
-        return Ok(serde_json::json!({
-            "state": "pending",
-            "sha": sha,
-            "total_count": 0,
-            "statuses": []
-        }));
+    // Compute the summary and rows from one snapshot. An update between
+    // separate count and list queries could otherwise report a false pass.
+    let external = rg_db::ops::commit_status_ops::list_by_sha(db, repo.id, sha).await?;
+    let mut statuses: Vec<_> = external.iter().map(|s| serde_json::json!(s)).collect();
+    if include_ci {
+        if let Some(run) = rg_db::ops::pipeline_ops::list_by_repo_and_commit(db, repo.id, sha, 1)
+            .await?
+            .first()
+        {
+            let state = match run.status.as_str() {
+                "success" => "success",
+                "running" | "pending" | "queued" | "manual" | "waiting_approval" | "blocked" => {
+                    "pending"
+                }
+                _ => "failure",
+            };
+            statuses.push(serde_json::json!({
+                "context": "IronForge CI", "pipeline_id": run.id, "sha": sha,
+                "state":state, "description":format!("#{} {}",run.id,run.status),
+            }));
+        }
     }
-
-    let state_map: std::collections::HashMap<&str, i64> =
-        counts.iter().map(|(k, v)| (k.as_str(), *v)).collect();
-    let combined = if state_map.get("failure").is_some_and(|&c| c > 0)
-        || state_map.get("error").is_some_and(|&c| c > 0)
+    let combined = if statuses
+        .iter()
+        .any(|s| matches!(s["state"].as_str(), Some("failure" | "error")))
     {
         "failure"
-    } else if state_map.get("pending").is_some_and(|&c| c > 0) {
+    } else if statuses.is_empty() || statuses.iter().any(|s| s["state"] == "pending") {
         "pending"
     } else {
         "success"
     };
-
-    let statuses = rg_db::ops::commit_status_ops::list_by_sha(db, repo.id, sha).await?;
-
     Ok(serde_json::json!({
         "state": combined,
         "sha": sha,
-        "total_count": total,
+        "total_count": statuses.len(),
         "statuses": statuses
     }))
 }

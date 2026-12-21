@@ -37,3 +37,70 @@ mod repository_ref_management_tests;
 mod repository_watchers_tests;
 #[path = "http_repositories/search_privacy_tests.rs"]
 mod search_privacy_tests;
+
+#[tokio::test]
+async fn combined_checks_opt_in_to_latest_pipeline_for_the_exact_commit() {
+    let (base, db) = common::spawn_test_app_with_db().await;
+    let (jwt, uid) = common::register_full(&base, "checksuser", "checks@example.test").await;
+    let repo = common::create_repo(&base, &jwt, "demo").await;
+    let sha = "a".repeat(40);
+    let url = format!("{base}/api/v1/repos/checksuser/demo/commits/{sha}/status");
+    let client = reqwest::Client::new();
+    let read = |suffix: &str| client.get(format!("{url}{suffix}")).bearer_auth(&jwt);
+    for (commit, status) in [
+        (&sha, "failed"),
+        (&sha, "success"),
+        (&"b".repeat(40), "failed"),
+    ] {
+        let run = rg_db::ops::pipeline_ops::create_pipeline(
+            &db,
+            repo,
+            commit,
+            "refs/heads/main",
+            "push",
+            Some(uid),
+        )
+        .await
+        .unwrap();
+        rg_db::ops::pipeline_ops::update_pipeline_status(&db, run.id, status, None, None)
+            .await
+            .unwrap();
+    }
+    let old = read("")
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(old["total_count"], 0);
+    let new = read("?include_ci=true")
+        .send()
+        .await
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    assert_eq!(new["state"], "success");
+    assert_eq!(new["total_count"], 1);
+    assert_eq!(new["statuses"][0]["sha"], sha);
+    let id = new["statuses"][0]["pipeline_id"].as_i64().unwrap();
+    for (status, expected) in [
+        ("manual", "pending"),
+        ("waiting_approval", "pending"),
+        ("failed", "failure"),
+    ] {
+        rg_db::ops::pipeline_ops::update_pipeline_status(&db, id, status, None, None)
+            .await
+            .unwrap();
+        let response = read("?include_ci=true")
+            .send()
+            .await
+            .unwrap()
+            .json::<serde_json::Value>()
+            .await
+            .unwrap();
+        assert_eq!(response["state"], expected, "pipeline status {status}");
+        assert_eq!(response["statuses"][0]["state"], expected);
+    }
+}
