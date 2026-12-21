@@ -1,7 +1,6 @@
 <script lang="ts">
   import { toErrorMessage } from '$lib/utils/error';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
-  import { goto } from '$app/navigation';
   import { tokens } from '$lib/api/client.svelte';
   import type { AccessToken } from '$lib/api/client.svelte';
   import { isAuthReady, isLoggedIn } from '$lib/stores/auth.svelte';
@@ -18,11 +17,7 @@
   let error = $state('');
 
   $effect(() => {
-    if (!isAuthReady()) return;
-    if (!isLoggedIn()) {
-      goto('/login');
-      return;
-    }
+    if (!isAuthReady() || !isLoggedIn()) return;
     void loadTokens();
   });
 

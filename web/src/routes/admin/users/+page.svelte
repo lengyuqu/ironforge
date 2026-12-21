@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loginLink } from '$lib/utils/authReturn';
   import { toErrorMessage } from '$lib/utils/error';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
@@ -30,7 +31,7 @@
 
   $effect(() => {
     if (!isAuthReady()) return;
-    if (!isLoggedIn()) { goto('/login'); return; }
+    if (!isLoggedIn()) { goto(loginLink(page.url)); return; }
     if (!isAdmin()) { goto('/dashboard'); return; }
     void loadUsers();
   });

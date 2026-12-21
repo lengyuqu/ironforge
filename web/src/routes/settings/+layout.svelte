@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { loginLink } from '$lib/utils/authReturn';
   import { page } from '$app/state';
   import { goto } from '$app/navigation';
   import { isAuthReady, isLoggedIn } from '$lib/stores/auth.svelte';
@@ -16,7 +17,7 @@
   $effect(() => {
     if (!isAuthReady()) return;
     if (!isLoggedIn()) {
-      goto(page.url.pathname === '/settings/device' ? '/login?redirect=/settings/device' : '/login');
+      goto(loginLink(page.url));
     }
   });
 
