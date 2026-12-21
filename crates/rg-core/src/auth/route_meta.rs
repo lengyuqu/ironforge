@@ -250,6 +250,25 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/pull_request_template"),
     repo("/repos/{owner}/{name}/issues").open().idem(),
     repo("/repos/{owner}/{name}/issues/{number}").open().idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/pin")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/unpin")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/lock")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/unlock")
+        .open()
+        .idem(),
+    other_repos("/repos/{owner}/{name}/issues/{number}/transfer").open(),
+    repo("/repos/{owner}/{name}/issues/{number}/develop")
+        .checked()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/branches")
+        .open()
+        .idem(),
     repo("/repos/{owner}/{name}/issues/{number}/labels")
         .open()
         .idem(),
@@ -459,6 +478,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/watch"),
     repo("/repos/{owner}/{name}/releases").idem(),
     repo("/repos/{owner}/{name}/releases/tags/{tag}").idem(),
+    repo("/repos/{owner}/{name}/releases/generate-notes").idem(),
     repo("/repos/{owner}/{name}/releases/{id}").idem(),
     repo("/repos/{owner}/{name}/releases/{id}/pipelines"),
     repo("/repos/{owner}/{name}/releases/{release_id}/assets").idem(),

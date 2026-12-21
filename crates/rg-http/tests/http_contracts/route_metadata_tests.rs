@@ -114,6 +114,18 @@ mod legacy {
             ["ai", "repos", _, _, rest @ ..] => rest,
             _ => return false,
         };
+        if !path.starts_with("//") {
+            if let Some(tail) = path.strip_prefix("/repos/") {
+                let parts: Vec<&str> = tail.split('/').collect();
+                if parts
+                    .iter()
+                    .all(|part| !part.is_empty() && *part != "." && *part != "..")
+                    && matches!(parts.as_slice(), [_, _, "issues", _, "transfer"])
+                {
+                    return true;
+                }
+            }
+        }
         matches!(
             rest,
             ["fork", ..] | ["forks", ..] | ["transfer", ..] | ["collaboration", "groups", ..]
@@ -178,6 +190,9 @@ mod legacy {
             segments.as_slice(),
             ["repos", _, _, "pulls", "compare"]
                 | ["repos", _, _, "pulls" | "releases", _, "pipelines"]
+                // Transferring an issue changes repository/number and must not
+                // be replayed from the source URL.
+                | ["repos", _, _, "issues", _, "transfer"]
         ) {
             return false;
         }
@@ -625,6 +640,9 @@ fn legacy_in_allowlist(path: &str) -> bool {
         ["ai", "repos", owner, name, rest @ ..] if listed(owner, name) => rest,
         _ => return false,
     };
+    if path.starts_with("/repos/") && matches!(rest, ["issues", _, "transfer"]) {
+        return false;
+    }
     !matches!(
         rest,
         ["fork", ..] | ["forks", ..] | ["transfer", ..] | ["collaboration", "groups", ..]

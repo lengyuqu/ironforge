@@ -1,0 +1,564 @@
+//! Issue workflow operations: pin/unpin, lock/unlock, cross-repository
+//! transfer and development-branch links.
+
+use std::collections::BTreeSet;
+
+use chrono::{DateTime, Utc};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait,
+};
+
+use crate::blob_storage::{BlobKey, BlobStorage};
+use crate::error::{CoreContext, CoreError, CoreResult};
+
+use rg_db::entities::{
+    attachment, board_card, collab_task, issue, issue_branch, issue_comment, issue_label,
+    issue_transfer, label, milestone, repository,
+};
+
+use super::service::get_issue;
+
+/// Outcome of a successful issue transfer.
+#[derive(Debug, Clone)]
+pub struct IssueTransferOutcome {
+    pub issue: issue::Model,
+    pub from_repo_id: i64,
+    pub from_number: i64,
+    pub to_repo_id: i64,
+    pub to_number: i64,
+}
+
+/// A branch linked to an issue through `issue develop`.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct IssueBranchView {
+    pub name: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Set an issue's pinned flag. Requires the caller to have checked write
+/// access; the route handler does that before calling.
+pub async fn set_issue_pinned(
+    db: &sea_orm::DatabaseConnection,
+    owner: &str,
+    repo_name: &str,
+    number: i64,
+    pinned: bool,
+) -> CoreResult<issue::Model> {
+    let mut active: issue::ActiveModel = get_issue(db, owner, repo_name, number).await?.into();
+    active.is_pinned = sea_orm::Set(pinned);
+    active.updated_at = sea_orm::Set(Utc::now());
+    active.update(db).await.context("db: update issue pinned")
+}
+
+/// Set an issue's locked flag. A locked issue only accepts comments from users
+/// with write access (enforced by [`crate::issue::add_comment`] and the REST
+/// handler).
+pub async fn set_issue_locked(
+    db: &sea_orm::DatabaseConnection,
+    owner: &str,
+    repo_name: &str,
+    number: i64,
+    locked: bool,
+) -> CoreResult<issue::Model> {
+    let mut active: issue::ActiveModel = get_issue(db, owner, repo_name, number).await?.into();
+    active.is_locked = sea_orm::Set(locked);
+    active.updated_at = sea_orm::Set(Utc::now());
+    active.update(db).await.context("db: update issue locked")
+}
+
+/// List development branches linked to an issue (newest first).
+pub async fn list_issue_branches(
+    db: &sea_orm::DatabaseConnection,
+    owner: &str,
+    repo_name: &str,
+    number: i64,
+) -> CoreResult<Vec<IssueBranchView>> {
+    let issue = get_issue(db, owner, repo_name, number).await?;
+    let rows = issue_branch::Entity::find()
+        .filter(issue_branch::Column::IssueId.eq(issue.id))
+        .order_by_desc(issue_branch::Column::CreatedAt)
+        .order_by_desc(issue_branch::Column::Id)
+        .all(db)
+        .await
+        .context("db: list issue branches")?;
+    Ok(rows
+        .into_iter()
+        .map(|row| IssueBranchView {
+            name: row.branch_name,
+            created_at: row.created_at,
+        })
+        .collect())
+}
+
+/// Record a development branch link for an issue. Fails with `Conflict` when
+/// the issue already links that branch.
+pub async fn link_issue_branch(
+    db: &sea_orm::DatabaseConnection,
+    issue_id: i64,
+    repo_id: i64,
+    branch: &str,
+) -> CoreResult<IssueBranchView> {
+    let model = issue_branch::ActiveModel {
+        id: sea_orm::NotSet,
+        issue_id: sea_orm::Set(issue_id),
+        repo_id: sea_orm::Set(repo_id),
+        branch_name: sea_orm::Set(branch.to_string()),
+        created_at: sea_orm::Set(Utc::now()),
+    };
+    let inserted = model.insert(db).await.map_err(|error| {
+        let message = error.to_string();
+        if message.contains("UNIQUE") || message.contains("Duplicate") || message.contains("unique")
+        {
+            CoreError::conflict(format!("branch '{branch}' is already linked to this issue"))
+        } else {
+            CoreError::Internal(anyhow::Error::new(error).context("db: link issue branch"))
+        }
+    })?;
+    Ok(IssueBranchView {
+        name: inserted.branch_name,
+        created_at: inserted.created_at,
+    })
+}
+
+/// Remove a link created moments earlier when the Git branch could not be
+/// created.
+pub async fn unlink_issue_branch(
+    db: &sea_orm::DatabaseConnection,
+    issue_id: i64,
+    branch: &str,
+) -> CoreResult<()> {
+    issue_branch::Entity::delete_many()
+        .filter(issue_branch::Column::IssueId.eq(issue_id))
+        .filter(issue_branch::Column::BranchName.eq(branch))
+        .exec(db)
+        .await
+        .context("db: unlink issue branch")?;
+    Ok(())
+}
+
+/// Validate a branch name for `issue develop`.
+pub fn validate_develop_branch_name(name: &str) -> CoreResult<()> {
+    if name.is_empty()
+        || name.len() > 1024
+        || name.starts_with('-')
+        || name == "HEAD"
+        || name.chars().any(char::is_control)
+        || name
+            .split('/')
+            .any(|part| part.is_empty() || part.len() > 255)
+    {
+        return Err(CoreError::invalid_input(format!(
+            "'{name}' is not a valid branch name"
+        )));
+    }
+    gix::refs::FullName::try_from(format!("refs/heads/{name}"))
+        .map(|_| ())
+        .map_err(|_| CoreError::invalid_input(format!("'{name}' is not a valid branch name")))
+}
+
+/// Default branch name for `issue develop`: `issue-<number>-<slug>`.
+pub fn default_develop_branch_name(number: i64, title: &str) -> String {
+    let mut slug = String::new();
+    let mut last_dash = false;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            slug.push(ch.to_ascii_lowercase());
+            last_dash = false;
+        } else if !slug.is_empty() && !last_dash {
+            slug.push('-');
+            last_dash = true;
+        }
+    }
+    let slug = slug.trim_matches('-');
+    let mut name = if slug.is_empty() {
+        format!("issue-{number}")
+    } else {
+        format!("issue-{number}-{slug}")
+    };
+    if name.len() > 100 {
+        name.truncate(100);
+        while name.ends_with('-') {
+            name.pop();
+        }
+    }
+    name
+}
+
+/// Escape a name for a simple subprocess-free error message.
+fn quote_list(items: &BTreeSet<String>) -> String {
+    items
+        .iter()
+        .map(|item| format!("'{item}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// Transfer an issue from `source` to `target`.
+///
+/// The operation is transactional and refuses (409) any association that
+/// cannot be preserved without data loss:
+/// - board cards (boards belong to the source repository);
+/// - collaboration tasks linked to the issue number (tasks are per repository);
+/// - development branches linked to the issue;
+/// - labels or a milestone that do not exist in the target repository.
+///
+/// Labels and milestones with the same name in the target repository are
+/// remapped. Issue comments, reactions, assignees, time entries and
+/// attachments follow the issue; attachment blobs are moved to the target
+/// repository's blob prefix before the transaction commits, and the old blobs
+/// are removed after commit.
+pub async fn transfer_issue(
+    db: &sea_orm::DatabaseConnection,
+    storage: &dyn BlobStorage,
+    source: &repository::Model,
+    target: &repository::Model,
+    number: i64,
+) -> CoreResult<IssueTransferOutcome> {
+    if source.id == target.id {
+        return Err(CoreError::invalid_input(
+            "source and target repository are the same",
+        ));
+    }
+
+    let txn = db
+        .begin()
+        .await
+        .context("db: begin issue transfer transaction")?;
+
+    let existing = issue::Entity::find()
+        .filter(issue::Column::RepoId.eq(source.id))
+        .filter(issue::Column::Number.eq(number))
+        .filter(issue::Column::DeletedAt.is_null())
+        .one(&txn)
+        .await
+        .context("db: find issue for transfer")?
+        .ok_or_else(|| CoreError::not_found("issue not found"))?;
+
+    // Associations that cannot cross repositories.
+    if board_card::Entity::find()
+        .filter(board_card::Column::IssueId.eq(existing.id))
+        .one(&txn)
+        .await
+        .context("db: check board cards for transfer")?
+        .is_some()
+    {
+        return Err(blocked(
+            "issue is on a board in the source repository; remove it from the board before transferring",
+        ));
+    }
+    if collab_task::Entity::find()
+        .filter(collab_task::Column::RepoId.eq(source.id))
+        .filter(collab_task::Column::IssueNumber.eq(number))
+        .one(&txn)
+        .await
+        .context("db: check collaboration tasks for transfer")?
+        .is_some()
+    {
+        return Err(blocked(
+            "a collaboration task in the source repository references this issue; update or remove that link before transferring",
+        ));
+    }
+    if issue_branch::Entity::find()
+        .filter(issue_branch::Column::IssueId.eq(existing.id))
+        .one(&txn)
+        .await
+        .context("db: check issue branches for transfer")?
+        .is_some()
+    {
+        return Err(blocked(
+            "the issue has a linked development branch in the source repository; branches cannot be transferred",
+        ));
+    }
+
+    // Labels: every label must exist in the target repository by name.
+    let mut source_label_names: BTreeSet<String> = existing
+        .labels
+        .as_deref()
+        .and_then(|raw| serde_json::from_str::<Vec<String>>(raw).ok())
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let junction_rows = issue_label::Entity::find()
+        .filter(issue_label::Column::IssueId.eq(existing.id))
+        .all(&txn)
+        .await
+        .context("db: load issue labels for transfer")?;
+    if !junction_rows.is_empty() {
+        let label_ids: Vec<i64> = junction_rows.iter().map(|row| row.label_id).collect();
+        let labels = label::Entity::find()
+            .filter(label::Column::Id.is_in(label_ids))
+            .all(&txn)
+            .await
+            .context("db: load labels for transfer")?;
+        for row in labels {
+            source_label_names.insert(row.name);
+        }
+    }
+    let target_labels = label::Entity::find()
+        .filter(label::Column::RepoId.eq(target.id))
+        .all(&txn)
+        .await
+        .context("db: load target labels for transfer")?;
+    let mut target_label_by_name = std::collections::HashMap::new();
+    for row in target_labels {
+        target_label_by_name.insert(row.name, row.id);
+    }
+    let missing_labels: BTreeSet<String> = source_label_names
+        .iter()
+        .filter(|name| !target_label_by_name.contains_key(*name))
+        .cloned()
+        .collect();
+    if !missing_labels.is_empty() {
+        return Err(blocked(format!(
+            "target repository is missing labels: {}; create them in the target repository before transferring",
+            quote_list(&missing_labels)
+        )));
+    }
+    let target_label_ids: Vec<i64> = source_label_names
+        .iter()
+        .filter_map(|name| target_label_by_name.get(name).copied())
+        .collect();
+
+    // Milestone: map by title when the target has exactly one with that name.
+    let target_milestone_id = match existing.milestone_id {
+        None => None,
+        Some(milestone_id) => {
+            let source_milestone = milestone::Entity::find_by_id(milestone_id)
+                .one(&txn)
+                .await
+                .context("db: load milestone for transfer")?
+                .filter(|row| row.repo_id == source.id)
+                .ok_or_else(|| blocked("issue milestone is missing from the source repository"))?;
+            let matches = milestone::Entity::find()
+                .filter(milestone::Column::RepoId.eq(target.id))
+                .filter(milestone::Column::Title.eq(source_milestone.title.clone()))
+                .all(&txn)
+                .await
+                .context("db: find target milestone for transfer")?;
+            match matches.len() {
+                0 => {
+                    return Err(blocked(format!(
+                        "target repository is missing milestone '{}'; create it before transferring",
+                        source_milestone.title
+                    )))
+                }
+                1 => Some(matches[0].id),
+                _ => {
+                    return Err(blocked(format!(
+                        "target repository has multiple milestones named '{}'; disambiguate before transferring",
+                        source_milestone.title
+                    )))
+                }
+            }
+        }
+    };
+
+    // Attachments of the issue and its comments follow the issue. Their blobs
+    // are keyed by repository id, so move each blob to the target prefix.
+    let comments = issue_comment::Entity::find()
+        .filter(issue_comment::Column::IssueId.eq(existing.id))
+        .all(&txn)
+        .await
+        .context("db: load issue comments for transfer")?;
+    let comment_ids: Vec<i64> = comments.iter().map(|comment| comment.id).collect();
+    let mut attachment_filter =
+        sea_orm::Condition::any().add(attachment::Column::IssueId.eq(existing.id));
+    if !comment_ids.is_empty() {
+        attachment_filter = attachment_filter
+            .add(attachment::Column::IssueCommentId.is_in(comment_ids.iter().copied()));
+    }
+    let attachments = attachment::Entity::find()
+        .filter(attachment::Column::RepoId.eq(source.id))
+        .filter(attachment_filter)
+        .order_by_asc(attachment::Column::Id)
+        .all(&txn)
+        .await
+        .context("db: load attachments for transfer")?;
+
+    let mut moved_blobs: Vec<(attachment::Model, String, String)> =
+        Vec::with_capacity(attachments.len());
+    let mut written_blobs: Vec<BlobKey> = Vec::new();
+    for row in attachments {
+        let old_key = BlobKey::new(row.blob_key.clone())
+            .map_err(|_| CoreError::internal("stored attachment blob key is invalid"))?;
+        let new_key = BlobKey::from_segments([
+            "attachments",
+            target.id.to_string().as_str(),
+            row.uuid.as_str(),
+            row.filename.as_str(),
+        ])
+        .map_err(|_| CoreError::internal("could not build target attachment blob key"))?;
+        let data = match storage.get(&old_key).await {
+            Ok(data) => data,
+            Err(crate::blob_storage::BlobStorageError::NotFound(_)) => {
+                cleanup_blobs(storage, &written_blobs).await;
+                return Err(blocked(format!(
+                    "attachment '{}' content is missing from storage; restore it before transferring",
+                    row.filename
+                )));
+            }
+            Err(error) => {
+                cleanup_blobs(storage, &written_blobs).await;
+                return Err(CoreError::Internal(
+                    anyhow::Error::new(error).context("failed to read attachment for transfer"),
+                ));
+            }
+        };
+        if let Err(error) = storage.put(&new_key, &data).await {
+            cleanup_blobs(storage, &written_blobs).await;
+            return Err(CoreError::Internal(
+                anyhow::Error::new(error).context("failed to write transferred attachment"),
+            ));
+        }
+        written_blobs.push(new_key.clone());
+        moved_blobs.push((row, old_key.to_string(), new_key.to_string()));
+    }
+
+    // Allocate the next number in the target repository.
+    let new_number = issue::Entity::find()
+        .filter(issue::Column::RepoId.eq(target.id))
+        .order_by_desc(issue::Column::Number)
+        .one(&txn)
+        .await
+        .context("db: read target issue number")?
+        .map_or(1, |row| row.number + 1);
+
+    let now = Utc::now();
+    let mut active: issue::ActiveModel = existing.clone().into();
+    active.repo_id = sea_orm::Set(target.id);
+    active.number = sea_orm::Set(new_number);
+    active.milestone_id = sea_orm::Set(target_milestone_id);
+    active.original_repo_id = sea_orm::Set(Some(existing.original_repo_id.unwrap_or(source.id)));
+    active.original_number = sea_orm::Set(Some(existing.original_number.unwrap_or(number)));
+    active.updated_at = sea_orm::Set(now);
+    let updated = match active.update(&txn).await {
+        Ok(updated) => updated,
+        Err(error) => {
+            cleanup_blobs(storage, &written_blobs).await;
+            let message = error.to_string();
+            if message.contains("UNIQUE")
+                || message.contains("Duplicate")
+                || message.contains("duplicate key")
+            {
+                return Err(CoreError::conflict(
+                    "the issue or target issue number changed concurrently; re-read and retry the transfer",
+                ));
+            }
+            return Err(CoreError::Internal(
+                anyhow::Error::from(error).context("db: transfer issue"),
+            ));
+        }
+    };
+
+    if let Err(error) = (|| async {
+        issue_label::Entity::delete_many()
+            .filter(issue_label::Column::IssueId.eq(existing.id))
+            .exec(&txn)
+            .await
+            .context("db: clear source issue labels")?;
+        for label_id in &target_label_ids {
+            issue_label::ActiveModel {
+                id: sea_orm::NotSet,
+                issue_id: sea_orm::Set(existing.id),
+                label_id: sea_orm::Set(*label_id),
+                created_at: sea_orm::Set(now),
+            }
+            .insert(&txn)
+            .await
+            .context("db: insert target issue labels")?;
+        }
+        for (row, _, new_key) in &moved_blobs {
+            let mut attachment_active: attachment::ActiveModel = row.clone().into();
+            attachment_active.repo_id = sea_orm::Set(target.id);
+            attachment_active.blob_key = sea_orm::Set(new_key.clone());
+            attachment_active
+                .update(&txn)
+                .await
+                .context("db: move attachment ownership")?;
+        }
+        issue_transfer::ActiveModel {
+            id: sea_orm::NotSet,
+            issue_id: sea_orm::Set(updated.id),
+            from_repo_id: sea_orm::Set(source.id),
+            from_number: sea_orm::Set(number),
+            to_repo_id: sea_orm::Set(target.id),
+            to_number: sea_orm::Set(new_number),
+            created_at: sea_orm::Set(now),
+        }
+        .insert(&txn)
+        .await
+        .context("db: record issue transfer")?;
+        Ok::<(), anyhow::Error>(())
+    })()
+    .await
+    {
+        cleanup_blobs(storage, &written_blobs).await;
+        return Err(CoreError::Internal(error));
+    }
+
+    if let Err(error) = txn.commit().await {
+        cleanup_blobs(storage, &written_blobs).await;
+        return Err(CoreError::Internal(
+            anyhow::Error::from(error).context("db: commit issue transfer"),
+        ));
+    }
+
+    // Old blobs are no longer referenced; remove them best-effort.
+    for (_, old_key, _) in &moved_blobs {
+        if let Ok(key) = BlobKey::new(old_key.clone()) {
+            if let Err(error) = storage.delete(&key).await {
+                tracing::warn!(%error, %key, "failed to remove old attachment blob after transfer");
+            }
+        }
+    }
+
+    Ok(IssueTransferOutcome {
+        issue: updated,
+        from_repo_id: source.id,
+        from_number: number,
+        to_repo_id: target.id,
+        to_number: new_number,
+    })
+}
+
+/// Where a transferred issue moved from an old `(repo_id, number)` reference.
+#[derive(Debug, Clone)]
+pub struct IssueTransferTarget {
+    pub to_repo_id: i64,
+    pub to_number: i64,
+}
+
+/// Resolve the latest transfer for a source `(repo_id, number)`.
+pub async fn find_transfer_target(
+    db: &sea_orm::DatabaseConnection,
+    from_repo_id: i64,
+    from_number: i64,
+) -> CoreResult<Option<IssueTransferTarget>> {
+    let row = issue_transfer::Entity::find()
+        .filter(issue_transfer::Column::FromRepoId.eq(from_repo_id))
+        .filter(issue_transfer::Column::FromNumber.eq(from_number))
+        .order_by_desc(issue_transfer::Column::Id)
+        .one(db)
+        .await
+        .context("db: find issue transfer")?;
+    Ok(row.map(|row| IssueTransferTarget {
+        to_repo_id: row.to_repo_id,
+        to_number: row.to_number,
+    }))
+}
+
+fn blocked(message: impl Into<String>) -> CoreError {
+    CoreError::Coded {
+        status: 409,
+        code: "ISSUE_TRANSFER_BLOCKED",
+        message: message.into(),
+    }
+}
+
+async fn cleanup_blobs(storage: &dyn BlobStorage, keys: &[BlobKey]) {
+    for key in keys {
+        if let Err(error) = storage.delete(key).await {
+            tracing::warn!(%error, %key, "failed to clean up staged transfer blob");
+        }
+    }
+}

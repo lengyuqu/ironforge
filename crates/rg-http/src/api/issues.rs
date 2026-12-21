@@ -121,6 +121,9 @@ pub struct ListQuery {
     /// Filter by assignee username (ISSUE-105).
     #[serde(default)]
     pub assignee: Option<String>,
+    /// Filter by author username.
+    #[serde(default)]
+    pub author: Option<String>,
     /// Filter by milestone: `{id}`, `none` (no milestone) or `*` (any milestone).
     #[serde(default)]
     pub milestone: Option<String>,
@@ -354,6 +357,19 @@ pub async fn list_issues(
         }
         _ => None,
     };
+    let author = match params.author.as_deref().map(str::trim) {
+        Some(username) if !username.is_empty() => {
+            match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
+                Ok(Some(user)) => Some(user.id),
+                Ok(None) => {
+                    return AppError::not_found(format!("unknown author: {username}"))
+                        .into_response();
+                }
+                Err(e) => return AppError::from(e).into_response(),
+            }
+        }
+        _ => None,
+    };
     let milestone = match params.milestone.as_deref().map(str::trim) {
         None | Some("") => None,
         Some("none") => Some(MilestoneFilter::None),
@@ -405,6 +421,7 @@ pub async fn list_issues(
         milestone,
         label_ids: &label_ids,
         assignee_id: assignee,
+        author_id: author,
         keyword,
         sort: params.sort,
     };
@@ -444,17 +461,51 @@ pub async fn get_issue(
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if let Err(e) = resolve_and_check_read_access(&state, &headers, &owner, &repo).await {
-        return e.into_response();
-    }
+    let repo_model = match resolve_and_check_read_access(&state, &headers, &owner, &repo).await {
+        Ok(repo) => repo,
+        Err(e) => return e.into_response(),
+    };
 
     match rg_core::issue::get_issue(&state.db, &owner, &repo, number).await {
         Ok(issue) => {
             let issue = issue_with_author(&state.db, issue).await;
             (StatusCode::OK, Json(issue)).into_response()
         }
+        Err(rg_core::error::CoreError::NotFound(message)) => {
+            // A transferred issue keeps its old reference alive: redirect the
+            // old repository/number to the issue's new location.
+            match transferred_issue_location(&state, repo_model.id, number).await {
+                Ok(Some(location)) => (
+                    StatusCode::PERMANENT_REDIRECT,
+                    [(axum::http::header::LOCATION, location)],
+                )
+                    .into_response(),
+                Ok(None) => AppError::not_found(message).into_response(),
+                Err(error) => AppError::from(error).into_response(),
+            }
+        }
         Err(e) => AppError::from(e).into_response(),
     }
+}
+
+async fn transferred_issue_location(
+    state: &AppState,
+    from_repo_id: i64,
+    from_number: i64,
+) -> rg_core::error::CoreResult<Option<String>> {
+    let Some(target) =
+        rg_core::issue::find_transfer_target(&state.db, from_repo_id, from_number).await?
+    else {
+        return Ok(None);
+    };
+    let Some(repo) = rg_db::ops::repo_ops::find_by_id(&state.db, target.to_repo_id).await? else {
+        return Ok(None);
+    };
+    let owner = rg_core::repo::service::repo_namespace(&state.db, &repo).await?;
+    Ok(Some(format!(
+        "/api/v1/repos/{owner}/{}/issues/{}",
+        repo.name, target.to_number
+    )))
 }
 
 #[utoipa::path(
@@ -793,8 +844,28 @@ pub async fn add_comment(
         }
     };
 
-    if let Err(e) = resolve_and_check_read_access(&state, &headers, &owner, &repo).await {
-        return e.into_response();
+    let repo_model = match resolve_and_check_read_access(&state, &headers, &owner, &repo).await {
+        Ok(repo) => repo,
+        Err(e) => return e.into_response(),
+    };
+
+    // Locked conversations only accept comments from users who can write to
+    // the repository (the author of a comment does not bypass the lock).
+    match rg_core::issue::get_issue(&state.db, &owner, &repo, number).await {
+        Ok(issue) if issue.is_locked => {
+            let can_write =
+                rg_core::repo::service::can_write_repo(&state.db, &repo_model, Some(user_id))
+                    .await
+                    .unwrap_or(false);
+            if !can_write {
+                return AppError::forbidden(
+                    "issue is locked; only users with write access can comment",
+                )
+                .into_response();
+            }
+        }
+        Ok(_) => {}
+        Err(e) => return AppError::from(e).into_response(),
     }
 
     match rg_core::issue::add_comment(&state.db, &owner, &repo, number, user_id, req.body).await {
@@ -1203,6 +1274,365 @@ pub async fn set_issue_assignees(
             .into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
+}
+
+// ── Issue workflow: pin, lock, transfer, develop ────────────────────────
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct TransferIssueRequest {
+    /// Username or organization that owns the target repository.
+    pub new_owner: String,
+    /// Name of the target repository.
+    pub repo_name: String,
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct DevelopIssueRequest {
+    /// Branch name; defaults to `issue-<number>-<slug>`.
+    #[serde(default)]
+    pub name: Option<String>,
+    /// Base branch; defaults to the repository default branch.
+    #[serde(default)]
+    pub base: Option<String>,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct DevelopIssueResponse {
+    pub issue_number: i64,
+    pub name: String,
+    pub base: String,
+    pub sha: String,
+}
+
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/issues/{number}/pin",
+    tag = "Issues",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+    ),
+    responses(
+        (status = 200, description = "Issue pinned", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Write access required", body = serde_json::Value),
+        (status = 404, description = "Issue not found", body = serde_json::Value),
+    ),
+)]
+pub async fn pin_issue(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    set_issue_flag(&state, &headers, &owner, &repo, number, IssueFlag::Pinned).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/issues/{number}/unpin",
+    tag = "Issues",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+    ),
+    responses(
+        (status = 200, description = "Issue unpinned", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Write access required", body = serde_json::Value),
+        (status = 404, description = "Issue not found", body = serde_json::Value),
+    ),
+)]
+pub async fn unpin_issue(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    set_issue_flag(&state, &headers, &owner, &repo, number, IssueFlag::Unpinned).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/issues/{number}/lock",
+    tag = "Issues",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+    ),
+    responses(
+        (status = 200, description = "Issue locked", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Write access required", body = serde_json::Value),
+        (status = 404, description = "Issue not found", body = serde_json::Value),
+    ),
+)]
+pub async fn lock_issue(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    set_issue_flag(&state, &headers, &owner, &repo, number, IssueFlag::Locked).await
+}
+
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/issues/{number}/unlock",
+    tag = "Issues",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+    ),
+    responses(
+        (status = 200, description = "Issue unlocked", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Write access required", body = serde_json::Value),
+        (status = 404, description = "Issue not found", body = serde_json::Value),
+    ),
+)]
+pub async fn unlock_issue(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    set_issue_flag(&state, &headers, &owner, &repo, number, IssueFlag::Unlocked).await
+}
+
+enum IssueFlag {
+    Pinned,
+    Unpinned,
+    Locked,
+    Unlocked,
+}
+
+async fn set_issue_flag(
+    state: &AppState,
+    headers: &HeaderMap,
+    owner: &str,
+    repo: &str,
+    number: i64,
+    flag: IssueFlag,
+) -> axum::response::Response {
+    let (_repo_model, _user_id) =
+        match repo_access::require_write(state, headers, owner, repo).await {
+            Ok(pair) => pair,
+            Err(error) => return error.into_response(),
+        };
+    let result = match flag {
+        IssueFlag::Pinned => {
+            rg_core::issue::set_issue_pinned(&state.db, owner, repo, number, true).await
+        }
+        IssueFlag::Unpinned => {
+            rg_core::issue::set_issue_pinned(&state.db, owner, repo, number, false).await
+        }
+        IssueFlag::Locked => {
+            rg_core::issue::set_issue_locked(&state.db, owner, repo, number, true).await
+        }
+        IssueFlag::Unlocked => {
+            rg_core::issue::set_issue_locked(&state.db, owner, repo, number, false).await
+        }
+    };
+    match result {
+        Ok(issue) => {
+            let issue = issue_with_author(&state.db, issue).await;
+            (StatusCode::OK, Json(issue)).into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/issues/{number}/transfer",
+    tag = "Issues",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+    ),
+    request_body = TransferIssueRequest,
+    responses(
+        (status = 200, description = "Issue transferred", body = serde_json::Value),
+        (status = 400, description = "Invalid transfer target", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Write access required on both repositories", body = serde_json::Value),
+        (status = 404, description = "Issue or target repository not found", body = serde_json::Value),
+        (status = 409, description = "Transfer would lose data", body = serde_json::Value),
+    ),
+)]
+pub async fn transfer_issue(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+    Json(body): Json<TransferIssueRequest>,
+) -> impl IntoResponse {
+    let (source_repo, user_id) =
+        match repo_access::require_write(&state, &headers, &owner, &repo).await {
+            Ok(pair) => pair,
+            Err(error) => return error.into_response(),
+        };
+    let new_owner = body.new_owner.trim();
+    let repo_name = body.repo_name.trim();
+    if new_owner.is_empty() || repo_name.is_empty() {
+        return AppError::bad_request("new_owner and repo_name are required").into_response();
+    }
+    let target_repo = match rg_core::repo::service::find_repo_by_owner_name(
+        &state.db, new_owner, repo_name,
+    )
+    .await
+    {
+        Ok(Some(target)) => target,
+        Ok(None) => return AppError::not_found("target repository not found").into_response(),
+        Err(error) => return AppError::from(error).into_response(),
+    };
+    if target_repo.id == source_repo.id {
+        return AppError::bad_request("source and target repository are the same").into_response();
+    }
+    match rg_core::repo::service::can_write_repo(&state.db, &target_repo, Some(user_id)).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return AppError::forbidden("write access required on the target repository")
+                .into_response()
+        }
+        Err(error) => return AppError::from(error).into_response(),
+    }
+    match rg_core::issue::transfer_issue(
+        &state.db,
+        state.blob_storage.as_ref(),
+        &source_repo,
+        &target_repo,
+        number,
+    )
+    .await
+    {
+        Ok(outcome) => {
+            let issue = issue_with_author(&state.db, outcome.issue).await;
+            (StatusCode::OK, Json(issue)).into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/issues/{number}/branches",
+    tag = "Issues",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+    ),
+    responses(
+        (status = 200, description = "Linked development branches", body = serde_json::Value),
+        (status = 404, description = "Issue not found", body = serde_json::Value),
+    ),
+)]
+pub async fn list_issue_develop(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    if let Err(error) = repo_access::require_read(&state, &headers, &owner, &repo).await {
+        return error.into_response();
+    }
+    match rg_core::issue::list_issue_branches(&state.db, &owner, &repo, number).await {
+        Ok(branches) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "branches": branches })),
+        )
+            .into_response(),
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/issues/{number}/develop",
+    tag = "Issues",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+    ),
+    request_body = DevelopIssueRequest,
+    responses(
+        (status = 201, description = "Branch created and linked", body = DevelopIssueResponse),
+        (status = 400, description = "Invalid branch name", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Write access required", body = serde_json::Value),
+        (status = 404, description = "Issue or base branch not found", body = serde_json::Value),
+        (status = 409, description = "Branch already exists", body = serde_json::Value),
+    ),
+)]
+pub async fn develop_issue(
+    State(state): State<AppState>,
+    Path((owner, repo_name, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+    Json(body): Json<DevelopIssueRequest>,
+) -> impl IntoResponse {
+    let (repo_model, user_id) =
+        match repo_access::require_write(&state, &headers, &owner, &repo_name).await {
+            Ok(pair) => pair,
+            Err(error) => return error.into_response(),
+        };
+    let issue = match rg_core::issue::get_issue(&state.db, &owner, &repo_name, number).await {
+        Ok(issue) => issue,
+        Err(error) => return AppError::from(error).into_response(),
+    };
+    let branch = match body.name.as_deref().map(str::trim) {
+        Some(name) if !name.is_empty() => name.to_string(),
+        Some(_) => {
+            return AppError::bad_request("branch name cannot be empty").into_response();
+        }
+        None => rg_core::issue::default_develop_branch_name(issue.number, &issue.title),
+    };
+    if let Err(error) = rg_core::issue::validate_develop_branch_name(&branch) {
+        return AppError::from(error).into_response();
+    }
+    let base = body
+        .base
+        .as_deref()
+        .map(str::trim)
+        .filter(|base| !base.is_empty())
+        .unwrap_or(&repo_model.default_branch)
+        .to_string();
+    if let Some(claims) = super::auth::extract_claims(&headers, &state.jwt_secret) {
+        if let Err(error) =
+            super::auth::ensure_token_may_write_branch(&state.db, &claims, &branch).await
+        {
+            return error.into_response();
+        }
+    }
+    let change = match super::repo_refs::create_branch_for_issue(
+        &state, &headers, &owner, &repo_name, &branch, &base,
+    )
+    .await
+    {
+        Ok(change) => change,
+        Err(error) => return error.into_response(),
+    };
+    if let Err(error) =
+        rg_core::issue::link_issue_branch(&state.db, issue.id, repo_model.id, &branch).await
+    {
+        super::repo_refs::remove_branch_after_failed_issue_link(
+            &state, &owner, &repo_name, &branch,
+        )
+        .await;
+        return AppError::from(error).into_response();
+    }
+    let _ = user_id;
+    (
+        StatusCode::CREATED,
+        Json(DevelopIssueResponse {
+            issue_number: issue.number,
+            name: branch,
+            base,
+            sha: change.sha,
+        }),
+    )
+        .into_response()
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────
