@@ -171,7 +171,7 @@ async fn dispatch_records_stable_workflow_id_and_retry_preserves_it() {
         Some(".gitea/workflows/release.yml")
     );
 
-    // A plain push trigger stays unattributed.
+    // A push matching exactly one workflow file records that stable id.
     let pushed_id = trigger_pipeline_with_workflow(
         TriggerPipelineParams {
             db: &db,
@@ -195,5 +195,8 @@ async fn dispatch_records_stable_workflow_id_and_retry_preserves_it() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(pushed.workflow_id, None);
+    assert_eq!(
+        pushed.workflow_id.as_deref(),
+        Some(".gitea/workflows/build.yml")
+    );
 }
