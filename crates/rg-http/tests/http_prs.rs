@@ -13,3 +13,6 @@ mod pr_milestone_tests;
 mod pr_permission_tests;
 #[path = "http_prs/pr_review_error_semantics_tests.rs"]
 mod pr_review_error_semantics_tests;
+
+#[path = "http_prs/pr_suggestion_preview_tests.rs"]
+mod pr_suggestion_preview_tests;

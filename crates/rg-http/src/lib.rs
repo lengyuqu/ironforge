@@ -1088,6 +1088,10 @@ fn build_routes(
             post(api::reviews::apply_review_suggestions),
         )
         .route(
+            "/repos/{owner}/{name}/pulls/{number}/suggestions/preview",
+            post(api::reviews::preview_review_suggestions),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls/{number}/reviewers",
             get(api::reviews::list_requested_reviewers).post(api::reviews::request_reviewer),
         )
