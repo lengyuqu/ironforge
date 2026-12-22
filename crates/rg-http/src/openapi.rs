@@ -163,6 +163,7 @@ pub struct PaginatedRepoResponse {
         crate::api::labels::update_label,
         crate::api::labels::delete_label,
         // Pull Requests
+        crate::api::dashboard::repo_review_requests,
         crate::api::pulls::list_prs,
         crate::api::pulls::get_pr,
         crate::api::pulls::create_pr,

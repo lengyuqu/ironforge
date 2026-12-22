@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use axum::{
-    extract::{Query as QueryParams, State},
+    extract::{Path, Query as QueryParams, State},
     http::HeaderMap,
     Json,
 };
@@ -12,7 +12,9 @@ use rg_db::entities::{
 };
 use rg_db::ops::repo_ops::{self, RepositoryCollection};
 use sea_orm::sea_query::{Expr, ExprTrait, Query};
-use sea_orm::{ColumnTrait, Condition, EntityTrait, QueryFilter, QueryOrder, QuerySelect};
+use sea_orm::{
+    ColumnTrait, Condition, EntityTrait, PaginatorTrait, QueryFilter, QueryOrder, QuerySelect,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::pagination::{PaginatedResponse, PaginationParams};
@@ -190,6 +192,106 @@ pub async fn my_milestones(
     Ok(Json(PaginatedResponse::new(data, &pagination, total)))
 }
 
+// An approval or change request only satisfies an invitation for the same
+// head, and only if it was submitted after the invitation.
+fn pending_reviews(actor: i64) -> sea_orm::Select<pull_request::Entity> {
+    let submitted = Query::select()
+        .column(pr_review::Column::Id)
+        .from(pr_review::Entity)
+        .and_where(pr_review::Column::ReviewerId.eq(actor))
+        .and_where(pr_review::Column::Action.is_in(["approve", "request_changes"]))
+        .and_where(
+            Expr::col((pr_review::Entity, pr_review::Column::PrId)).equals((
+                pr_reviewer_request::Entity,
+                pr_reviewer_request::Column::PrId,
+            )),
+        )
+        .and_where(
+            Expr::col((pr_review::Entity, pr_review::Column::CommitId))
+                .equals((pull_request::Entity, pull_request::Column::HeadSha)),
+        )
+        .and_where(
+            Expr::col((pr_review::Entity, pr_review::Column::CreatedAt)).gte(Expr::col((
+                pr_reviewer_request::Entity,
+                pr_reviewer_request::Column::CreatedAt,
+            ))),
+        )
+        .to_owned();
+    let requests = Query::select()
+        .column(pr_reviewer_request::Column::PrId)
+        .from(pr_reviewer_request::Entity)
+        .and_where(pr_reviewer_request::Column::ReviewerId.eq(actor))
+        .and_where(Expr::exists(submitted).not())
+        .to_owned();
+    pull_request::Entity::find()
+        .filter(pull_request::Column::State.eq("open"))
+        .filter(pull_request::Column::Id.in_subquery(requests))
+}
+
+/// List all outstanding review requests for the current user in one repository.
+/// The dashboard's cross-repository preview limits do not apply here.
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/review-requests",
+    tag = "Pull Requests",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
+    ),
+    responses(
+        (status = 200, description = "Open pull requests awaiting your review", body = PaginatedResponse<WorkItem>),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Repository access denied"),
+        (status = 404, description = "Repository not found"),
+    ),
+)]
+pub async fn repo_review_requests(
+    State(state): State<AppState>,
+    Path((owner, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    QueryParams(params): QueryParams<PaginationParams>,
+) -> Result<impl axum::response::IntoResponse, AppError> {
+    let actor = super::auth::extract_user_id(&headers, &state.jwt_secret)
+        .ok_or_else(|| AppError::unauthorized("authentication required"))?;
+    let repo = super::repo_access::require_read(&state, &headers, &owner, &name).await?;
+    let params = params.clamp();
+    let query = pending_reviews(actor).filter(pull_request::Column::RepoId.eq(repo.id));
+    let total = query
+        .clone()
+        .count(&state.db)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let rows = query
+        .select_only()
+        .columns([pull_request::Column::Number, pull_request::Column::Title])
+        .order_by_desc(pull_request::Column::UpdatedAt)
+        .order_by_desc(pull_request::Column::Id)
+        .offset(std::cmp::min(
+            (params.page - 1).saturating_mul(params.limit()),
+            total,
+        ))
+        .limit(params.limit())
+        .into_tuple::<(i64, String)>()
+        .all(&state.db)
+        .await
+        .map_err(anyhow::Error::from)?;
+    let items = rows
+        .into_iter()
+        .map(|(number, title)| WorkItem {
+            owner: owner.clone(),
+            repo: repo.name.clone(),
+            number,
+            title,
+        })
+        .collect();
+    Ok((
+        [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+        Json(PaginatedResponse::new(items, &params, total)),
+    ))
+}
+
 #[utoipa::path(
     get,
     path = "/users/me/work",
@@ -231,43 +333,13 @@ pub async fn my_work(
         .limit(CANDIDATE_LIMIT)
         .into_tuple::<(i64, i64, String)>();
 
-    let submitted = Query::select()
-        .column(pr_review::Column::Id)
-        .from(pr_review::Entity)
-        .and_where(pr_review::Column::ReviewerId.eq(actor))
-        .and_where(pr_review::Column::Action.is_in(["approve", "request_changes"]))
-        .and_where(
-            Expr::col((pr_review::Entity, pr_review::Column::PrId)).equals((
-                pr_reviewer_request::Entity,
-                pr_reviewer_request::Column::PrId,
-            )),
-        )
-        .and_where(
-            Expr::col((pr_review::Entity, pr_review::Column::CommitId))
-                .equals((pull_request::Entity, pull_request::Column::HeadSha)),
-        )
-        .and_where(
-            Expr::col((pr_review::Entity, pr_review::Column::CreatedAt)).gte(Expr::col((
-                pr_reviewer_request::Entity,
-                pr_reviewer_request::Column::CreatedAt,
-            ))),
-        )
-        .to_owned();
-    let requests = Query::select()
-        .column(pr_reviewer_request::Column::PrId)
-        .from(pr_reviewer_request::Entity)
-        .and_where(pr_reviewer_request::Column::ReviewerId.eq(actor))
-        .and_where(Expr::exists(submitted).not())
-        .to_owned();
-    let reviews = pull_request::Entity::find()
+    let reviews = pending_reviews(actor)
         .select_only()
         .columns([
             pull_request::Column::RepoId,
             pull_request::Column::Number,
             pull_request::Column::Title,
         ])
-        .filter(pull_request::Column::State.eq("open"))
-        .filter(pull_request::Column::Id.in_subquery(requests))
         .order_by_desc(pull_request::Column::UpdatedAt)
         .order_by_desc(pull_request::Column::Id)
         .limit(CANDIDATE_LIMIT)
