@@ -107,6 +107,35 @@ impl StateFilter {
     }
 }
 
+/// Pull-request CI check state filter (`--checks` / `checks:`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChecksFilter {
+    Pending,
+    Success,
+    Failure,
+}
+
+impl ChecksFilter {
+    fn parse(value: &str) -> Result<Self, SearchError> {
+        match value.to_ascii_lowercase().as_str() {
+            "pending" => Ok(ChecksFilter::Pending),
+            "success" => Ok(ChecksFilter::Success),
+            "failure" => Ok(ChecksFilter::Failure),
+            other => Err(invalid(format!(
+                "unknown checks state '{other}': use pending, success or failure"
+            ))),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChecksFilter::Pending => "pending",
+            ChecksFilter::Success => "success",
+            ChecksFilter::Failure => "failure",
+        }
+    }
+}
+
 /// Repository visibility filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
@@ -307,6 +336,12 @@ pub struct SearchFilters {
     /// Username, or `@me` (resolved to the caller's username before SQL).
     pub author: Option<String>,
     pub assignee: Option<String>,
+    pub no_assignee: bool,
+    pub no_label: bool,
+    /// Pull requests: a user (or `@me`) with a pending review request.
+    pub review_requested: Option<String>,
+    /// Pull requests: combined CI check state of the head commit.
+    pub checks: Option<ChecksFilter>,
     pub state: Option<StateFilter>,
     pub label: Vec<String>,
     pub draft: Option<bool>,
@@ -368,6 +403,22 @@ impl SearchFilters {
             }
             "assignee" if kind == Kind::Issues => {
                 set_once(&mut self.assignee, value.to_string(), "assignee")?;
+            }
+            "no-assignee" | "no_assignee" if kind == Kind::Issues => {
+                self.no_assignee = parse_bool(value, "no-assignee")?;
+            }
+            "no-label" | "no_label" if kind.has_labels() => {
+                self.no_label = parse_bool(value, "no-label")?;
+            }
+            "review-requested" | "review_requested" if kind == Kind::Pulls => {
+                set_once(
+                    &mut self.review_requested,
+                    value.to_string(),
+                    "review-requested",
+                )?;
+            }
+            "checks" | "check" if kind == Kind::Pulls => {
+                set_once(&mut self.checks, ChecksFilter::parse(value)?, "checks")?;
             }
             "state" if kind.has_state() => {
                 let parsed = StateFilter::parse(value)?;
@@ -459,7 +510,7 @@ impl SearchFilters {
     }
 
     /// Cross-field checks that need the whole request.
-    fn validate(&mut self, kind: Kind) -> Result<(), SearchError> {
+    pub fn validate(&mut self, kind: Kind) -> Result<(), SearchError> {
         if let Some(StateFilter::Merged) = self.state {
             if kind != Kind::Pulls {
                 return Err(invalid("state:merged only applies to pull request search"));
@@ -467,6 +518,12 @@ impl SearchFilters {
         }
         if self.sort == Some(SortKey::Path) && kind != Kind::Code {
             return Err(invalid("sort:path only applies to code search"));
+        }
+        if self.no_assignee && self.assignee.is_some() {
+            return Err(invalid("assignee and no-assignee cannot be combined"));
+        }
+        if self.no_label && !self.label.is_empty() {
+            return Err(invalid("label and no-label cannot be combined"));
         }
         Ok(())
     }
@@ -481,6 +538,10 @@ impl SearchFilters {
         self.repo.is_some()
             || self.author.is_some()
             || self.assignee.is_some()
+            || self.no_assignee
+            || self.no_label
+            || self.review_requested.is_some()
+            || self.checks.is_some()
             || self.state.is_some()
             || !self.label.is_empty()
             || self.draft.is_some()
@@ -505,6 +566,14 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
         "author",
         "user",
         "assignee",
+        "no-assignee",
+        "no_assignee",
+        "no-label",
+        "no_label",
+        "review-requested",
+        "review_requested",
+        "checks",
+        "check",
         "state",
         "is",
         "label",
@@ -528,7 +597,9 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
         && match key {
             "repo" | "repository" | "created" | "updated" | "sort" | "order" => false,
             "author" | "user" => !kind.has_author(),
-            "assignee" => kind != Kind::Issues,
+            "assignee" | "no-assignee" | "no_assignee" => kind != Kind::Issues,
+            "no-label" | "no_label" => !kind.has_labels(),
+            "review-requested" | "review_requested" | "checks" | "check" => kind != Kind::Pulls,
             "state" | "is" => !kind.has_state(),
             "label" => !kind.has_labels(),
             "draft" | "base" | "head" | "merged" | "merged-at" => kind != Kind::Pulls,
