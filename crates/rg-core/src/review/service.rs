@@ -326,6 +326,23 @@ pub async fn apply_suggestion(
     })
 }
 
+#[derive(Debug, serde::Serialize)]
+pub struct SuggestedFilePreview {
+    pub path: String,
+    pub comment_ids: Vec<i64>,
+    /// File content at the PR head the suggestions were evaluated against.
+    pub before: String,
+    /// File content after applying the suggestions in this request.
+    pub after: String,
+}
+
+#[derive(Debug, serde::Serialize)]
+pub struct SuggestionsPreview {
+    pub head_sha: String,
+    pub files: Vec<SuggestedFilePreview>,
+    pub message: String,
+}
+
 #[derive(Debug)]
 struct ValidatedSuggestion {
     comment: ReviewComment,
@@ -334,8 +351,19 @@ struct ValidatedSuggestion {
     replacement: String,
 }
 
+struct PreparedSuggestions {
+    head_sha: String,
+    file_updates: Vec<crate::repo::service::FileUpdate>,
+    suggestions_by_path: BTreeMap<String, Vec<ValidatedSuggestion>>,
+    files: Vec<SuggestedFilePreview>,
+}
+
+/// Shared validation and file-rewrite planning for preview and apply. A
+/// preview calls exactly this, so the checks shown to the caller (outdated
+/// head, overlapping ranges, protected branch) are the ones an apply runs;
+/// the apply additionally pins the commit to `head_sha` with CAS in Git.
 #[allow(clippy::too_many_arguments)]
-pub async fn apply_suggestions(
+async fn prepare_suggestions(
     db: &DatabaseConnection,
     repo_root: &std::path::Path,
     source_repo: &rg_db::entities::repository::Model,
@@ -343,7 +371,7 @@ pub async fn apply_suggestions(
     pr: &rg_db::entities::pull_request::Model,
     comment_ids: &[i64],
     actor: &rg_db::entities::user::Model,
-) -> CoreResult<AppliedSuggestions> {
+) -> CoreResult<PreparedSuggestions> {
     if comment_ids.is_empty() || comment_ids.len() > 100 {
         return Err(CoreError::invalid_input(
             "between 1 and 100 suggestions must be selected",
@@ -407,6 +435,7 @@ pub async fn apply_suggestions(
 
     let repo_path = repo_root.join(format!("{source_namespace}/{}.git", source_repo.name));
     let mut file_updates = Vec::with_capacity(suggestions_by_path.len());
+    let mut previews = Vec::with_capacity(suggestions_by_path.len());
     for (path, suggestions) in &mut suggestions_by_path {
         suggestions.sort_by_key(|suggestion| suggestion.start_line);
         for pair in suggestions.windows(2) {
@@ -429,6 +458,7 @@ pub async fn apply_suggestions(
         let content = String::from_utf8(blob_bytes).map_err(|_| {
             CoreError::invalid_input("suggestions cannot be applied to a non-UTF-8 file")
         })?;
+        let before = content.clone();
         let had_trailing_newline = content.ends_with('\n');
         let mut lines = content.lines().map(str::to_string).collect::<Vec<_>>();
 
@@ -458,6 +488,15 @@ pub async fn apply_suggestions(
         if had_trailing_newline {
             updated_content.push('\n');
         }
+        previews.push(SuggestedFilePreview {
+            path: path.clone(),
+            comment_ids: suggestions
+                .iter()
+                .map(|suggestion| suggestion.comment.id)
+                .collect(),
+            before,
+            after: updated_content.clone(),
+        });
         file_updates.push(crate::repo::service::FileUpdate {
             path: path.clone(),
             content: updated_content,
@@ -477,6 +516,94 @@ pub async fn apply_suggestions(
     )
     .await?;
 
+    Ok(PreparedSuggestions {
+        head_sha: head_sha.to_string(),
+        file_updates,
+        suggestions_by_path,
+        files: previews,
+    })
+}
+
+/// Validate one or more suggestions and describe what applying them would
+/// change, without writing a commit or touching comment state.
+#[allow(clippy::too_many_arguments)]
+pub async fn preview_suggestions(
+    db: &DatabaseConnection,
+    repo_root: &std::path::Path,
+    source_repo: &rg_db::entities::repository::Model,
+    source_namespace: &str,
+    pr: &rg_db::entities::pull_request::Model,
+    comment_ids: &[i64],
+    actor: &rg_db::entities::user::Model,
+) -> CoreResult<SuggestionsPreview> {
+    let prepared = prepare_suggestions(
+        db,
+        repo_root,
+        source_repo,
+        source_namespace,
+        pr,
+        comment_ids,
+        actor,
+    )
+    .await?;
+    let count = comment_ids.len();
+    Ok(SuggestionsPreview {
+        head_sha: prepared.head_sha,
+        files: prepared.files,
+        message: format!(
+            "apply {count} suggestion(s) in one commit on {}",
+            pr.head_branch
+        ),
+    })
+}
+
+/// Validate one suggestion and describe the change without writing anything.
+#[allow(clippy::too_many_arguments)]
+pub async fn preview_suggestion(
+    db: &DatabaseConnection,
+    repo_root: &std::path::Path,
+    source_repo: &rg_db::entities::repository::Model,
+    source_namespace: &str,
+    pr: &rg_db::entities::pull_request::Model,
+    comment_id: i64,
+    actor: &rg_db::entities::user::Model,
+) -> CoreResult<SuggestionsPreview> {
+    preview_suggestions(
+        db,
+        repo_root,
+        source_repo,
+        source_namespace,
+        pr,
+        &[comment_id],
+        actor,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn apply_suggestions(
+    db: &DatabaseConnection,
+    repo_root: &std::path::Path,
+    source_repo: &rg_db::entities::repository::Model,
+    source_namespace: &str,
+    pr: &rg_db::entities::pull_request::Model,
+    comment_ids: &[i64],
+    actor: &rg_db::entities::user::Model,
+) -> CoreResult<AppliedSuggestions> {
+    let prepared = prepare_suggestions(
+        db,
+        repo_root,
+        source_repo,
+        source_namespace,
+        pr,
+        comment_ids,
+        actor,
+    )
+    .await?;
+    let head_sha = prepared.head_sha.as_str();
+    let file_updates = prepared.file_updates;
+    let suggestions_by_path = prepared.suggestions_by_path;
+
     let (commit_name, commit_email) = crate::agent::commit_identity(actor);
     let commit_sha = crate::repo::service::update_files_in_commit(
         source_namespace,
@@ -489,7 +616,7 @@ pub async fn apply_suggestions(
         &commit_email,
         repo_root,
     )?;
-    pull_request_ops::advance_open_head_sha(
+    let advanced = pull_request_ops::advance_open_head_sha(
         db,
         source_repo.id,
         &pr.head_branch,
@@ -497,6 +624,18 @@ pub async fn apply_suggestions(
         &commit_sha,
     )
     .await?;
+    if advanced == 0 {
+        // The Git ref moved atomically only from `head_sha`; a zero row count
+        // means the PR row changed concurrently. Accept the commit only if the
+        // row already records it; otherwise report the conflict instead of
+        // claiming the suggestions were recorded on another head.
+        let current = pull_request::Entity::find_by_id(pr.id).one(db).await?;
+        if current.as_ref().and_then(|row| row.head_sha.as_deref()) != Some(commit_sha.as_str()) {
+            return Err(CoreError::conflict(
+                "pull request head changed while applying suggestions",
+            ));
+        }
+    }
 
     let now = Utc::now();
     let transaction = db.begin().await?;

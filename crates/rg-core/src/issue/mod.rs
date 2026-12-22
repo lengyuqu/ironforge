@@ -1,10 +1,12 @@
 //! Issue service — CRUD, labels, milestones, comments, reactions, time tracking.
 pub mod assignees;
+pub mod collab;
 pub mod reactions;
 pub mod service;
 pub mod workflow;
 
 pub use assignees::*;
+pub use collab::{create_issue_with_assignees, patch_issue, validate_patch_conflicts, IssuePatch};
 pub use reactions::*;
 pub use service::*;
 pub use workflow::*;

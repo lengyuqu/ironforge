@@ -2,7 +2,8 @@
 //! a typo a 400 instead of a silently different answer.
 
 use crate::search::filters::{
-    DateRange, Kind, Order, RepoSelector, SearchFilters, SortKey, StateFilter, Visibility,
+    ChecksFilter, DateRange, Kind, Order, RepoSelector, SearchFilters, SortKey, StateFilter,
+    Visibility,
 };
 
 fn parse(raw: &str, kind: Kind) -> SearchFilters {
@@ -226,4 +227,32 @@ fn a_repository_selector_validates_its_parts() {
     assert!(RepoSelector::parse("alice/my.repo-1_2").is_ok());
     assert!(RepoSelector::parse("alice").is_err());
     assert!(RepoSelector::parse("alice/demo/extra").is_err());
+}
+
+#[test]
+fn review_requested_checks_and_missing_filters_parse_for_their_kinds() {
+    let filters = parse("review-requested:@me checks:pending", Kind::Pulls);
+    assert_eq!(filters.review_requested.as_deref(), Some("@me"));
+    assert_eq!(filters.checks, Some(ChecksFilter::Pending));
+    assert_eq!(
+        parse("checks:success", Kind::Pulls).checks,
+        Some(ChecksFilter::Success)
+    );
+    assert_eq!(
+        parse("checks:failure", Kind::Pulls).checks,
+        Some(ChecksFilter::Failure)
+    );
+    assert!(SearchFilters::parse("checks:weird", Kind::Pulls).is_err());
+    assert!(SearchFilters::parse("checks:success", Kind::Issues).is_err());
+    assert!(SearchFilters::parse("review-requested:alice", Kind::Issues).is_err());
+
+    let issues = parse("no-assignee:true no-label:true", Kind::Issues);
+    assert!(issues.no_assignee);
+    assert!(issues.no_label);
+    let pulls = parse("no-label:yes", Kind::Pulls);
+    assert!(pulls.no_label);
+    assert!(!pulls.no_assignee);
+    assert!(SearchFilters::parse("no-assignee:true", Kind::Pulls).is_err());
+    assert!(SearchFilters::parse("no-assignee:true assignee:alice", Kind::Issues).is_err());
+    assert!(SearchFilters::parse("no-label:true label:bug", Kind::Issues).is_err());
 }

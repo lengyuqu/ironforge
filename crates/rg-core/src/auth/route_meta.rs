@@ -200,6 +200,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/users/logout"),
     user("/users/me"),
     repo("/users/me/work"),
+    repo("/users/me/work-items"),
     repo("/users/me/milestones"),
     repo("/users/me/repositories"),
     user("/users/{username}"),
@@ -278,6 +279,9 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/issues/{number}/comments")
         .open()
         .idem(),
+    repo("/repos/{owner}/{name}/issues/comments/{comment_id}")
+        .open()
+        .idem(),
     repo("/repos/{owner}/{name}/issues/{number}/reactions")
         .open()
         .idem(),
@@ -331,6 +335,7 @@ pub const ROUTES: &[RouteMeta] = &[
         .idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/comments/{id}/suggestion/apply").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/suggestions/apply").idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/suggestions/preview").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/reviewers")
         .open()
         .idem(),

@@ -377,6 +377,9 @@ async fn create(
     let can_write = rg_core::repo::service::can_write_repo(&state.db, &repo, Some(user_id))
         .await
         .unwrap_or(false);
+    if repo.archived {
+        return AppError::forbidden("repository is archived").into_response();
+    }
     if user_id != target.author_id && !can_write {
         return AppError::forbidden("write access denied").into_response();
     }
@@ -544,6 +547,9 @@ async fn delete(
     let can_write = rg_core::repo::service::can_write_repo(&state.db, &repo, Some(user_id))
         .await
         .unwrap_or(false);
+    if repo.archived {
+        return AppError::forbidden("repository is archived").into_response();
+    }
     if user_id != target.author_id && !can_write {
         return AppError::forbidden("write access denied").into_response();
     }

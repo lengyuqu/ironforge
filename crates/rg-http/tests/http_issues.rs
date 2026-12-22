@@ -19,5 +19,7 @@ mod issue_workflow_tests;
 mod issues_boards_error_semantics_tests;
 #[path = "http_issues/milestone_tests.rs"]
 mod milestone_tests;
+#[path = "http_issues/p1_issue_collab_tests.rs"]
+mod p1_issue_collab_tests;
 #[path = "http_issues/time_tracking_tests.rs"]
 mod time_tracking_tests;

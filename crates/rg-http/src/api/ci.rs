@@ -22,6 +22,9 @@ struct PipelineResponse {
     ref_name: String,
     status: String,
     trigger_type: String,
+    /// Stable workflow id this run belongs to, or null. Always serialized so
+    /// clients can tell an unfiltered old server from a null attribution.
+    workflow_id: Option<String>,
     triggered_by: Option<i64>,
     started_at: Option<String>,
     finished_at: Option<String>,
@@ -96,6 +99,10 @@ pub struct ListPipelinesQuery {
     trigger: Option<String>,
     #[serde(rename = "ref")]
     reference: Option<String>,
+    /// Exact commit SHA; never resolved through a branch name.
+    commit: Option<String>,
+    /// Exact workflow definition id (repository-stable path).
+    workflow: Option<String>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -204,6 +211,8 @@ async fn runs_for_commit(
         ("status" = Option<String>, Query, description = "Pipeline status"),
         ("trigger" = Option<String>, Query, description = "Pipeline trigger type"),
         ("ref" = Option<String>, Query, description = "Branch name or full Git ref"),
+        ("commit" = Option<String>, Query, description = "Exact commit SHA (no branch resolution)"),
+        ("workflow" = Option<String>, Query, description = "Exact workflow definition id (repository-relative path)"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
@@ -241,6 +250,16 @@ pub async fn list_pipelines(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty()),
+        commit: params
+            .commit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        workflow: params
+            .workflow
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
     };
     match rg_db::ops::pipeline_ops::list_pipelines_by_repo_paginated(
         &state.db, repo.id, filters, offset, limit,
@@ -257,6 +276,7 @@ pub async fn list_pipelines(
                     ref_name: p.ref_name,
                     status: p.status,
                     trigger_type: p.trigger_type,
+                    workflow_id: p.workflow_id,
                     triggered_by: p.triggered_by,
                     started_at: p.started_at.map(|t| t.to_string()),
                     finished_at: p.finished_at.map(|t| t.to_string()),
@@ -382,6 +402,7 @@ pub async fn get_pipeline(
             ref_name: pipeline.ref_name,
             status: pipeline.status,
             trigger_type: pipeline.trigger_type,
+            workflow_id: pipeline.workflow_id,
             triggered_by: pipeline.triggered_by,
             started_at: pipeline.started_at.map(|t| t.to_string()),
             finished_at: pipeline.finished_at.map(|t| t.to_string()),
@@ -736,15 +757,29 @@ pub async fn retry_pipeline(
         })
         .await
     {
-        Ok(new_id) => (
-            StatusCode::CREATED,
-            Json(serde_json::json!({
-                "id": new_id,
-                "status": "pending",
-                "original_pipeline_id": id,
-            })),
-        )
-            .into_response(),
+        Ok(new_id) => {
+            if let Some(workflow_id) = pipeline.workflow_id.as_deref() {
+                if let Err(error) = rg_db::ops::pipeline_ops::set_pipeline_workflow_id(
+                    &state.db,
+                    new_id,
+                    workflow_id,
+                )
+                .await
+                {
+                    tracing::error!(%error, new_id, workflow_id, "failed to record workflow id on retried pipeline");
+                    return AppError::from(error).into_response();
+                }
+            }
+            (
+                StatusCode::CREATED,
+                Json(serde_json::json!({
+                    "id": new_id,
+                    "status": "pending",
+                    "original_pipeline_id": id,
+                })),
+            )
+                .into_response()
+        }
         Err(e) => engine_error(e).into_response(),
     }
 }

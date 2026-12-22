@@ -746,6 +746,7 @@ fn build_routes(
         .route("/users/logout", post(api::users::logout))
         .route("/users/me", get(api::users::me))
         .route("/users/me/work", get(api::dashboard::my_work))
+        .route("/users/me/work-items", get(api::dashboard::work_items))
         .route("/users/me/milestones", get(api::dashboard::my_milestones))
         .route("/users/me/repositories", get(api::dashboard::my_repositories))
         .route("/users/{username}", get(api::users::get_user))
@@ -942,6 +943,10 @@ fn build_routes(
             get(api::issues::list_comments).post(api::issues::add_comment),
         )
         .route(
+            "/repos/{owner}/{name}/issues/comments/{comment_id}",
+            patch(api::issues::update_comment).delete(api::issues::delete_comment),
+        )
+        .route(
             "/repos/{owner}/{name}/issues/{number}/reactions",
             get(api::issues::list_issue_reactions)
                 .post(api::issues::add_issue_reaction)
@@ -1086,6 +1091,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/pulls/{number}/suggestions/apply",
             post(api::reviews::apply_review_suggestions),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/suggestions/preview",
+            post(api::reviews::preview_review_suggestions),
         )
         .route(
             "/repos/{owner}/{name}/pulls/{number}/reviewers",

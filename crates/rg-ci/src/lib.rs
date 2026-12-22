@@ -132,6 +132,17 @@ pub async fn resume_pipeline(params: ResumePipelineParams<'_>) -> Result<()> {
 /// 4. Creates pipeline/stage/job records in the DB
 /// 5. Spawns the pipeline runner in a background task, injecting CI_JOB_TOKEN
 pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> {
+    trigger_pipeline_with_workflow(params, None).await
+}
+
+/// Trigger a pipeline like [`trigger_pipeline`] while recording the stable
+/// workflow id it belongs to. Used to carry a dispatched run's workflow across
+/// a whole-pipeline retry, so workflow-filtered listings keep matching the
+/// retried run.
+pub async fn trigger_pipeline_with_workflow(
+    params: TriggerPipelineParams<'_>,
+    workflow_id: Option<&str>,
+) -> Result<i64> {
     let TriggerPipelineParams {
         db,
         repo_path,
@@ -161,6 +172,7 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
         jwt_secret,
         external_url,
         None,
+        workflow_id,
     )
     .await
 }
@@ -249,6 +261,7 @@ pub async fn dispatch_workflow(params: rg_core::ci::DispatchWorkflowParams<'_>) 
         jwt_secret,
         external_url,
         Some(&selection),
+        Some(workflow_id),
     )
     .await
 }
@@ -268,6 +281,7 @@ async fn create_and_start_pipeline(
     jwt_secret: Option<&str>,
     external_url: Option<&str>,
     selection: Option<&WorkflowSelection>,
+    recorded_workflow: Option<&str>,
 ) -> Result<i64> {
     // 1. Read CI config from repo
     //
@@ -290,7 +304,7 @@ async fn create_and_start_pipeline(
             .unwrap_or_default(),
         disabled,
     };
-    let config = read_ci_config(
+    let (config, detected_workflow) = read_ci_config_attributed(
         repo_path,
         commit_sha,
         ref_name,
@@ -359,6 +373,11 @@ async fn create_and_start_pipeline(
     .await?;
 
     let pipeline_id = pipeline.id;
+    let attribution = recorded_workflow.or(detected_workflow.as_deref());
+    if let Some(workflow_id) = attribution {
+        rg_db::ops::pipeline_ops::set_pipeline_workflow_id(&creation, pipeline_id, workflow_id)
+            .await?;
+    }
 
     // 4. Create stages
     let mut stage_id_map: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
@@ -831,6 +850,7 @@ pub struct WorkflowSelection {
 /// historical behaviour, while a `WorkflowSelection` restricts execution to the
 /// one workflow a manual dispatch names and skips workflows whose stored state
 /// is disabled.
+#[cfg(test)]
 fn read_ci_config(
     repo_path: &std::path::Path,
     commit_sha: &str,
@@ -838,15 +858,36 @@ fn read_ci_config(
     event: &str,
     selection: Option<&WorkflowSelection>,
 ) -> Result<CiConfig> {
+    Ok(read_ci_config_attributed(repo_path, commit_sha, ref_name, event, selection)?.0)
+}
+
+/// Read the CI configuration and, when the run is attributable to exactly one
+/// workflow definition, its stable id: a single matching `.gitea/workflows`
+/// file or the native `.ironforge-ci.yml`. Multiple merged Gitea workflows
+/// leave the attribution `None`.
+fn read_ci_config_attributed(
+    repo_path: &std::path::Path,
+    commit_sha: &str,
+    ref_name: &str,
+    event: &str,
+    selection: Option<&WorkflowSelection>,
+) -> Result<(CiConfig, Option<String>)> {
     let repo = gix::open(repo_path)
         .with_context(|| format!("failed to open repository: {:?}", repo_path))?;
 
     // Try Gitea Actions format first. `None` means there is nothing to run
     // here; every failure propagates, so a workflow that exists but is broken
     // keeps its own error instead of turning into "no CI config found".
-    if let Some(config) = try_read_gitea_workflows(&repo, commit_sha, ref_name, event, selection)? {
+    if let Some((config, matched)) =
+        try_read_gitea_workflows(&repo, commit_sha, ref_name, event, selection)?
+    {
         tracing::info!("Using Gitea Actions workflow from .gitea/workflows/");
-        return Ok(config);
+        let attribution = if matched.len() == 1 {
+            matched.into_iter().next()
+        } else {
+            None
+        };
+        return Ok((config, attribution));
     }
 
     // A manual dispatch that names a workflow must not silently fall back to
@@ -880,7 +921,10 @@ fn read_ci_config(
     let config: CiConfig = rg_core::yaml::from_str(&ci_yml)
         .map_err(|e| invalid_config(format!("failed to parse .ironforge-ci.yml: {e}")))?;
 
-    Ok(config)
+    Ok((
+        config,
+        Some(rg_core::ci::workflow::NATIVE_CONFIG_PATH.to_string()),
+    ))
 }
 
 /// Try to find and parse Gitea Actions workflow files in `.gitea/workflows/`.
@@ -902,7 +946,7 @@ fn try_read_gitea_workflows(
     ref_name: &str,
     event: &str,
     selection: Option<&WorkflowSelection>,
-) -> Result<Option<CiConfig>> {
+) -> Result<Option<(CiConfig, Vec<String>)>> {
     let tree_revspec = format!("{}:.gitea/workflows", commit_sha);
     let object_id = match repo.rev_parse_single(tree_revspec.as_str()) {
         Ok(object_id) => object_id,
@@ -920,6 +964,7 @@ fn try_read_gitea_workflows(
         std::collections::HashMap::new();
     let mut all_stages: Vec<String> = Vec::new();
     let mut workflow_sources = std::collections::HashMap::new();
+    let mut matched_workflows: Vec<String> = Vec::new();
 
     // Load all workflow sources first so callers can resolve repository-local
     // reusable workflows from the same immutable commit tree.
@@ -1002,6 +1047,7 @@ fn try_read_gitea_workflows(
         if !workflow.matches_event(event, ref_name, &default_branch) {
             continue;
         }
+        matched_workflows.push(workflow_id.clone());
         let invalid_workflow = |error| {
             invalid_config(format!(
                 "invalid workflow .gitea/workflows/{name}: {error:#}"
@@ -1070,11 +1116,14 @@ fn try_read_gitea_workflows(
         return Ok(None);
     }
 
-    Ok(Some(CiConfig {
-        stages: Some(all_stages),
-        concurrency: None, // per-workflow concurrency not merged
-        jobs: all_jobs,
-    }))
+    Ok(Some((
+        CiConfig {
+            stages: Some(all_stages),
+            concurrency: None, // per-workflow concurrency not merged
+            jobs: all_jobs,
+        },
+        matched_workflows,
+    )))
 }
 
 /// Get the default branch name of the repository.

@@ -84,17 +84,18 @@ pub async fn search(
     per_page: u64,
 ) -> Result<(Vec<SearchResult>, i64)> {
     let per_page = per_page.clamp(1, 100);
-    let offset = (page.saturating_sub(1)) * per_page;
+    let offset = page.saturating_sub(1).saturating_mul(per_page);
     // Every type is asked for its own first `offset + per_page` rows, then the
     // merged list is sliced. `want` is capped so a deep page cannot load an
     // unbounded number of rows.
-    let want = (offset + per_page).min(MAX_ROWS_PER_TYPE);
+    let want = offset.saturating_add(per_page).min(MAX_ROWS_PER_TYPE);
+    let readers = crate::repo::service::private_repo_readers(db, actor_id).await?;
 
     let mut merged: Vec<SearchResult> = Vec::new();
     let mut total = 0i64;
     for kind in kinds {
         let TypeRows { rows, total: count } =
-            search_one(db, *kind, filters, actor_id, want).await?;
+            search_one(db, *kind, filters, &readers, want).await?;
         total += count;
         merged.extend(rows);
     }
@@ -120,14 +121,14 @@ async fn search_one(
     db: &DatabaseConnection,
     kind: Kind,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     match kind {
-        Kind::Repos => search_repos(db, filters, actor_id, want).await,
-        Kind::Issues => search_issues(db, filters, actor_id, want).await,
-        Kind::Pulls => search_pulls(db, filters, actor_id, want).await,
-        Kind::Wiki => search_wiki(db, filters, actor_id, want).await,
+        Kind::Repos => search_repos(db, filters, readers, want).await,
+        Kind::Issues => search_issues(db, filters, readers, want).await,
+        Kind::Pulls => search_pulls(db, filters, readers, want).await,
+        Kind::Wiki => search_wiki(db, filters, readers, want).await,
         Kind::Code | Kind::Commits => Err(anyhow::anyhow!(
             "{} search is repository-scoped: pass a repository",
             kind.result_type()
@@ -135,43 +136,25 @@ async fn search_one(
     }
 }
 
-/// SQL predicate restricting results to repositories `actor_id` may read.
-///
-/// This mirrors [`crate::repo::service::can_read_repo`]: public repositories
-/// are visible to everyone, while a private repository is visible to its
-/// owner, its collaborators, and members of its organization. Read access is
-/// org-wide by design (team mappings restrict write only), so no team check is
-/// needed here.
-///
-/// Soft-deleted repositories are never returned, whoever asks. This is filtered
-/// at query time rather than by pruning the index: the FTS row of a soft-deleted
-/// repository is re-created by the `UPDATE` that soft-deletes it (the update
-/// trigger deletes then re-inserts), and issue/wiki rows of a deleted
-/// repository are not touched by the delete at all, so a public repository's
-/// issues stayed searchable after it was deleted.
-///
-/// `None` means an anonymous caller: only public repositories.
-fn visibility_clause(actor_id: Option<i64>) -> (String, Vec<Value>) {
-    match actor_id {
-        None => (
-            "(r.deleted_at IS NULL AND NOT r.is_private)".to_string(),
-            Vec::new(),
-        ),
-        Some(actor_id) => (
-            "(r.deleted_at IS NULL AND (NOT r.is_private \
-             OR r.owner_id = ? \
-             OR EXISTS (SELECT 1 FROM repo_collaborators rc \
-                        WHERE rc.repo_id = r.id AND rc.user_id = ?) \
-             OR EXISTS (SELECT 1 FROM organization_members om \
-                        WHERE om.org_id = r.org_id AND om.user_id = ?)))"
-                .to_string(),
-            vec![
-                Value::from(actor_id),
-                Value::from(actor_id),
-                Value::from(actor_id),
-            ],
-        ),
+/// SQL for lists joining repositories as `r`, including the dashboard.
+/// Pass the complete result of `private_repo_readers`: a private row needs
+/// every grant (agent AND owner). An empty set means public rows only.
+pub fn visibility_clause(readers: &[i64]) -> (String, Vec<Value>) {
+    const GRANT: &str = "(r.owner_id = ? \
+        OR EXISTS (SELECT 1 FROM repo_collaborators rc WHERE rc.repo_id = r.id AND rc.user_id = ?) \
+        OR EXISTS (SELECT 1 FROM organization_members om WHERE om.org_id = r.org_id AND om.user_id = ?))";
+    if readers.is_empty() {
+        return ("(r.deleted_at IS NULL AND NOT r.is_private)".into(), vec![]);
     }
+    let grants = vec![GRANT; readers.len()].join(" AND ");
+    let values = readers
+        .iter()
+        .flat_map(|id| [*id; 3].map(Value::from))
+        .collect();
+    (
+        format!("(r.deleted_at IS NULL AND (NOT r.is_private OR ({grants})))"),
+        values,
+    )
 }
 
 /// Bind values in the order their placeholders appear in the generated SQL:
@@ -335,7 +318,7 @@ async fn count_rows(db: &DatabaseConnection, sql: String, params: Vec<Value>) ->
 async fn search_repos(
     db: &DatabaseConnection,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -367,7 +350,7 @@ async fn search_repos(
     // an existing query keeps meaning what it meant.
     push_author(&mut where_, filters, "r.owner_id");
     // Never return a private repository the actor cannot read.
-    let (visibility_clause, visibility_params) = visibility_clause(actor_id);
+    let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);
 
@@ -497,7 +480,7 @@ fn push_state_pull(where_: &mut Where, filters: &SearchFilters) {
 async fn search_issues(
     db: &DatabaseConnection,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -521,8 +504,17 @@ async fn search_issues(
             Value::from(assignee.clone()),
         );
     }
+    if filters.no_assignee {
+        where_.push(
+            "i.assignee_id IS NULL AND NOT EXISTS (SELECT 1 FROM issue_assignees ia_none WHERE ia_none.issue_id = i.id)",
+        );
+    }
+    if filters.no_label {
+        where_
+            .push("NOT EXISTS (SELECT 1 FROM issue_labels il_none WHERE il_none.issue_id = i.id)");
+    }
     where_.push("i.deleted_at IS NULL");
-    let (visibility_clause, visibility_params) = visibility_clause(actor_id);
+    let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);
 
@@ -608,13 +600,56 @@ async fn search_issues(
     })
 }
 
+/// Combined CI state of a pull request's head commit, matching
+/// `combined_status_with_ci(include_ci=true)`: any failure/error state wins,
+/// an empty status set or any pending/active state is pending, otherwise
+/// success. The latest pipeline (highest id) for the PR head represents
+/// native CI; external commit statuses are all counted.
+fn push_checks_pull(where_: &mut Where, checks: crate::search::filters::ChecksFilter) {
+    let latest = "SELECT MAX(p2.id) FROM pipelines p2 \
+                  WHERE p2.repo_id = p.repo_id AND p2.commit_sha = p.head_sha";
+    let has_external = "EXISTS (SELECT 1 FROM commit_statuses cs \
+                       WHERE cs.repo_id = p.repo_id AND cs.sha = p.head_sha)";
+    let has_pipeline = "EXISTS (SELECT 1 FROM pipelines pl0 \
+                       WHERE pl0.repo_id = p.repo_id AND pl0.commit_sha = p.head_sha)";
+    let any_failure = format!(
+        "(EXISTS (SELECT 1 FROM commit_statuses cs \
+                  WHERE cs.repo_id = p.repo_id AND cs.sha = p.head_sha \
+                  AND cs.state IN ('failure', 'error')) \
+          OR EXISTS (SELECT 1 FROM pipelines pl \
+                     WHERE pl.id = ({latest}) \
+                     AND pl.status NOT IN ('success', 'pending', 'running', \
+                                           'queued', 'manual', 'waiting_approval', 'blocked')))"
+    );
+    let pending_present = format!(
+        "(EXISTS (SELECT 1 FROM commit_statuses cs \
+                  WHERE cs.repo_id = p.repo_id AND cs.sha = p.head_sha \
+                  AND cs.state = 'pending') \
+          OR EXISTS (SELECT 1 FROM pipelines pl \
+                     WHERE pl.id = ({latest}) \
+                     AND pl.status IN ('pending', 'running', 'queued', \
+                                       'manual', 'waiting_approval', 'blocked')))"
+    );
+    let no_status = format!("(NOT {has_external} AND NOT {has_pipeline})");
+    let clause = match checks {
+        crate::search::filters::ChecksFilter::Failure => any_failure,
+        crate::search::filters::ChecksFilter::Success => {
+            format!("(NOT {any_failure} AND NOT {no_status} AND NOT {pending_present})")
+        }
+        crate::search::filters::ChecksFilter::Pending => {
+            format!("(NOT {any_failure} AND ({no_status} OR {pending_present}))")
+        }
+    };
+    where_.push(clause);
+}
+
 /// Pull requests have no FTS table; the text matches the title and the body
 /// case-insensitively. The row set is bounded by the repository and state
 /// filters first, so this stays a bounded scan rather than a full one.
 async fn search_pulls(
     db: &DatabaseConnection,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -631,6 +666,31 @@ async fn search_pulls(
     );
     push_state_pull(&mut where_, filters);
     push_label_pull(&mut where_, filters);
+    if filters.no_label {
+        where_.push(
+            "(p.labels IS NULL OR TRIM(p.labels) = '' OR TRIM(p.labels) = '[]' OR TRIM(p.labels) = 'null')",
+        );
+    }
+    if let Some(reviewer) = &filters.review_requested {
+        let review_created = crate::search::dialect::date_text_expr(backend, "pr.created_at");
+        let request_created = crate::search::dialect::date_text_expr(backend, "rq.created_at");
+        where_.bind(
+            format!(
+                "(p.state = 'open' AND EXISTS (SELECT 1 FROM pr_reviewer_requests rq \
+                 JOIN users ru ON ru.id = rq.reviewer_id \
+                 WHERE rq.pr_id = p.id AND ru.username = ? \
+                 AND NOT EXISTS (SELECT 1 FROM pr_reviews pr \
+                 WHERE pr.pr_id = p.id AND pr.reviewer_id = rq.reviewer_id \
+                 AND pr.action IN ('approve', 'request_changes') \
+                 AND pr.commit_id = p.head_sha \
+                 AND {review_created} >= {request_created})))"
+            ),
+            Value::from(reviewer.clone()),
+        );
+    }
+    if let Some(checks) = filters.checks {
+        push_checks_pull(&mut where_, checks);
+    }
     if let Some(draft) = filters.draft {
         where_.push(if draft {
             "p.is_draft"
@@ -648,7 +708,7 @@ async fn search_pulls(
         push_date_range(&mut where_, backend, "p.merged_at", range);
     }
     push_author(&mut where_, filters, "p.author_id");
-    let (visibility_clause, visibility_params) = visibility_clause(actor_id);
+    let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);
 
@@ -751,7 +811,7 @@ fn escape_like(text: &str) -> String {
 async fn search_wiki(
     db: &DatabaseConnection,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -767,7 +827,7 @@ async fn search_wiki(
         "w.updated_at",
     );
     push_author(&mut where_, filters, "w.author_id");
-    let (visibility_clause, visibility_params) = visibility_clause(actor_id);
+    let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);
 

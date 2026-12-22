@@ -1410,3 +1410,46 @@ mod gate {
         );
     }
 }
+
+#[tokio::test]
+async fn work_items_and_issue_search_follow_the_agent_owner_read_cap() {
+    let w = world().await;
+    let (agent, _) = w.agent(&w.alice, "triage").await;
+    let token = w.agent_token(&w.alice, &agent, Some("repo")).await;
+    w.private_repo(&w.bob, "inbox").await;
+    w.grant(&w.bob, "bob/inbox", &agent, "read").await;
+    w.grant(&w.bob, "bob/inbox", "alice", "read").await;
+    let (status, body) = w
+        .post(
+            "/repos/bob/inbox/issues",
+            &w.bob,
+            json!({"title":"Assigned task", "assignees":[agent]}),
+        )
+        .await;
+    assert_eq!(status, 201, "{body}");
+
+    for expected in [1, 0] {
+        if expected == 0 {
+            let (status, _) = w
+                .send(
+                    reqwest::Method::DELETE,
+                    &format!("/repos/bob/inbox/collaborators/{}", w.alice_id),
+                    &w.bob,
+                    None,
+                )
+                .await;
+            assert!(status.is_success());
+        }
+        assert_eq!(w.can_read("bob/inbox", &token).await, expected == 1);
+        let (status, work) = w
+            .get("/users/me/work-items?section=assigned_issues", &token)
+            .await;
+        assert_eq!(status, 200, "{work}");
+        let (status, search) = w.get("/search?type=issues&no_label=true", &token).await;
+        assert_eq!(status, 200, "{search}");
+        assert_eq!(work["pagination"]["total"], expected, "{work}");
+        assert_eq!(work["data"].as_array().unwrap().len(), expected);
+        assert_eq!(search["total"], expected, "{search}");
+        assert_eq!(search["results"].as_array().unwrap().len(), expected);
+    }
+}

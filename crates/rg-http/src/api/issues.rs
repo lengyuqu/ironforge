@@ -83,12 +83,37 @@ pub struct UpdateIssueRequest {
     pub body: Option<String>,
     #[serde(default)]
     pub state: Option<String>,
+    /// Replace the label set; an empty array clears all labels.
     #[serde(default)]
     pub labels: Option<Vec<String>>,
+    /// Incrementally add labels by name.
+    #[serde(default)]
+    pub add_labels: Option<Vec<String>>,
+    /// Incrementally remove labels by name.
+    #[serde(default)]
+    pub remove_labels: Option<Vec<String>>,
+    /// Replace the full assignee set by username; empty clears all assignees.
+    #[serde(default)]
+    pub assignees: Option<Vec<String>>,
+    /// Incrementally add assignees by username.
+    #[serde(default)]
+    pub add_assignees: Option<Vec<String>>,
+    /// Incrementally remove assignees by username.
+    #[serde(default)]
+    pub remove_assignees: Option<Vec<String>>,
     #[serde(default, deserialize_with = "de_clearable_i64")]
     pub assignee_id: Option<Option<i64>>,
     #[serde(default, deserialize_with = "de_clearable_i64")]
     pub milestone_id: Option<Option<i64>>,
+    /// Optimistic concurrency token: the issue's `updated_at` from a previous
+    /// response. A mismatch returns 409 VERSION_CONFLICT.
+    #[serde(default)]
+    pub expected_updated_at: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct UpdateCommentRequest {
+    pub body: String,
 }
 
 #[derive(Deserialize)]
@@ -546,15 +571,25 @@ pub async fn create_issue(
         Err(e) => return e.into_response(),
     };
 
-    let wants_assignees = req.assignees.as_ref().is_some_and(|list| !list.is_empty());
-    if wants_assignees {
+    if repo_model.archived {
+        return AppError::forbidden("repository is archived").into_response();
+    }
+
+    // Assigning users or attaching labels/milestones are management fields:
+    // they require write access (same rule as PATCH).
+    let touches_management = req.assignees.as_ref().is_some_and(|l| !l.is_empty())
+        || req.labels.as_ref().is_some_and(|l| !l.is_empty())
+        || req.milestone_id.is_some();
+    if touches_management {
         let can_write =
             rg_core::repo::service::can_write_repo(&state.db, &repo_model, Some(user_id))
                 .await
                 .unwrap_or(false);
         if !can_write {
-            return AppError::forbidden("assigning issues at creation requires write access")
-                .into_response();
+            return AppError::forbidden(
+                "setting labels, assignees or milestones at creation requires write access",
+            )
+            .into_response();
         }
     }
 
@@ -600,7 +635,7 @@ pub async fn create_issue(
         return e.into_response();
     }
 
-    match rg_core::issue::create_issue(
+    match rg_core::issue::create_issue_with_assignees(
         &state.db,
         repo_model.id,
         user_id,
@@ -608,28 +643,11 @@ pub async fn create_issue(
         body,
         req.labels,
         req.milestone_id,
+        req.assignees.filter(|l| !l.is_empty()),
     )
     .await
     {
         Ok(issue) => {
-            // Optional initial assignment (ISSUE-105) — failure surfaces as 400.
-            if let Some(usernames) = req.assignees.filter(|l| !l.is_empty()) {
-                match rg_core::issue::set_issue_assignees(
-                    &state.db,
-                    &owner,
-                    &repo,
-                    issue.number,
-                    user_id,
-                    usernames,
-                )
-                .await
-                {
-                    Ok(_) => {}
-                    Err(e) => {
-                        return AppError::from(e).into_response();
-                    }
-                }
-            }
             let issue = issue_with_author(&state.db, issue).await;
             (StatusCode::CREATED, Json(issue)).into_response()
         }
@@ -730,8 +748,14 @@ pub async fn update_issue(
                 return AppError::internal("permission check failed").into_response();
             }
         };
-    let touches_management_fields =
-        req.labels.is_some() || req.assignee_id.is_some() || req.milestone_id.is_some();
+    let touches_management_fields = req.labels.is_some()
+        || req.add_labels.is_some()
+        || req.remove_labels.is_some()
+        || req.assignees.is_some()
+        || req.add_assignees.is_some()
+        || req.remove_assignees.is_some()
+        || req.assignee_id.is_some()
+        || req.milestone_id.is_some();
 
     if !can_read {
         return AppError::forbidden("access denied").into_response();
@@ -739,6 +763,9 @@ pub async fn update_issue(
 
     if !can_write && (existing.author_id != user_id || touches_management_fields) {
         return AppError::forbidden("write access required").into_response();
+    }
+    if repo_model.archived {
+        return AppError::forbidden("repository is archived").into_response();
     }
 
     // Input validation (only on fields being updated)
@@ -759,20 +786,21 @@ pub async fn update_issue(
         return e.into_response();
     }
 
-    match rg_core::issue::update_issue(
-        &state.db,
-        &owner,
-        &repo,
-        number,
-        req.title,
-        req.body,
-        req.state,
-        req.labels,
-        req.assignee_id,
-        req.milestone_id,
-    )
-    .await
-    {
+    let patch = rg_core::issue::IssuePatch {
+        title: req.title,
+        body: req.body,
+        state: req.state,
+        labels: req.labels,
+        add_labels: req.add_labels,
+        remove_labels: req.remove_labels,
+        assignees: req.assignees,
+        add_assignees: req.add_assignees,
+        remove_assignees: req.remove_assignees,
+        assignee_id: req.assignee_id,
+        milestone_id: req.milestone_id,
+        expected_updated_at: req.expected_updated_at,
+    };
+    match rg_core::issue::patch_issue(&state.db, &owner, &repo, number, &patch, user_id).await {
         Ok(issue) => {
             let issue = issue_with_author(&state.db, issue).await;
             (StatusCode::OK, Json(issue)).into_response()
@@ -874,6 +902,112 @@ pub async fn add_comment(
             (StatusCode::CREATED, Json(comment)).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+// ── Issue comment edit/delete (author only) ─────────────────────────────
+
+async fn resolve_owned_comment(
+    state: &AppState,
+    headers: &HeaderMap,
+    owner: &str,
+    repo: &str,
+    comment_id: i64,
+) -> Result<(rg_db::entities::issue_comment::Model, i64), AppError> {
+    let user_id = super::auth::extract_user_id(headers, &state.jwt_secret)
+        .ok_or_else(|| AppError::unauthorized("authentication required"))?;
+    let repo_model = resolve_and_check_read_access(state, headers, owner, repo).await?;
+    let comment = rg_db::ops::issue_comment_ops::find_by_id(&state.db, comment_id)
+        .await
+        .map_err(AppError::internal)?
+        .ok_or_else(|| AppError::not_found("comment not found"))?;
+    let issue = rg_db::ops::issue_ops::find_by_id(&state.db, comment.issue_id)
+        .await
+        .map_err(AppError::internal)?
+        .ok_or_else(|| AppError::not_found("comment not found"))?;
+    // Never let a comment id of another repository be reached through this
+    // path, even when the caller can read the named repository.
+    if issue.repo_id != repo_model.id {
+        return Err(AppError::not_found("comment not found"));
+    }
+    if repo_model.archived {
+        return Err(AppError::forbidden("repository is archived"));
+    }
+    if comment.author_id != user_id {
+        return Err(AppError::forbidden(
+            "only the comment author can modify this comment",
+        ));
+    }
+    Ok((comment, user_id))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/repos/{owner}/{name}/issues/comments/{comment_id}",
+    tag = "Issues",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("comment_id" = i64, Path, description = "comment_id"),
+    ),
+    request_body(content = serde_json::Value),
+    responses(
+        (status = 200, description = "Updated", body = serde_json::Value),
+        (status = 400, description = "Bad request", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Forbidden", body = serde_json::Value),
+        (status = 404, description = "Not found", body = serde_json::Value),
+    ),
+)]
+pub async fn update_comment(
+    State(state): State<AppState>,
+    Path((owner, repo, comment_id)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateCommentRequest>,
+) -> impl IntoResponse {
+    let (comment, _user_id) =
+        match resolve_owned_comment(&state, &headers, &owner, &repo, comment_id).await {
+            Ok(value) => value,
+            Err(error) => return error.into_response(),
+        };
+    match rg_core::issue::update_comment(&state.db, comment.id, req.body).await {
+        Ok(updated) => {
+            let updated = comment_with_author(&state.db, updated).await;
+            (StatusCode::OK, Json(updated)).into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/repos/{owner}/{name}/issues/comments/{comment_id}",
+    tag = "Issues",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("comment_id" = i64, Path, description = "comment_id"),
+    ),
+    responses(
+        (status = 204, description = "Deleted"),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Forbidden", body = serde_json::Value),
+        (status = 404, description = "Not found", body = serde_json::Value),
+    ),
+)]
+pub async fn delete_comment(
+    State(state): State<AppState>,
+    Path((owner, repo, comment_id)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let (comment, _user_id) =
+        match resolve_owned_comment(&state, &headers, &owner, &repo, comment_id).await {
+            Ok(value) => value,
+            Err(error) => return error.into_response(),
+        };
+    match rg_core::issue::delete_comment(&state.db, comment.id).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => AppError::from(error).into_response(),
     }
 }
 

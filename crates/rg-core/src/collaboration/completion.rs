@@ -256,6 +256,7 @@ mod tests {
             ref_name: "main".into(),
             status: status.into(),
             trigger_type: "push".into(),
+            workflow_id: None,
             triggered_by: None,
             started_at: None,
             finished_at: None,
