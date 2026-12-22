@@ -12,7 +12,10 @@ pub struct Model {
     pub commit_sha: String,
     pub ref_name: String,
     pub status: String,       // pending, running, success, failed, canceled
-    pub trigger_type: String, // push, manual, webhook
+    pub trigger_type: String, // push, manual, webhook, workflow_dispatch
+    /// Stable workflow id (repository-relative path) for a dispatched run;
+    /// `None` when the pipeline is not attributable to one workflow file.
+    pub workflow_id: Option<String>,
     pub triggered_by: Option<i64>,
     pub started_at: Option<DateTime>,
     pub finished_at: Option<DateTime>,

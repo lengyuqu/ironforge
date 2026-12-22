@@ -3327,6 +3327,7 @@ mod backup_verify_tests {
                 ref_name: Set("refs/heads/main".into()),
                 status: Set(pstatus.into()),
                 trigger_type: Set("push".into()),
+                workflow_id: Set(None),
                 triggered_by: Set(None),
                 started_at: Set(Some(naive)),
                 finished_at: Set(None),

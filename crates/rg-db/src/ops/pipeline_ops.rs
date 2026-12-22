@@ -54,7 +54,7 @@ fn workflow_job(job: &pipeline_job::Model) -> Option<WorkflowJob> {
 // Earlier PostgreSQL migrations created these columns as INTEGER, while the
 // public model uses i64. Explicit casts let both INTEGER and BIGINT installations
 // decode the same way without changing an already-applied migration.
-const PG_PIPELINE_COLUMNS: &str = "id::bigint AS id, repo_id::bigint AS repo_id, commit_sha, ref_name, status, trigger_type, triggered_by::bigint AS triggered_by, started_at, finished_at, created_at";
+const PG_PIPELINE_COLUMNS: &str = "id::bigint AS id, repo_id::bigint AS repo_id, commit_sha, ref_name, status, trigger_type, workflow_id, triggered_by::bigint AS triggered_by, started_at, finished_at, created_at";
 
 // Project integer-backed identifiers as bigint before SeaORM decodes i64 fields.
 fn stage_query<C: ConnectionTrait>(db: &C) -> Select<pipeline_stage::Entity> {
@@ -178,6 +178,7 @@ pub async fn create_pipeline<C: ConnectionTrait>(
         ref_name: Set(ref_name.to_string()),
         status: Set("pending".to_string()),
         trigger_type: Set(trigger_type.to_string()),
+        workflow_id: Set(None),
         triggered_by: Set(triggered_by),
         started_at: Set(None),
         finished_at: Set(None),
@@ -186,6 +187,26 @@ pub async fn create_pipeline<C: ConnectionTrait>(
     };
     let result = model.insert(db).await.context("db: create pipeline")?;
     Ok(result)
+}
+
+/// Record the stable workflow definition that a dispatched (or retried)
+/// pipeline ran. Kept separate from [`create_pipeline`] so existing callers
+/// and historical rows keep `workflow_id = NULL`.
+pub async fn set_pipeline_workflow_id<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    workflow_id: &str,
+) -> Result<()> {
+    pipeline::Entity::update_many()
+        .filter(pipeline::Column::Id.eq(id))
+        .col_expr(
+            pipeline::Column::WorkflowId,
+            Expr::value(Some(workflow_id.to_string())),
+        )
+        .exec(db)
+        .await
+        .context("db: set pipeline workflow id")?;
+    Ok(())
 }
 
 /// Get a pipeline by ID.
@@ -257,6 +278,10 @@ pub struct PipelineListFilters<'a> {
     pub status: Option<&'a str>,
     pub trigger: Option<&'a str>,
     pub reference: Option<&'a str>,
+    /// Exact commit SHA; never resolved through a branch.
+    pub commit: Option<&'a str>,
+    /// Exact workflow definition id (repository-relative path).
+    pub workflow: Option<&'a str>,
 }
 
 /// Paginated list of pipelines for a repo. The total counts the filtered rows.
@@ -296,6 +321,19 @@ pub async fn list_pipelines_by_repo_paginated<C: ConnectionTrait>(
                 Expr::expr(column).is_in([reference.to_owned(), format!("refs/heads/{reference}")]),
             )
         };
+    }
+    if let Some(commit) = filters.commit {
+        query = query.filter(Column::CommitSha.eq(commit));
+    }
+    if let Some(workflow) = filters.workflow {
+        // Paths are case-sensitive on every backend, including MySQL's
+        // case-insensitive default collation.
+        let column: SimpleExpr = if backend == DatabaseBackend::MySql {
+            Expr::col(Column::WorkflowId).cast_as(Alias::new("BINARY"))
+        } else {
+            Expr::col(Column::WorkflowId)
+        };
+        query = query.filter(Expr::expr(column).eq(workflow));
     }
 
     let total = query

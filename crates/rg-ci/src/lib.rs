@@ -132,6 +132,17 @@ pub async fn resume_pipeline(params: ResumePipelineParams<'_>) -> Result<()> {
 /// 4. Creates pipeline/stage/job records in the DB
 /// 5. Spawns the pipeline runner in a background task, injecting CI_JOB_TOKEN
 pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> {
+    trigger_pipeline_with_workflow(params, None).await
+}
+
+/// Trigger a pipeline like [`trigger_pipeline`] while recording the stable
+/// workflow id it belongs to. Used to carry a dispatched run's workflow across
+/// a whole-pipeline retry, so workflow-filtered listings keep matching the
+/// retried run.
+pub async fn trigger_pipeline_with_workflow(
+    params: TriggerPipelineParams<'_>,
+    workflow_id: Option<&str>,
+) -> Result<i64> {
     let TriggerPipelineParams {
         db,
         repo_path,
@@ -161,6 +172,7 @@ pub async fn trigger_pipeline(params: TriggerPipelineParams<'_>) -> Result<i64> 
         jwt_secret,
         external_url,
         None,
+        workflow_id,
     )
     .await
 }
@@ -249,6 +261,7 @@ pub async fn dispatch_workflow(params: rg_core::ci::DispatchWorkflowParams<'_>) 
         jwt_secret,
         external_url,
         Some(&selection),
+        Some(workflow_id),
     )
     .await
 }
@@ -268,6 +281,7 @@ async fn create_and_start_pipeline(
     jwt_secret: Option<&str>,
     external_url: Option<&str>,
     selection: Option<&WorkflowSelection>,
+    recorded_workflow: Option<&str>,
 ) -> Result<i64> {
     // 1. Read CI config from repo
     //
@@ -359,6 +373,10 @@ async fn create_and_start_pipeline(
     .await?;
 
     let pipeline_id = pipeline.id;
+    if let Some(workflow_id) = recorded_workflow {
+        rg_db::ops::pipeline_ops::set_pipeline_workflow_id(&creation, pipeline_id, workflow_id)
+            .await?;
+    }
 
     // 4. Create stages
     let mut stage_id_map: std::collections::HashMap<String, i64> = std::collections::HashMap::new();
