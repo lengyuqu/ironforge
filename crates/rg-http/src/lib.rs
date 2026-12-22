@@ -903,6 +903,23 @@ fn build_routes(
             get(api::issues::get_issue).patch(api::issues::update_issue),
         )
         .route(
+            "/repos/{owner}/{name}/issues/{number}/relations",
+            axum::routing::get(api::issue_relations::list_relations),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/parent",
+            axum::routing::put(api::issue_relations::set_parent)
+                .delete(api::issue_relations::clear_parent),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/dependencies",
+            axum::routing::post(api::issue_relations::add_dependency),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/dependencies/{issue_number}",
+            axum::routing::delete(api::issue_relations::remove_dependency),
+        )
+        .route(
             "/repos/{owner}/{name}/issues/{number}/pin",
             axum::routing::post(api::issues::pin_issue),
         )

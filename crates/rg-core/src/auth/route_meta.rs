@@ -251,6 +251,18 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/pull_request_template"),
     repo("/repos/{owner}/{name}/issues").open().idem(),
     repo("/repos/{owner}/{name}/issues/{number}").open().idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/relations")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/parent")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/dependencies")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/dependencies/{issue_number}")
+        .open()
+        .idem(),
     repo("/repos/{owner}/{name}/issues/{number}/pin")
         .open()
         .idem(),

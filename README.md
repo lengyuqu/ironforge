@@ -172,7 +172,7 @@ REST lives under `/api/v1` and accepts a bearer JWT or PAT. Git Smart HTTP lives
 |---|---|
 | Users and sessions | `/api/v1/users/register`, `/login`, `/me` |
 | Repositories | `/api/v1/repos`, `/repos/{owner}/{name}` |
-| Issues | `/repos/{owner}/{name}/issues` (comments, labels, milestones) |
+| Issues | `/repos/{owner}/{name}/issues` (comments, labels, milestones, [parent and blocking links](docs/design/issue-relations.md)) |
 | Pull requests | `/repos/{owner}/{name}/pulls` (diff, merge, readiness, update-branch) |
 | AI context | `/ai/repos/{owner}/{name}/summary`, `/tree`, `/map`, `/symbols`, `/search/code` |
 | PR context | `/ai/repos/{owner}/{name}/pulls/{number}/context` |

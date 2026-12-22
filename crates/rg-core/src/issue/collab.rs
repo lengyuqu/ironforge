@@ -427,16 +427,7 @@ pub async fn patch_issue(
     if let Some(milestone) = patch.milestone_id {
         desired.milestone_id = milestone;
     }
-    // The value returned to the client must survive the database round trip,
-    // and must change even for two writes in the same database clock tick.
-    // MySQL's existing issues table stores whole seconds, PostgreSQL stores
-    // microseconds. Only advance the version, not the wall-clock closed_at.
-    let (precision, tick) = match db.get_database_backend() {
-        DatabaseBackend::MySql => (0, chrono::Duration::seconds(1)),
-        DatabaseBackend::Postgres => (6, chrono::Duration::microseconds(1)),
-        _ => (9, chrono::Duration::nanoseconds(1)),
-    };
-    desired.updated_at = now.trunc_subsecs(precision).max(existing.updated_at + tick);
+    desired.updated_at = next_version(db.get_database_backend(), existing.updated_at, now);
 
     // Apply the row write and both junction writes in one transaction; the
     // CAS predicate on updated_at makes a concurrent edit fail with 409.
@@ -574,4 +565,21 @@ async fn notify_assignees(db: &DatabaseConnection, issue: &Issue, actor_id: i64,
             );
         }
     }
+}
+
+pub(super) fn next_version(
+    backend: DatabaseBackend,
+    previous: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
+    // The value returned to the client must survive the database round trip,
+    // and must change even for two writes in the same database clock tick.
+    // MySQL's existing issues table stores whole seconds, PostgreSQL stores
+    // microseconds. Only advance the version, not the wall-clock closed_at.
+    let (precision, tick) = match backend {
+        DatabaseBackend::MySql => (0, chrono::Duration::seconds(1)),
+        DatabaseBackend::Postgres => (6, chrono::Duration::microseconds(1)),
+        _ => (9, chrono::Duration::nanoseconds(1)),
+    };
+    now.trunc_subsecs(precision).max(previous + tick)
 }

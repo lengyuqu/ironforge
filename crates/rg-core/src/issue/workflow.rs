@@ -225,6 +225,8 @@ pub async fn transfer_issue(
         .await
         .context("db: begin issue transfer transaction")?;
 
+    // Serialize transfers with edge creation before taking the first snapshot.
+    super::relations::lock_repository(&txn, source.id).await?;
     let existing = issue::Entity::find()
         .filter(issue::Column::RepoId.eq(source.id))
         .filter(issue::Column::Number.eq(number))
@@ -235,6 +237,11 @@ pub async fn transfer_issue(
         .ok_or_else(|| CoreError::not_found("issue not found"))?;
 
     // Associations that cannot cross repositories.
+    if super::relations::has_links(&txn, &existing).await? {
+        return Err(blocked(
+            "unlink parent, child and blocking issue relationships before transferring",
+        ));
+    }
     if board_card::Entity::find()
         .filter(board_card::Column::IssueId.eq(existing.id))
         .one(&txn)
