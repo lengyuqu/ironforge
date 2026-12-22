@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use chrono::{DateTime, Utc};
-use sea_orm::{DatabaseConnection, Set, TransactionTrait};
+use chrono::{DateTime, SubsecRound, Utc};
+use sea_orm::{DatabaseBackend, DatabaseConnection, Set, TransactionTrait};
 
 use crate::error::{CoreError, CoreResult};
 use rg_db::entities::issue::{self, Model as Issue};
@@ -162,12 +162,7 @@ pub async fn create_issue_with_assignees(
         let names = validate_names("assignee", Some(names))?
             .ok_or_else(|| CoreError::invalid_input("invalid assignees"))?;
         let resolved = resolve_usernames(db, &names).await?;
-        resolved
-            .into_iter()
-            .map(|(id, _)| id)
-            .collect::<Vec<_>>()
-            .into_iter()
-            .collect()
+        resolved.into_iter().map(|(id, _)| id).collect()
     } else {
         Vec::new()
     };
@@ -181,9 +176,7 @@ pub async fn create_issue_with_assignees(
     // Resolve known label ids for the junction; unknown names stay on the
     // legacy JSON field (existing create semantics).
     let label_ids: Vec<i64> = if let Some(names) = labels.as_ref() {
-        let all = label_ops::list_by_repo(db, repo_id)
-            .await
-            .unwrap_or_default();
+        let all = label_ops::list_by_repo(db, repo_id).await?;
         all.iter()
             .filter(|label| names.contains(&label.name))
             .map(|label| label.id)
@@ -434,7 +427,16 @@ pub async fn patch_issue(
     if let Some(milestone) = patch.milestone_id {
         desired.milestone_id = milestone;
     }
-    desired.updated_at = now;
+    // The value returned to the client must survive the database round trip,
+    // and must change even for two writes in the same database clock tick.
+    // MySQL's existing issues table stores whole seconds, PostgreSQL stores
+    // microseconds. Only advance the version, not the wall-clock closed_at.
+    let (precision, tick) = match db.get_database_backend() {
+        DatabaseBackend::MySql => (0, chrono::Duration::seconds(1)),
+        DatabaseBackend::Postgres => (6, chrono::Duration::microseconds(1)),
+        _ => (9, chrono::Duration::nanoseconds(1)),
+    };
+    desired.updated_at = now.trunc_subsecs(precision).max(existing.updated_at + tick);
 
     // Apply the row write and both junction writes in one transaction; the
     // CAS predicate on updated_at makes a concurrent edit fail with 409.

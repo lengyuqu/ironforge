@@ -51,7 +51,7 @@ async fn create_milestone(base: &str, token: &str, owner: &str, repo: &str, titl
 
 #[tokio::test]
 async fn incremental_patch_labels_assignees_conflicts_and_version_guard() {
-    let base = spawn_test_app_with_db().await.0;
+    let base = common::spawn_test_app_on_env_db().await.0;
     let (owner_token, _) = register_full(&base, "p1c_owner", "p1c_owner@example.com").await;
     let (helper_token, _) = register_full(&base, "p1c_helper", "p1c_helper@example.com").await;
     let (_other_token, _) = register_full(&base, "p1c_other", "p1c_other@example.com").await;
@@ -98,6 +98,18 @@ async fn incremental_patch_labels_assignees_conflicts_and_version_guard() {
     assert_eq!(patched["labels"], json!("[\"bug\"]"));
     assert_eq!(patched["assignees"], json!(["p1c_owner"]));
     assert_eq!(patched["milestone_title"], json!("v1"));
+
+    assert_ne!(patched["updated_at"], version);
+    let persisted: Value = client
+        .get(&url)
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(patched["updated_at"], persisted["updated_at"]);
 
     // The old version token is now stale: 409 VERSION_CONFLICT, no overwrite.
     let stale = client
@@ -182,7 +194,7 @@ async fn incremental_patch_labels_assignees_conflicts_and_version_guard() {
 
 #[tokio::test]
 async fn concurrent_patch_has_one_winner_and_one_conflict() {
-    let base = spawn_test_app_with_db().await.0;
+    let base = common::spawn_test_app_on_env_db().await.0;
     let (owner_token, _) = register_full(&base, "p1c_conc_owner", "p1c_conc@example.com").await;
     let client = Client::new();
     create_repo(&base, &owner_token, "p1c-conc").await;
@@ -191,15 +203,26 @@ async fn concurrent_patch_has_one_winner_and_one_conflict() {
     let (_id, number) =
         create_issue(&base, &owner_token, "p1c_conc_owner", "p1c-conc", "race").await;
     let url = format!("{base}/api/v1/repos/p1c_conc_owner/p1c-conc/issues/{number}");
+    // Both clients edit the same version even if the server serializes requests.
+    let original: Value = client
+        .get(&url)
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let version = original["updated_at"].as_str().unwrap();
     let first = client
         .patch(&url)
         .bearer_auth(&owner_token)
-        .json(&json!({"add_labels": ["one"]}))
+        .json(&json!({"expected_updated_at":version, "add_labels": ["one"]}))
         .send();
     let second = client
         .patch(&url)
         .bearer_auth(&owner_token)
-        .json(&json!({"add_labels": ["two"]}))
+        .json(&json!({"expected_updated_at":version, "add_labels": ["two"]}))
         .send();
     let (first, second) = tokio::join!(first, second);
     let first = first.unwrap();
@@ -596,7 +619,7 @@ async fn attachment_validation_rejects_bad_names_empty_files_and_foreign_targets
 
 #[tokio::test]
 async fn concurrent_assignee_patch_has_one_winner_and_one_conflict() {
-    let base = spawn_test_app_with_db().await.0;
+    let base = common::spawn_test_app_on_env_db().await.0;
     let (owner_token, _) = register_full(&base, "p1c_rac_owner", "p1c_rac_o@example.com").await;
     let (_a_token, _) = register_full(&base, "p1c_rac_a", "p1c_rac_a@example.com").await;
     let (_b_token, _) = register_full(&base, "p1c_rac_b", "p1c_rac_b@example.com").await;
@@ -604,15 +627,26 @@ async fn concurrent_assignee_patch_has_one_winner_and_one_conflict() {
     create_repo(&base, &owner_token, "p1c-rac").await;
     let (_id, number) = create_issue(&base, &owner_token, "p1c_rac_owner", "p1c-rac", "race").await;
     let url = format!("{base}/api/v1/repos/p1c_rac_owner/p1c-rac/issues/{number}");
+    // Both clients edit the same version even if the server serializes requests.
+    let original: Value = client
+        .get(&url)
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let version = original["updated_at"].as_str().unwrap();
     let first = client
         .patch(&url)
         .bearer_auth(&owner_token)
-        .json(&json!({"add_assignees": ["p1c_rac_a"]}))
+        .json(&json!({"expected_updated_at":version, "add_assignees": ["p1c_rac_a"]}))
         .send();
     let second = client
         .patch(&url)
         .bearer_auth(&owner_token)
-        .json(&json!({"add_assignees": ["p1c_rac_b"]}))
+        .json(&json!({"expected_updated_at":version, "add_assignees": ["p1c_rac_b"]}))
         .send();
     let (first, second) = tokio::join!(first, second);
     let mut statuses = [first.unwrap().status(), second.unwrap().status()];
