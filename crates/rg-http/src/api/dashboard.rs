@@ -429,13 +429,6 @@ const WORK_SECTIONS: &[&str] = &[
     "unread_notifications",
 ];
 
-/// A repository the actor may read: public, owned, collaborated on, or in an
-/// organization they belong to. Soft-deleted repositories never match.
-const WORK_VISIBILITY_SQL: &str = "(r.deleted_at IS NULL AND (NOT r.is_private \
-     OR r.owner_id = ? \
-     OR EXISTS (SELECT 1 FROM repo_collaborators rc WHERE rc.repo_id = r.id AND rc.user_id = ?) \
-     OR EXISTS (SELECT 1 FROM organization_members om WHERE om.org_id = r.org_id AND om.user_id = ?)))";
-
 #[derive(Deserialize)]
 pub struct WorkItemsQuery {
     section: String,
@@ -481,17 +474,15 @@ fn work_section_query(
     backend: sea_orm::DatabaseBackend,
     section: &str,
     actor: i64,
+    readers: &[i64],
     org: Option<&str>,
 ) -> Result<(String, String, Vec<sea_orm::Value>), AppError> {
     let mut clauses: Vec<String> = Vec::new();
     let mut params: Vec<sea_orm::Value> = Vec::new();
+    let (visible, grants) = rg_core::search::service::visibility_clause(readers);
     let push_vis = |clauses: &mut Vec<String>, params: &mut Vec<sea_orm::Value>| {
-        clauses.push(WORK_VISIBILITY_SQL.to_string());
-        params.extend([
-            sea_orm::Value::from(actor),
-            sea_orm::Value::from(actor),
-            sea_orm::Value::from(actor),
-        ]);
+        clauses.push(visible.clone());
+        params.extend_from_slice(&grants);
     };
     let push_org = |clauses: &mut Vec<String>, params: &mut Vec<sea_orm::Value>| {
         if let Some(org) = org {
@@ -597,12 +588,10 @@ fn work_section_query(
         "unread_notifications" => {
             clauses.push("n.user_id = ? AND n.is_read = ?".to_string());
             params.extend([sea_orm::Value::from(actor), sea_orm::Value::from(false)]);
-            clauses.push(format!("(n.repo_id IS NULL OR {WORK_VISIBILITY_SQL})"));
-            params.extend([
-                sea_orm::Value::from(actor),
-                sea_orm::Value::from(actor),
-                sea_orm::Value::from(actor),
-            ]);
+            clauses.push(format!(
+                "(n.repo_id IS NULL OR (r.id IS NOT NULL AND {visible}))"
+            ));
+            params.extend_from_slice(&grants);
             if let Some(org) = org {
                 clauses.push("r.id IS NOT NULL AND COALESCE(o.name, u.username) = ?".to_string());
                 params.push(sea_orm::Value::from(org.to_string()));
@@ -697,8 +686,9 @@ pub async fn work_items(
     let offset = (params.page - 1).saturating_mul(params.limit());
     let db = &state.db;
     let backend = db.get_database_backend();
+    let readers = rg_core::repo::service::private_repo_readers(db, Some(actor)).await?;
     let (select, list_tail, mut list_params) =
-        work_section_query(backend, &query.section, actor, org)?;
+        work_section_query(backend, &query.section, actor, &readers, org)?;
     // The count uses the same FROM/WHERE as the list, so keep them in sync.
     let from_start = list_tail
         .find("FROM ")

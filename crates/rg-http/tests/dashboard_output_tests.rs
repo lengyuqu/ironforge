@@ -544,6 +544,7 @@ async fn search_conditions_apply_before_pagination() {
         StatusCode::OK,
     )
     .await;
+    assert_eq!(no_assignee["applied_filters"], json!(["no_assignee"]));
     assert_eq!(no_assignee["total"], 8);
     assert_eq!(no_assignee["results"].as_array().unwrap().len(), 2);
     assert!(no_assignee["results"]
@@ -701,4 +702,56 @@ fn openapi_documents_work_items_and_search_conditions() {
             "{expected} missing: {search_params:?}"
         );
     }
+}
+
+#[tokio::test]
+async fn work_item_rows_decode_on_each_backend() {
+    let (base, _) = common::spawn_test_app_on_env_db().await;
+    let (token, _) = register_full(&base, "inbox-db", "inbox-db@example.test").await;
+    create_repo(&base, &token, "inbox").await;
+    let client = Client::new();
+    let api = format!("{base}/api/v1");
+    let issue = json_response(
+        client
+            .post(format!("{api}/repos/inbox-db/inbox/issues"))
+            .bearer_auth(&token)
+            .json(&json!({"title":"work item","assignees":["inbox-db"]})),
+        StatusCode::CREATED,
+    )
+    .await;
+    for section in [
+        "assigned_issues",
+        "requested_reviews",
+        "authored_pulls",
+        "failed_ci",
+        "pending_ci",
+        "unread_notifications",
+    ] {
+        let response = json_response(
+            client
+                .get(format!("{api}/users/me/work-items?section={section}"))
+                .bearer_auth(&token),
+            StatusCode::OK,
+        )
+        .await;
+        if section == "assigned_issues" {
+            assert_eq!(response["pagination"]["total"], 1);
+            let row = &response["data"][0];
+            assert_eq!(row["owner"], "inbox-db");
+            assert_eq!(row["repo"], "inbox");
+            assert_eq!(row["number"], issue["number"]);
+            assert_eq!(row["title"], "work item");
+            assert!(row["updated_at"].is_string());
+        }
+    }
+    let hits = json_response(
+        client
+            .get(format!(
+                "{api}/search?type=issues&no_label=true&no_assignee=true"
+            ))
+            .bearer_auth(&token),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(hits["applied_filters"], json!(["no_assignee", "no_label"]));
 }

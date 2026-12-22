@@ -199,16 +199,27 @@ pub async fn search(
     )
     .await
     {
-        Ok((results, total)) => (
-            StatusCode::OK,
-            Json(serde_json::json!({
-                "results": results,
-                "total": total,
-                "page": pagination.page,
+        Ok((results, total)) => {
+            let mut response = serde_json::json!({
+                "results": results, "total": total, "page": pagination.page,
                 "per_page": pagination.per_page,
-            })),
-        )
-            .into_response(),
+            });
+            // Older servers ignore unknown query keys. Acknowledge only
+            // conditions the search service actually parsed and applied.
+            let applied: Vec<_> = [
+                ("no_assignee", filters.no_assignee),
+                ("no_label", filters.no_label),
+                ("review_requested", filters.review_requested.is_some()),
+                ("checks", filters.checks.is_some()),
+            ]
+            .into_iter()
+            .filter_map(|(key, enabled)| enabled.then_some(key))
+            .collect();
+            if !applied.is_empty() {
+                response["applied_filters"] = serde_json::json!(applied);
+            }
+            (StatusCode::OK, Json(response)).into_response()
+        }
         Err(e) => AppError::internal(e.to_string()).into_response(),
     }
 }

@@ -84,17 +84,18 @@ pub async fn search(
     per_page: u64,
 ) -> Result<(Vec<SearchResult>, i64)> {
     let per_page = per_page.clamp(1, 100);
-    let offset = (page.saturating_sub(1)) * per_page;
+    let offset = page.saturating_sub(1).saturating_mul(per_page);
     // Every type is asked for its own first `offset + per_page` rows, then the
     // merged list is sliced. `want` is capped so a deep page cannot load an
     // unbounded number of rows.
-    let want = (offset + per_page).min(MAX_ROWS_PER_TYPE);
+    let want = offset.saturating_add(per_page).min(MAX_ROWS_PER_TYPE);
+    let readers = crate::repo::service::private_repo_readers(db, actor_id).await?;
 
     let mut merged: Vec<SearchResult> = Vec::new();
     let mut total = 0i64;
     for kind in kinds {
         let TypeRows { rows, total: count } =
-            search_one(db, *kind, filters, actor_id, want).await?;
+            search_one(db, *kind, filters, &readers, want).await?;
         total += count;
         merged.extend(rows);
     }
@@ -120,14 +121,14 @@ async fn search_one(
     db: &DatabaseConnection,
     kind: Kind,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     match kind {
-        Kind::Repos => search_repos(db, filters, actor_id, want).await,
-        Kind::Issues => search_issues(db, filters, actor_id, want).await,
-        Kind::Pulls => search_pulls(db, filters, actor_id, want).await,
-        Kind::Wiki => search_wiki(db, filters, actor_id, want).await,
+        Kind::Repos => search_repos(db, filters, readers, want).await,
+        Kind::Issues => search_issues(db, filters, readers, want).await,
+        Kind::Pulls => search_pulls(db, filters, readers, want).await,
+        Kind::Wiki => search_wiki(db, filters, readers, want).await,
         Kind::Code | Kind::Commits => Err(anyhow::anyhow!(
             "{} search is repository-scoped: pass a repository",
             kind.result_type()
@@ -135,43 +136,25 @@ async fn search_one(
     }
 }
 
-/// SQL predicate restricting results to repositories `actor_id` may read.
-///
-/// This mirrors [`crate::repo::service::can_read_repo`]: public repositories
-/// are visible to everyone, while a private repository is visible to its
-/// owner, its collaborators, and members of its organization. Read access is
-/// org-wide by design (team mappings restrict write only), so no team check is
-/// needed here.
-///
-/// Soft-deleted repositories are never returned, whoever asks. This is filtered
-/// at query time rather than by pruning the index: the FTS row of a soft-deleted
-/// repository is re-created by the `UPDATE` that soft-deletes it (the update
-/// trigger deletes then re-inserts), and issue/wiki rows of a deleted
-/// repository are not touched by the delete at all, so a public repository's
-/// issues stayed searchable after it was deleted.
-///
-/// `None` means an anonymous caller: only public repositories.
-fn visibility_clause(actor_id: Option<i64>) -> (String, Vec<Value>) {
-    match actor_id {
-        None => (
-            "(r.deleted_at IS NULL AND NOT r.is_private)".to_string(),
-            Vec::new(),
-        ),
-        Some(actor_id) => (
-            "(r.deleted_at IS NULL AND (NOT r.is_private \
-             OR r.owner_id = ? \
-             OR EXISTS (SELECT 1 FROM repo_collaborators rc \
-                        WHERE rc.repo_id = r.id AND rc.user_id = ?) \
-             OR EXISTS (SELECT 1 FROM organization_members om \
-                        WHERE om.org_id = r.org_id AND om.user_id = ?)))"
-                .to_string(),
-            vec![
-                Value::from(actor_id),
-                Value::from(actor_id),
-                Value::from(actor_id),
-            ],
-        ),
+/// SQL for lists joining repositories as `r`, including the dashboard.
+/// Pass the complete result of `private_repo_readers`: a private row needs
+/// every grant (agent AND owner). An empty set means public rows only.
+pub fn visibility_clause(readers: &[i64]) -> (String, Vec<Value>) {
+    const GRANT: &str = "(r.owner_id = ? \
+        OR EXISTS (SELECT 1 FROM repo_collaborators rc WHERE rc.repo_id = r.id AND rc.user_id = ?) \
+        OR EXISTS (SELECT 1 FROM organization_members om WHERE om.org_id = r.org_id AND om.user_id = ?))";
+    if readers.is_empty() {
+        return ("(r.deleted_at IS NULL AND NOT r.is_private)".into(), vec![]);
     }
+    let grants = vec![GRANT; readers.len()].join(" AND ");
+    let values = readers
+        .iter()
+        .flat_map(|id| [*id; 3].map(Value::from))
+        .collect();
+    (
+        format!("(r.deleted_at IS NULL AND (NOT r.is_private OR ({grants})))"),
+        values,
+    )
 }
 
 /// Bind values in the order their placeholders appear in the generated SQL:
@@ -335,7 +318,7 @@ async fn count_rows(db: &DatabaseConnection, sql: String, params: Vec<Value>) ->
 async fn search_repos(
     db: &DatabaseConnection,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -367,7 +350,7 @@ async fn search_repos(
     // an existing query keeps meaning what it meant.
     push_author(&mut where_, filters, "r.owner_id");
     // Never return a private repository the actor cannot read.
-    let (visibility_clause, visibility_params) = visibility_clause(actor_id);
+    let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);
 
@@ -497,7 +480,7 @@ fn push_state_pull(where_: &mut Where, filters: &SearchFilters) {
 async fn search_issues(
     db: &DatabaseConnection,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -531,7 +514,7 @@ async fn search_issues(
             .push("NOT EXISTS (SELECT 1 FROM issue_labels il_none WHERE il_none.issue_id = i.id)");
     }
     where_.push("i.deleted_at IS NULL");
-    let (visibility_clause, visibility_params) = visibility_clause(actor_id);
+    let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);
 
@@ -666,7 +649,7 @@ fn push_checks_pull(where_: &mut Where, checks: crate::search::filters::ChecksFi
 async fn search_pulls(
     db: &DatabaseConnection,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -725,7 +708,7 @@ async fn search_pulls(
         push_date_range(&mut where_, backend, "p.merged_at", range);
     }
     push_author(&mut where_, filters, "p.author_id");
-    let (visibility_clause, visibility_params) = visibility_clause(actor_id);
+    let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);
 
@@ -828,7 +811,7 @@ fn escape_like(text: &str) -> String {
 async fn search_wiki(
     db: &DatabaseConnection,
     filters: &SearchFilters,
-    actor_id: Option<i64>,
+    readers: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -844,7 +827,7 @@ async fn search_wiki(
         "w.updated_at",
     );
     push_author(&mut where_, filters, "w.author_id");
-    let (visibility_clause, visibility_params) = visibility_clause(actor_id);
+    let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);
 
