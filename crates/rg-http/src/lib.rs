@@ -746,6 +746,7 @@ fn build_routes(
         .route("/users/logout", post(api::users::logout))
         .route("/users/me", get(api::users::me))
         .route("/users/me/work", get(api::dashboard::my_work))
+        .route("/users/me/work-items", get(api::dashboard::work_items))
         .route("/users/me/milestones", get(api::dashboard::my_milestones))
         .route("/users/me/repositories", get(api::dashboard::my_repositories))
         .route("/users/{username}", get(api::users::get_user))
