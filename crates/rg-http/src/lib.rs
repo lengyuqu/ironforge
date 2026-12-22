@@ -977,6 +977,10 @@ fn build_routes(
         )
         // Pull Requests
         .route(
+            "/repos/{owner}/{name}/review-requests",
+            get(api::dashboard::repo_review_requests),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls",
             get(api::pulls::list_prs).post(api::pulls::create_pr),
         )

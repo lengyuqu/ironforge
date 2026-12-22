@@ -298,6 +298,7 @@ pub const ROUTES: &[RouteMeta] = &[
         .idem(),
     repo("/repos/{owner}/{name}/pulls").open().idem(),
     repo("/repos/{owner}/{name}/pulls/compare"),
+    repo("/repos/{owner}/{name}/review-requests"),
     repo("/repos/{owner}/{name}/pulls/{number}/pipelines"),
     repo("/repos/{owner}/{name}/pulls/{number}").open().idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/assets").idem(),

@@ -198,6 +198,14 @@ async fn branch_preview_and_related_runs_use_the_correct_commits() {
             .get(format!("{api}/users/me/work"))
             .bearer_auth(&reviewer)
     };
+    let pending = || {
+        client
+            .get(format!("{repo}/review-requests"))
+            .bearer_auth(&reviewer)
+    };
+    let items = json_response(pending(), StatusCode::OK).await;
+    assert_eq!(items["pagination"]["total"], 1);
+    assert_eq!(items["data"][0]["number"], number);
     let inbox = json_response(work(), StatusCode::OK).await;
     assert_eq!(inbox["assigned_issues"][0]["title"], "Write documentation");
     assert_eq!(inbox["requested_reviews"][0]["title"], "Add guide");
@@ -214,6 +222,20 @@ async fn branch_preview_and_related_runs_use_the_correct_commits() {
     let after_review = json_response(work(), StatusCode::OK).await;
     assert_eq!(after_review["requested_reviews"], json!([]));
 
+    assert_eq!(
+        json_response(pending(), StatusCode::OK).await["data"],
+        json!([])
+    );
+    // Approval of the previous head must not satisfy a new revision.
+    let new_head = commit(&path, "feature/docs", "extra.txt", "Update guide");
+    rg_db::ops::pull_request_ops::update_open_head_sha(&db, repo_id, "feature/docs", &new_head)
+        .await
+        .unwrap();
+    assert_eq!(
+        json_response(pending(), StatusCode::OK).await["data"][0]["number"],
+        number
+    );
+
     let revoked = client
         .delete(format!("{repo}/collaborators/{reviewer_id}"))
         .bearer_auth(&owner)
@@ -221,6 +243,10 @@ async fn branch_preview_and_related_runs_use_the_correct_commits() {
         .await
         .unwrap();
     assert!(revoked.status().is_success());
+    assert_eq!(
+        pending().send().await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         json_response(work(), StatusCode::OK).await,
         json!({"assigned_issues": [], "requested_reviews": [], "failed_runs": []})
@@ -367,4 +393,84 @@ async fn oci_standard_manifest_and_tags_work_through_the_registry_routes() {
     );
     let tags = json_response(client.get(&tags_url).bearer_auth(owner), StatusCode::OK).await;
     assert_eq!(tags, json!({"image": "flow-image/demo", "tags": ["v1.0"]}));
+}
+
+#[tokio::test]
+async fn review_requests_filter_by_repository_before_pagination_and_dashboard_limits() {
+    let (base, _, root) = spawn_test_app_with_root().await;
+    let (owner, _) = register_full(&base, "inbox-owner", "owner@example.com").await;
+    let (reviewer, _) = register_full(&base, "inbox-reader", "reader@example.com").await;
+    let client = Client::new();
+    let api = format!("{base}/api/v1");
+    let repos = format!("{api}/repos/inbox-owner");
+    for (name, count) in [("quiet", 1), ("busy", 10)] {
+        common::create_repo(&base, &owner, name).await;
+        let repo = format!("{repos}/{name}");
+        let path = root.join(format!("inbox-owner/{name}.git"));
+        let base_sha = commit(&path, "main", "root", "Start");
+        for i in 1..=count {
+            let branch = format!("topic-{i}");
+            update_ref(&path, &format!("refs/heads/{branch}"), &base_sha, "fixture").unwrap();
+            commit(&path, &branch, "change", &branch);
+            let pr = json_response(
+                client
+                    .post(format!("{repo}/pulls"))
+                    .bearer_auth(&owner)
+                    .json(&json!({"title":branch,"head":branch,"base":"main"})),
+                StatusCode::CREATED,
+            )
+            .await;
+            let number = pr["number"].as_i64().unwrap();
+            json_response(
+                client
+                    .post(format!("{repo}/pulls/{number}/reviewers"))
+                    .bearer_auth(&owner)
+                    .json(&json!({"username":"inbox-reader"})),
+                StatusCode::CREATED,
+            )
+            .await;
+        }
+    }
+    let dashboard = json_response(
+        client
+            .get(format!("{api}/users/me/work"))
+            .bearer_auth(&reviewer),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(dashboard["requested_reviews"].as_array().unwrap().len(), 8);
+    let quiet = format!("{repos}/quiet/review-requests");
+    assert_eq!(
+        client.get(&quiet).send().await.unwrap().status(),
+        StatusCode::UNAUTHORIZED
+    );
+    let mine = json_response(client.get(&quiet).bearer_auth(&owner), StatusCode::OK).await;
+    assert_eq!(mine["data"], json!([]));
+    let pending = json_response(client.get(&quiet).bearer_auth(&reviewer), StatusCode::OK).await;
+    assert_eq!(
+        pending["data"],
+        json!([{"owner":"inbox-owner","repo":"quiet","number":1,"title":"topic-1"}])
+    );
+    let mut numbers = Vec::new();
+    for page in 1..=2 {
+        let result = json_response(
+            client
+                .get(format!(
+                    "{repos}/busy/review-requests?page={page}&per_page=6"
+                ))
+                .bearer_auth(&reviewer),
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(result["pagination"]["total"], 10);
+        assert_eq!(result["pagination"]["has_next"], page == 1);
+        numbers.extend(
+            result["data"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|pr| pr["number"].as_i64().unwrap()),
+        );
+    }
+    assert_eq!(numbers, (1..=10).rev().collect::<Vec<_>>());
 }
