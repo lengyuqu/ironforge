@@ -10,7 +10,18 @@ use crate::entities::issue_label::{
 /// Set labels for an issue (replace all existing labels).
 pub async fn set_labels(db: &DatabaseConnection, issue_id: i64, label_ids: Vec<i64>) -> Result<()> {
     let txn = db.begin().await.context("db: begin transaction")?;
+    set_labels_in(&txn, issue_id, &label_ids).await?;
+    txn.commit().await.context("db: commit transaction")?;
+    Ok(())
+}
 
+/// Replace an issue's label junction rows on a caller-owned connection or
+/// transaction. The caller controls atomicity with its surrounding writes.
+pub async fn set_labels_in<C: ConnectionTrait>(
+    db: &C,
+    issue_id: i64,
+    label_ids: &[i64],
+) -> Result<()> {
     // CRITICAL: SeaORM batch delete (踩坑经验 #3)
     //
     // To delete multiple rows, MUST use:
@@ -28,7 +39,7 @@ pub async fn set_labels(db: &DatabaseConnection, issue_id: i64, label_ids: Vec<i
     //       .await?;
     IssueLabelEntity::delete_many()
         .filter(issue_label::Column::IssueId.eq(issue_id))
-        .exec(&txn)
+        .exec(db)
         .await
         .context("db: delete existing issue labels")?;
 
@@ -36,14 +47,13 @@ pub async fn set_labels(db: &DatabaseConnection, issue_id: i64, label_ids: Vec<i
     for label_id in label_ids {
         let model = ActiveModel {
             issue_id: Set(issue_id),
-            label_id: Set(label_id),
+            label_id: Set(*label_id),
             created_at: Set(chrono::Utc::now()),
             ..Default::default()
         };
-        model.insert(&txn).await.context("db: insert issue label")?;
+        model.insert(db).await.context("db: insert issue label")?;
     }
 
-    txn.commit().await.context("db: commit transaction")?;
     Ok(())
 }
 

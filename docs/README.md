@@ -22,6 +22,7 @@
 | [design/ci.md](design/ci.md) | CI 配置、Runner、第三方 Action 边界、Secret、密钥扫描、配额 |
 | [design/adr-0001-third-party-actions.md](design/adr-0001-third-party-actions.md) | ADR：第三方 Action 执行与安全边界（Accepted） |
 | [design/data.md](design/data.md) | 数据库后端、BlobStorage、附件、Markdown 模板、备份边界 |
+| [design/issue-relations.md](design/issue-relations.md) | 父子 Issue 与阻塞依赖设计、迁移阻塞点（待确认） |
 | [design/code-intelligence.md](design/code-intelligence.md) | 仓库地图、符号索引、PR 上下文包 |
 
 ## 指南与基线

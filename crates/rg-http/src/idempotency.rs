@@ -81,6 +81,49 @@ fn fingerprint(method: &Method, target: &str, dry_run: &str, body: &[u8]) -> Str
     hex::encode(hasher.finalize())
 }
 
+/// Extract the boundary token from a multipart Content-Type header.
+fn multipart_boundary(content_type: &str) -> Option<Vec<u8>> {
+    let lower = content_type.to_ascii_lowercase();
+    if !lower.starts_with("multipart/form-data") {
+        return None;
+    }
+    let rest = &content_type[lower.find("boundary=")? + "boundary=".len()..];
+    let raw = rest.split(';').next()?.trim().trim_matches('"');
+    if raw.is_empty() || raw.len() > 200 {
+        return None;
+    }
+    Some(raw.as_bytes().to_vec())
+}
+
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || needle.len() > haystack.len() {
+        return None;
+    }
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
+/// Multipart bodies carry a random boundary generated per request. Hash a
+/// boundary-normalized copy so retrying the same logical upload with the same
+/// Idempotency-Key replays the first response instead of failing reuse.
+fn normalize_multipart_body(content_type: &str, body: &[u8]) -> Option<Vec<u8>> {
+    let boundary = multipart_boundary(content_type)?;
+    let mut needle = Vec::with_capacity(boundary.len() + 2);
+    needle.extend_from_slice(b"--");
+    needle.extend_from_slice(&boundary);
+    find_subslice(body, &needle)?;
+    let mut out = Vec::with_capacity(body.len());
+    let mut rest = body;
+    while let Some(pos) = find_subslice(rest, &needle) {
+        out.extend_from_slice(&rest[..pos]);
+        out.extend_from_slice(b"--BOUNDARY");
+        rest = &rest[pos + needle.len()..];
+    }
+    out.extend_from_slice(rest);
+    Some(out)
+}
+
 fn is_write(method: &Method) -> bool {
     matches!(
         *method,
@@ -143,6 +186,11 @@ pub async fn idempotency_middleware(
         .and_then(|v| v.parse::<i64>().ok())
         .unwrap_or(0);
 
+    let multipart_content_type = req
+        .headers()
+        .get(axum::http::header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string);
     let (parts, body) = req.into_parts();
     let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
         Ok(bytes) => bytes,
@@ -167,7 +215,11 @@ pub async fn idempotency_middleware(
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let print = fingerprint(&parts.method, &target, &dry_run, &body_bytes);
+    let normalized_multipart = multipart_content_type
+        .as_deref()
+        .and_then(|content_type| normalize_multipart_body(content_type, &body_bytes));
+    let body_for_fingerprint = normalized_multipart.as_deref().unwrap_or(&body_bytes);
+    let print = fingerprint(&parts.method, &target, &dry_run, body_for_fingerprint);
 
     let claimed = match claim_with_recovery(&state, user_id, token_id, &key, &print).await {
         Ok(Claimed::Own(id)) => id,
