@@ -670,3 +670,35 @@ async fn search_conditions_apply_before_pagination() {
     .await;
     assert_eq!(requested_after["total"], 1);
 }
+
+#[test]
+fn openapi_documents_work_items_and_search_conditions() {
+    let spec: JsonValue = serde_json::from_str(&rg_http::openapi::openapi_spec()).unwrap();
+    let work = &spec["paths"]["/users/me/work-items"]["get"];
+    assert!(work.is_object(), "work-items route missing from OpenAPI");
+    let work_params: Vec<&str> = work["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    for expected in ["section", "org", "page", "per_page"] {
+        assert!(
+            work_params.contains(&expected),
+            "{expected} missing: {work_params:?}"
+        );
+    }
+    let search = &spec["paths"]["/search"]["get"];
+    let search_params: Vec<&str> = search["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    for expected in ["review_requested", "checks", "no_assignee", "no_label"] {
+        assert!(
+            search_params.contains(&expected),
+            "{expected} missing: {search_params:?}"
+        );
+    }
+}
