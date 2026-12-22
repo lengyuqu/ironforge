@@ -172,7 +172,7 @@ REST 在 `/api/v1` 下，接受 Bearer JWT 或 PAT；Git Smart HTTP 在 `/git/<o
 |---|---|
 | 用户与会话 | `/api/v1/users/register`、`/login`、`/me` |
 | 仓库 | `/api/v1/repos`、`/repos/{owner}/{name}` |
-| Issue | `/repos/{owner}/{name}/issues`（评论、标签、里程碑） |
+| Issue | `/repos/{owner}/{name}/issues`（评论、标签、里程碑、[父子关系及阻塞依赖](docs/design/issue-relations.md)） |
 | Pull Request | `/repos/{owner}/{name}/pulls`（diff、merge、readiness、update-branch） |
 | AI 上下文 | `/ai/repos/{owner}/{name}/summary`、`/tree`、`/map`、`/symbols`、`/search/code` |
 | PR 上下文 | `/ai/repos/{owner}/{name}/pulls/{number}/context` |

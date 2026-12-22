@@ -2,6 +2,7 @@
 pub mod assignees;
 pub mod collab;
 pub mod reactions;
+pub mod relations;
 pub mod service;
 pub mod workflow;
 

@@ -118,6 +118,7 @@ pub mod m20261221_000001_add_repo_archived;
 pub mod m20261221_000001_create_ci_variables;
 pub mod m20261221_000001_create_ci_workflow_states;
 pub mod m20261222_000001_add_pipeline_workflow_id;
+pub mod m20261222_000002_issue_relations;
 
 use sea_orm_migration::prelude::*;
 
@@ -249,6 +250,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261221_000001_create_ci_variables::Migration),
             Box::new(m20261221_000001_create_ci_workflow_states::Migration),
             Box::new(m20261222_000001_add_pipeline_workflow_id::Migration),
+            Box::new(m20261222_000002_issue_relations::Migration),
         ]
     }
 }
