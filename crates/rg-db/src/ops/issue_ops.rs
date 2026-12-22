@@ -8,8 +8,8 @@ use crate::entities::issue::{self, ActiveModel, Entity as IssueEntity, Model as 
 use crate::entities::{issue_assignee, issue_label};
 
 /// Find an issue by (repo_id, number).
-pub async fn find_by_repo_and_number(
-    db: &DatabaseConnection,
+pub async fn find_by_repo_and_number<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     number: i64,
 ) -> Result<Option<Issue>> {
@@ -22,7 +22,7 @@ pub async fn find_by_repo_and_number(
 }
 
 /// Find an issue by ID.
-pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<Issue>> {
+pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<Issue>> {
     IssueEntity::find_by_id(id)
         .one(db)
         .await
@@ -225,6 +225,39 @@ pub async fn create<C: ConnectionTrait>(db: &C, model: ActiveModel) -> Result<Is
 /// Update an issue.
 pub async fn update(db: &DatabaseConnection, model: ActiveModel) -> Result<Issue> {
     model.update(db).await.context("db: update issue")
+}
+
+/// Compare-and-swap update of an issue row.
+///
+/// Writes every mutable field of `desired` only when the stored `updated_at`
+/// still equals `expected_updated_at`. Returns `false` when another writer
+/// changed the row first, so callers can surface a version conflict instead of
+/// overwriting the other change.
+pub async fn update_if_unchanged<C: ConnectionTrait>(
+    db: &C,
+    desired: &Issue,
+    expected_updated_at: chrono::DateTime<chrono::Utc>,
+) -> Result<bool> {
+    use sea_orm::sea_query::Expr;
+
+    let result = IssueEntity::update_many()
+        .col_expr(issue::Column::Title, Expr::value(desired.title.clone()))
+        .col_expr(issue::Column::Body, Expr::value(desired.body.clone()))
+        .col_expr(issue::Column::State, Expr::value(desired.state.clone()))
+        .col_expr(issue::Column::Labels, Expr::value(desired.labels.clone()))
+        .col_expr(issue::Column::AssigneeId, Expr::value(desired.assignee_id))
+        .col_expr(
+            issue::Column::MilestoneId,
+            Expr::value(desired.milestone_id),
+        )
+        .col_expr(issue::Column::ClosedAt, Expr::value(desired.closed_at))
+        .col_expr(issue::Column::UpdatedAt, Expr::value(desired.updated_at))
+        .filter(issue::Column::Id.eq(desired.id))
+        .filter(issue::Column::UpdatedAt.eq(expected_updated_at))
+        .exec(db)
+        .await
+        .context("db: update issue with version guard")?;
+    Ok(result.rows_affected == 1)
 }
 
 /// Delete an issue by id.

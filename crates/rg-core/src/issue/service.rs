@@ -482,7 +482,7 @@ async fn ensure_milestone_in_repo(
 }
 
 /// Notify watchers and trigger webhook when all issues in a milestone are closed.
-async fn notify_milestone_closed(
+pub(super) async fn notify_milestone_closed(
     db: &DatabaseConnection,
     repo_id: i64,
     milestone_id: i64,

@@ -121,6 +121,8 @@ pub struct PaginatedRepoResponse {
         crate::api::issues::develop_issue,
         crate::api::issues::list_comments,
         crate::api::issues::add_comment,
+        crate::api::issues::update_comment,
+        crate::api::issues::delete_comment,
         crate::api::issues::list_issue_reactions,
         crate::api::issues::add_issue_reaction,
         crate::api::issues::remove_issue_reaction,

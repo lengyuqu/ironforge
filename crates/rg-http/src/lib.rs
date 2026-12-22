@@ -942,6 +942,10 @@ fn build_routes(
             get(api::issues::list_comments).post(api::issues::add_comment),
         )
         .route(
+            "/repos/{owner}/{name}/issues/comments/{comment_id}",
+            patch(api::issues::update_comment).delete(api::issues::delete_comment),
+        )
+        .route(
             "/repos/{owner}/{name}/issues/{number}/reactions",
             get(api::issues::list_issue_reactions)
                 .post(api::issues::add_issue_reaction)

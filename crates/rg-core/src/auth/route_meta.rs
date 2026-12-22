@@ -278,6 +278,9 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/issues/{number}/comments")
         .open()
         .idem(),
+    repo("/repos/{owner}/{name}/issues/comments/{comment_id}")
+        .open()
+        .idem(),
     repo("/repos/{owner}/{name}/issues/{number}/reactions")
         .open()
         .idem(),
