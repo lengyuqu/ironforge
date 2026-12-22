@@ -941,7 +941,6 @@ pub async fn apply_review_suggestion(
             Ok(access) => access,
             Err(error) => return error.into_response(),
         };
-
     match rg_core::review::service::apply_suggestion(
         &state.db,
         &state.repo_root,
@@ -1023,6 +1022,84 @@ pub async fn apply_review_suggestions(
         // Conflict → 409, NotFound → 404, InvalidInput → 400.
         Err(error) => AppError::from(error).into_response(),
     }
+}
+
+#[derive(Deserialize)]
+pub struct PreviewSuggestionsRequest {
+    pub comment_ids: Vec<i64>,
+}
+
+/// Preview applying review suggestions. Runs the same validations as the
+/// apply endpoint and returns the files that would change, but writes no
+/// commit and marks no comment as applied.
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/pulls/{number}/suggestions/preview",
+    tag = "Reviews",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+    ),
+    request_body(content = serde_json::Value),
+    responses((status = 200, body = serde_json::Value), (status = 400, body = serde_json::Value), (status = 403, body = serde_json::Value), (status = 409, body = serde_json::Value))
+)]
+pub async fn preview_review_suggestions(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: axum::http::HeaderMap,
+    Json(request): Json<PreviewSuggestionsRequest>,
+) -> impl IntoResponse {
+    let (_actor_id, actor, pr, source_repo, source_namespace) =
+        match require_suggestion_source(&state, &headers, &owner, &repo, number).await {
+            Ok(access) => access,
+            Err(error) => return error.into_response(),
+        };
+    match rg_core::review::service::preview_suggestions(
+        &state.db,
+        &state.repo_root,
+        &source_repo,
+        &source_namespace,
+        &pr,
+        &request.comment_ids,
+        &actor,
+    )
+    .await
+    {
+        Ok(preview) => (
+            StatusCode::OK,
+            Json(suggestion_dry_run_body(&preview, &request.comment_ids)),
+        )
+            .into_response(),
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+/// Preview answer for suggestion apply: the same validations as an apply,
+/// no branch write, no comment marked applied. Webhooks, CI, notifications and
+/// the merge queue run only after a real commit, so they are not evaluated.
+fn suggestion_dry_run_body(
+    preview: &rg_core::review::service::SuggestionsPreview,
+    comment_ids: &[i64],
+) -> serde_json::Value {
+    let files: Vec<&str> = preview
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    serde_json::json!({
+        "dry_run": true,
+        "head_sha": preview.head_sha,
+        "message": preview.message,
+        "files": preview.files,
+        "would": [{
+            "effect": "apply_suggestions",
+            "comment_ids": comment_ids,
+            "head_sha": preview.head_sha,
+            "files": files,
+        }],
+        "not_evaluated": ["webhook", "ci_trigger", "notification", "merge_queue"],
+    })
 }
 
 // ── Requested reviewers ──────────────────────────────────────────────

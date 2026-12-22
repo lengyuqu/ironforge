@@ -190,6 +190,7 @@ pub struct PaginatedRepoResponse {
         crate::api::reviews::set_thread_resolution,
         crate::api::reviews::apply_review_suggestion,
         crate::api::reviews::apply_review_suggestions,
+        crate::api::reviews::preview_review_suggestions,
         crate::api::reviews::list_requested_reviewers,
         crate::api::reviews::request_reviewer,
         crate::api::reviews::remove_requested_reviewer,
