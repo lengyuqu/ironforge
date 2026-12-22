@@ -53,7 +53,10 @@ mod legacy {
         // The dashboard reads across repositories as the current user.
         if matches!(
             path,
-            "/users/me/work" | "/users/me/milestones" | "/users/me/repositories"
+            "/users/me/work"
+                | "/users/me/work-items"
+                | "/users/me/milestones"
+                | "/users/me/repositories"
         ) {
             return Some(if is_read { "repo:read" } else { "repo:write" });
         }

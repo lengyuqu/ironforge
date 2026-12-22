@@ -521,6 +521,15 @@ async fn search_issues(
             Value::from(assignee.clone()),
         );
     }
+    if filters.no_assignee {
+        where_.push(
+            "i.assignee_id IS NULL AND NOT EXISTS (SELECT 1 FROM issue_assignees ia_none WHERE ia_none.issue_id = i.id)",
+        );
+    }
+    if filters.no_label {
+        where_
+            .push("NOT EXISTS (SELECT 1 FROM issue_labels il_none WHERE il_none.issue_id = i.id)");
+    }
     where_.push("i.deleted_at IS NULL");
     let (visibility_clause, visibility_params) = visibility_clause(actor_id);
     where_.push(visibility_clause);
@@ -608,6 +617,49 @@ async fn search_issues(
     })
 }
 
+/// Combined CI state of a pull request's head commit, matching
+/// `combined_status_with_ci(include_ci=true)`: any failure/error state wins,
+/// an empty status set or any pending/active state is pending, otherwise
+/// success. The latest pipeline (highest id) for the PR head represents
+/// native CI; external commit statuses are all counted.
+fn push_checks_pull(where_: &mut Where, checks: crate::search::filters::ChecksFilter) {
+    let latest = "SELECT MAX(p2.id) FROM pipelines p2 \
+                  WHERE p2.repo_id = p.repo_id AND p2.commit_sha = p.head_sha";
+    let has_external = "EXISTS (SELECT 1 FROM commit_statuses cs \
+                       WHERE cs.repo_id = p.repo_id AND cs.sha = p.head_sha)";
+    let has_pipeline = "EXISTS (SELECT 1 FROM pipelines pl0 \
+                       WHERE pl0.repo_id = p.repo_id AND pl0.commit_sha = p.head_sha)";
+    let any_failure = format!(
+        "(EXISTS (SELECT 1 FROM commit_statuses cs \
+                  WHERE cs.repo_id = p.repo_id AND cs.sha = p.head_sha \
+                  AND cs.state IN ('failure', 'error')) \
+          OR EXISTS (SELECT 1 FROM pipelines pl \
+                     WHERE pl.id = ({latest}) \
+                     AND pl.status NOT IN ('success', 'pending', 'running', \
+                                           'queued', 'manual', 'waiting_approval', 'blocked')))"
+    );
+    let pending_present = format!(
+        "(EXISTS (SELECT 1 FROM commit_statuses cs \
+                  WHERE cs.repo_id = p.repo_id AND cs.sha = p.head_sha \
+                  AND cs.state = 'pending') \
+          OR EXISTS (SELECT 1 FROM pipelines pl \
+                     WHERE pl.id = ({latest}) \
+                     AND pl.status IN ('pending', 'running', 'queued', \
+                                       'manual', 'waiting_approval', 'blocked')))"
+    );
+    let no_status = format!("(NOT {has_external} AND NOT {has_pipeline})");
+    let clause = match checks {
+        crate::search::filters::ChecksFilter::Failure => any_failure,
+        crate::search::filters::ChecksFilter::Success => {
+            format!("(NOT {any_failure} AND NOT {no_status} AND NOT {pending_present})")
+        }
+        crate::search::filters::ChecksFilter::Pending => {
+            format!("(NOT {any_failure} AND ({no_status} OR {pending_present}))")
+        }
+    };
+    where_.push(clause);
+}
+
 /// Pull requests have no FTS table; the text matches the title and the body
 /// case-insensitively. The row set is bounded by the repository and state
 /// filters first, so this stays a bounded scan rather than a full one.
@@ -631,6 +683,31 @@ async fn search_pulls(
     );
     push_state_pull(&mut where_, filters);
     push_label_pull(&mut where_, filters);
+    if filters.no_label {
+        where_.push(
+            "(p.labels IS NULL OR TRIM(p.labels) = '' OR TRIM(p.labels) = '[]' OR TRIM(p.labels) = 'null')",
+        );
+    }
+    if let Some(reviewer) = &filters.review_requested {
+        let review_created = crate::search::dialect::date_text_expr(backend, "pr.created_at");
+        let request_created = crate::search::dialect::date_text_expr(backend, "rq.created_at");
+        where_.bind(
+            format!(
+                "(p.state = 'open' AND EXISTS (SELECT 1 FROM pr_reviewer_requests rq \
+                 JOIN users ru ON ru.id = rq.reviewer_id \
+                 WHERE rq.pr_id = p.id AND ru.username = ? \
+                 AND NOT EXISTS (SELECT 1 FROM pr_reviews pr \
+                 WHERE pr.pr_id = p.id AND pr.reviewer_id = rq.reviewer_id \
+                 AND pr.action IN ('approve', 'request_changes') \
+                 AND pr.commit_id = p.head_sha \
+                 AND {review_created} >= {request_created})))"
+            ),
+            Value::from(reviewer.clone()),
+        );
+    }
+    if let Some(checks) = filters.checks {
+        push_checks_pull(&mut where_, checks);
+    }
     if let Some(draft) = filters.draft {
         where_.push(if draft {
             "p.is_draft"

@@ -21,6 +21,7 @@ use rg_core::search::filters::{Kind, SearchFilters};
 
 #[derive(Deserialize)]
 pub struct SearchQuery {
+    #[serde(default)]
     pub q: String,
     #[serde(default = "default_search_type")]
     pub r#type: String,
@@ -35,6 +36,21 @@ pub struct SearchQuery {
     /// Author filter, a username or `@me` (same as `author:`).
     #[serde(default)]
     pub author: Option<String>,
+    /// Issue assignee filter, a username or `@me` (same as `assignee:`).
+    #[serde(default)]
+    pub assignee: Option<String>,
+    /// Issues only: match issues without any assignee.
+    #[serde(default)]
+    pub no_assignee: Option<bool>,
+    /// Issues/PRs: match items without any label.
+    #[serde(default)]
+    pub no_label: Option<bool>,
+    /// Pull requests only: a user or `@me` with a pending review request.
+    #[serde(default)]
+    pub review_requested: Option<String>,
+    /// Pull requests only: combined CI check state (pending/success/failure).
+    #[serde(default)]
+    pub checks: Option<String>,
     /// Issue/PR state filter: open, closed or merged (same as `state:`).
     #[serde(default)]
     pub state: Option<String>,
@@ -116,7 +132,7 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
     path = "/search",
     tag = "Search",
     params(
-        ("q" = String, Query, description = "Free text plus qualifiers such as repo:owner/name, state:open, label:bug"),
+        ("q" = Option<String>, Query, description = "Free text plus qualifiers such as repo:owner/name, state:open, label:bug; optional when another filter is present"),
         ("type" = Option<String>, Query, description = "all, repos, issues, prs, wiki or code (default all: repos, issues, wiki)"),
         ("page" = Option<u64>, Query, description = "Page number, 1-based (default 1)"),
         ("per_page" = Option<u64>, Query, description = "Items per page (default 20, max 100)"),
@@ -124,6 +140,10 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
         ("author" = Option<String>, Query, description = "Author filter: a username, or @me for the caller"),
         ("state" = Option<String>, Query, description = "Issue/PR state: open, closed or merged"),
         ("label" = Option<Vec<String>>, Query, description = "Label filter; repeat for several"),
+        ("review_requested" = Option<String>, Query, description = "Pull requests only: reviewer username or @me with a pending review request"),
+        ("checks" = Option<String>, Query, description = "Pull requests only: combined head-commit CI state: pending, success or failure"),
+        ("no_assignee" = Option<bool>, Query, description = "Issues only: match issues without any assignee"),
+        ("no_label" = Option<bool>, Query, description = "Issues/PRs: match items without any label"),
         ("sort" = Option<String>, Query, description = "Sort key: created, updated, stars, forks, name or path"),
         ("order" = Option<String>, Query, description = "Sort direction: asc or desc"),
     ),
@@ -143,10 +163,6 @@ pub async fn search(
     // read. Without it, private repositories would leak through search.
     let actor_id = crate::api::auth::extract_user_id(&headers, &state.jwt_secret);
 
-    if params.q.trim().is_empty() && params.repo.is_none() && params.label.is_empty() {
-        return AppError::bad_request("search query 'q' parameter is required").into_response();
-    }
-
     let Some(kinds) = kinds_for(&params.r#type) else {
         return AppError::bad_request(
             "invalid type, must be one of: all, repo/repos, issue/issues, pr/prs, wiki, code",
@@ -159,11 +175,7 @@ pub async fn search(
         Err(error) => return AppError::bad_request(error).into_response(),
     };
 
-    if filters.repo.is_none()
-        && filters.author.is_none()
-        && filters.label.is_empty()
-        && !filters.has_text()
-    {
+    if !filters.has_filters() && !filters.has_text() {
         return AppError::bad_request("search query 'q' parameter is required").into_response();
     }
 
@@ -243,6 +255,20 @@ async fn build_filters(
     for (name, value) in [
         ("repo", params.repo.clone()),
         ("author", params.author.clone()),
+        ("assignee", params.assignee.clone()),
+        (
+            "no-assignee",
+            params
+                .no_assignee
+                .filter(|v| *v)
+                .map(|_| "true".to_string()),
+        ),
+        (
+            "no-label",
+            params.no_label.filter(|v| *v).map(|_| "true".to_string()),
+        ),
+        ("review-requested", params.review_requested.clone()),
+        ("checks", params.checks.clone()),
         ("state", params.state.clone()),
         ("sort", params.sort.clone()),
         ("order", params.order.clone()),
@@ -283,6 +309,7 @@ async fn build_filters(
             SearchFilters::parse(&format!("{name}:{value}"), owner).map_err(|error| error.0)?;
         merge_parameter(&mut filters, &parsed, name)?;
     }
+    filters.validate(kind).map_err(|error| error.0)?;
 
     resolve_me(&mut filters, actor_id, state).await?;
     Ok(filters)
@@ -316,6 +343,25 @@ fn merge_parameter(
             return Err(conflict(name));
         }
         filters.assignee = parsed.assignee.clone();
+    }
+    if parsed.no_assignee {
+        filters.no_assignee = true;
+    }
+    if parsed.no_label {
+        filters.no_label = true;
+    }
+    if parsed.review_requested.is_some() {
+        if filters.review_requested.is_some() && filters.review_requested != parsed.review_requested
+        {
+            return Err(conflict(name));
+        }
+        filters.review_requested = parsed.review_requested.clone();
+    }
+    if parsed.checks.is_some() {
+        if filters.checks.is_some() && filters.checks != parsed.checks {
+            return Err(conflict(name));
+        }
+        filters.checks = parsed.checks;
     }
     if parsed.state.is_some() {
         if filters.state.is_some() && filters.state != parsed.state {
@@ -420,8 +466,9 @@ async fn resolve_me(
     actor_id: Option<i64>,
     state: &AppState,
 ) -> Result<(), String> {
-    let needs_me =
-        filters.author.as_deref() == Some("@me") || filters.assignee.as_deref() == Some("@me");
+    let needs_me = filters.author.as_deref() == Some("@me")
+        || filters.assignee.as_deref() == Some("@me")
+        || filters.review_requested.as_deref() == Some("@me");
     if !needs_me {
         return Ok(());
     }
@@ -436,7 +483,10 @@ async fn resolve_me(
         filters.author = Some(user.username.clone());
     }
     if filters.assignee.as_deref() == Some("@me") {
-        filters.assignee = Some(user.username);
+        filters.assignee = Some(user.username.clone());
+    }
+    if filters.review_requested.as_deref() == Some("@me") {
+        filters.review_requested = Some(user.username);
     }
     Ok(())
 }
