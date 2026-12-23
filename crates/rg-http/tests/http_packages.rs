@@ -17,3 +17,6 @@ mod release_access_tests;
 mod release_tests;
 #[path = "http_packages/release_workflow_tests.rs"]
 mod release_workflow_tests;
+
+#[path = "http_packages/release_assets_tests.rs"]
+mod release_assets_tests;
