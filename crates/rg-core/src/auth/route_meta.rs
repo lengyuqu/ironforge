@@ -227,6 +227,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/auth/sso/{slug}/unlink"),
     repo("/repos").idem(),
     repo("/repos/templates/gitignores"),
+    repo("/repos/templates/gitignores/{key}"),
     // Gitea-client handshake endpoints. `/version` and `/settings/*` are read
     // before a client has a credential, so their handlers must not require one;
     // declaring them `user` here only means a personal-access token restricted
@@ -236,6 +237,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/settings/ui"),
     user("/user"),
     repo("/repos/templates/licenses"),
+    repo("/repos/templates/licenses/{key}"),
     repo("/repos/templates/readmes"),
     repo("/repos/templates/labels"),
     repo("/repos/explore"),

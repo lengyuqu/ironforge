@@ -273,6 +273,71 @@ pub async fn create_repo(
 pub struct ListReposQuery {
     #[serde(flatten)]
     pub pagination: PaginationParams,
+    /// `public`, `private` or `all` (visibility filter).
+    #[serde(default)]
+    pub visibility: Option<String>,
+    /// `true` for archived repositories only, `false` for active only.
+    #[serde(default)]
+    pub archived: Option<String>,
+    /// `true` for forks only, `false` for non-forks only.
+    #[serde(default)]
+    pub fork: Option<String>,
+}
+
+fn parse_bool_query(value: &str, name: &str) -> Result<bool, AppError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        _ => Err(AppError::bad_request(format!(
+            "invalid {name} value; expected true or false"
+        ))),
+    }
+}
+
+fn parse_repo_list_filters(
+    params: &ListReposQuery,
+) -> Result<(rg_db::ops::repo_ops::RepoListFilter, Vec<&'static str>), AppError> {
+    let mut filter = rg_db::ops::repo_ops::RepoListFilter::default();
+    let mut applied = Vec::new();
+    if let Some(visibility) = params.visibility.as_deref() {
+        match visibility.trim().to_ascii_lowercase().as_str() {
+            "public" => filter.is_private = Some(false),
+            "private" => filter.is_private = Some(true),
+            "all" => {}
+            _ => {
+                return Err(AppError::bad_request(
+                    "invalid visibility value; expected public, private or all",
+                ))
+            }
+        }
+        applied.push("visibility");
+    }
+    if let Some(archived) = params.archived.as_deref() {
+        filter.archived = Some(parse_bool_query(archived, "archived")?);
+        applied.push("archived");
+    }
+    if let Some(fork) = params.fork.as_deref() {
+        filter.fork = Some(parse_bool_query(fork, "fork")?);
+        applied.push("fork");
+    }
+    Ok((filter, applied))
+}
+
+fn filtered_repo_page(
+    data: Vec<rg_db::entities::repository::Model>,
+    pagination: &PaginationParams,
+    total: u64,
+    applied: &[&'static str],
+) -> serde_json::Value {
+    let mut body = serde_json::to_value(PaginatedResponse::new(data, pagination, total))
+        .unwrap_or_else(|_| serde_json::json!({"data": [], "pagination": {}}));
+    if !applied.is_empty() {
+        // Tell clients which filters were actually applied. An older server
+        // ignores unknown query keys and omits this marker, so the CLI can
+        // refuse to present unfiltered rows as filtered results.
+        body["applied_filters"] = serde_json::json!(applied);
+    }
+    body
 }
 
 #[utoipa::path(
@@ -283,6 +348,9 @@ pub struct ListReposQuery {
         ("owner" = String, Path, description = "Username or organization name"),
         ("page" = Option<u64>, Query, description = "Page number (1-based)"),
         ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
+        ("visibility" = Option<String>, Query, description = "Visibility filter: public, private or all"),
+        ("archived" = Option<bool>, Query, description = "true for archived repositories only, false for active only"),
+        ("fork" = Option<bool>, Query, description = "true for forks only, false for non-forks only"),
     ),
     responses(
         (status = 200, description = "List of repositories", body = PaginatedRepoResponse),
@@ -299,6 +367,10 @@ pub async fn list_repos(
     let pagination = params.pagination.clamp();
     let offset = pagination.offset();
     let limit = pagination.limit();
+    let (mut filter, applied) = match parse_repo_list_filters(&params) {
+        Ok(parsed) => parsed,
+        Err(error) => return error.into_response(),
+    };
     let actor_id = crate::api::auth::extract_user_id(&headers, &state.jwt_secret);
 
     // Try user first
@@ -309,19 +381,21 @@ pub async fn list_repos(
     {
         // Owner sees all repos; others see only public repos
         let include_private = actor_id == Some(user.id);
-        let result = if include_private {
-            rg_db::ops::repo_ops::list_by_owner_paginated(&state.db, user.id, offset, limit).await
-        } else {
-            rg_db::ops::repo_ops::list_public_by_owner_paginated(&state.db, user.id, offset, limit)
-                .await
-        };
+        if !include_private {
+            if filter.is_private == Some(true) {
+                let body = filtered_repo_page(Vec::new(), &pagination, 0, &applied);
+                return (StatusCode::OK, Json(body)).into_response();
+            }
+            filter.is_private = Some(false);
+        }
+        let result = rg_db::ops::repo_ops::list_by_owner_filtered_paginated(
+            &state.db, user.id, filter, offset, limit,
+        )
+        .await;
         match result {
             Ok((data, total)) => {
-                return (
-                    StatusCode::OK,
-                    Json(PaginatedResponse::new(data, &pagination, total as u64)),
-                )
-                    .into_response()
+                let body = filtered_repo_page(data, &pagination, total as u64, &applied);
+                return (StatusCode::OK, Json(body)).into_response();
             }
             Err(e) => return AppError::internal(e.to_string()).into_response(),
         }
@@ -342,19 +416,21 @@ pub async fn list_repos(
                 .unwrap_or(false),
             None => false,
         };
-        let result = if include_private {
-            rg_db::ops::repo_ops::list_by_org_paginated(&state.db, org.id, offset, limit).await
-        } else {
-            rg_db::ops::repo_ops::list_public_by_org_paginated(&state.db, org.id, offset, limit)
-                .await
-        };
+        if !include_private {
+            if filter.is_private == Some(true) {
+                let body = filtered_repo_page(Vec::new(), &pagination, 0, &applied);
+                return (StatusCode::OK, Json(body)).into_response();
+            }
+            filter.is_private = Some(false);
+        }
+        let result = rg_db::ops::repo_ops::list_by_org_filtered_paginated(
+            &state.db, org.id, filter, offset, limit,
+        )
+        .await;
         match result {
             Ok((data, total)) => {
-                return (
-                    StatusCode::OK,
-                    Json(PaginatedResponse::new(data, &pagination, total as u64)),
-                )
-                    .into_response()
+                let body = filtered_repo_page(data, &pagination, total as u64, &applied);
+                return (StatusCode::OK, Json(body)).into_response();
             }
             Err(e) => return AppError::internal(e.to_string()).into_response(),
         }
@@ -1699,6 +1775,62 @@ pub async fn list_gitignore_templates() -> impl IntoResponse {
 pub async fn list_license_templates() -> impl IntoResponse {
     let options = rg_core::repo::templates::license_options();
     (StatusCode::OK, Json(serde_json::json!({ "data": options }))).into_response()
+}
+
+/// GET /api/v1/repos/templates/gitignores/{key}
+/// Show one .gitignore template including its content.
+#[utoipa::path(
+    get,
+    path = "/repos/templates/gitignores/{key}",
+    tag = "Repositories",
+    params(("key" = String, Path, description = "Template key")),
+    responses(
+        (status = 200, description = "Template metadata and content", body = serde_json::Value),
+        (status = 404, description = "Template not found", body = crate::error::ErrorResponse),
+    )
+)]
+pub async fn get_gitignore_template(Path(key): Path<String>) -> impl IntoResponse {
+    let Some(template) = rg_core::repo::templates::gitignore_content(&key) else {
+        return AppError::not_found("template not found").into_response();
+    };
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "key": template.key,
+            "name": template.name,
+            "description": template.description,
+            "content": template.content,
+        })),
+    )
+        .into_response()
+}
+
+/// GET /api/v1/repos/templates/licenses/{key}
+/// Show one license template including its content.
+#[utoipa::path(
+    get,
+    path = "/repos/templates/licenses/{key}",
+    tag = "Repositories",
+    params(("key" = String, Path, description = "Template key")),
+    responses(
+        (status = 200, description = "Template metadata and content", body = serde_json::Value),
+        (status = 404, description = "Template not found", body = crate::error::ErrorResponse),
+    )
+)]
+pub async fn get_license_template(Path(key): Path<String>) -> impl IntoResponse {
+    let Some(template) = rg_core::repo::templates::license_content(&key) else {
+        return AppError::not_found("template not found").into_response();
+    };
+    (
+        StatusCode::OK,
+        Json(serde_json::json!({
+            "key": template.key,
+            "name": template.name,
+            "description": template.description,
+            "content": template.content,
+        })),
+    )
+        .into_response()
 }
 
 /// GET /api/v1/repos/templates/readmes
