@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
+import { readContractSource } from './contract-source.mjs';
 import path from 'node:path';
 
 const root = process.cwd();
 const clientPath = path.join(root, 'web/src/lib/api/client.svelte.ts');
-const client = readFileSync(clientPath, 'utf8');
+const client = readContractSource(clientPath);
 
 const failures = [];
 
@@ -26,8 +26,8 @@ expect(
   'Notification WebSocket URL must translate HTTPS API bases to WSS',
 );
 expect(
-  /withWebSocketApiBase\s*\(\s*['"]\/ws\/notifications['"]\s*\)[\s\S]*encodeURIComponent\s*\(\s*token\s*\)/,
-  'Notification WebSocket connection must append the encoded token to the API-based URL',
+  /new WebSocket\(withWebSocketApiBase\('\/ws\/notifications'\)\)/,
+  'Notification WebSocket connection must use the session cookie without putting a token in the URL',
 );
 reject(
   /const\s+wsUrl\s*=\s*`\$\{protocol\}\/\/\$\{window\.location\.host\}/,

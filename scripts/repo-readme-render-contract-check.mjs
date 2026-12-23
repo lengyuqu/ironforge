@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
+import { readContractSource } from './contract-source.mjs';
 import path from 'node:path';
 
 const root = process.cwd();
 const repoPagePath = path.join(root, 'web/src/routes/[owner]/[repo]/+page.svelte');
-const repoPage = readFileSync(repoPagePath, 'utf8');
+const repoPage = readContractSource(repoPagePath);
 const failures = [];
 
 // F-004: Repository README must be rendered through the shared renderMarkdown utility
@@ -17,8 +17,8 @@ if (!/import\s*\{\s*renderMarkdown\s*\}\s*from\s*['"]\$lib\/utils\/markdown['"]/
   failures.push('Repository page must import renderMarkdown from $lib/utils/markdown');
 }
 
-if (!/\{@html\s+renderMarkdown\(readmeContent\)\}/.test(repoPage)) {
-  failures.push('Repository page must render README content via {@html renderMarkdown(readmeContent)}');
+if (!/\{@html\s+renderMarkdown\(content, resolveLink\)\}/.test(repoPage)) {
+  failures.push('Repository page must render README content via {@html renderMarkdown(content, resolveLink)}');
 }
 
 // Ensure the old hand-written helpers are fully removed

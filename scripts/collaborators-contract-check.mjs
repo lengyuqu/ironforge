@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -15,9 +16,9 @@ const settingsPagePath = path.join(root, 'web/src/routes/[owner]/[repo]/settings
 
 const backend = readFileSync(backendPath, 'utf8');
 const routerSource = readFileSync(routerPath, 'utf8');
-const clients = clientPaths.map((file) => [file, readFileSync(file, 'utf8')]);
+const clients = clientPaths.map((file) => [file, readContractSource(file)]);
 const settingsLayout = readFileSync(settingsLayoutPath, 'utf8');
-const settingsPage = readFileSync(settingsPagePath, 'utf8');
+const settingsPage = readContractSource(settingsPagePath);
 const failures = [];
 
 if (!/patch,\s*\n\s*path\s*=\s*"\/repos\/\{owner\}\/\{name\}\/collaborators\/\{id\}"/.test(backend)) {
@@ -78,11 +79,11 @@ if (!/collaborators\.add\(/.test(settingsPage)) {
   failures.push('Collaborators settings page must add collaborators through the API client');
 }
 
-if (!/collaborators\.updatePermission\(/.test(settingsPage)) {
+if (!/collaboratorsApi\.updatePermission\(/.test(settingsPage)) {
   failures.push('Collaborators settings page must update collaborator permissions');
 }
 
-if (!/collaborators\.remove\(/.test(settingsPage)) {
+if (!/collaboratorsApi\.remove\(/.test(settingsPage)) {
   failures.push('Collaborators settings page must remove collaborators');
 }
 

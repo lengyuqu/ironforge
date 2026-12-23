@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
+import { readContractSource } from './contract-source.mjs';
 import path from 'node:path';
 
 const root = process.cwd();
 const pagePath = path.join(root, 'web/src/routes/search/+page.svelte');
-const page = readFileSync(pagePath, 'utf8');
+const page = readContractSource(pagePath);
 const failures = [];
 
 if (!/function\s+keyboardHintParts\s*\(/.test(page)) {
@@ -28,7 +28,7 @@ if (!/let\s+searchError\s*=/.test(page)) {
   failures.push('Search page must keep backend search failures in explicit state');
 }
 
-if (!/searchError\s*=\s*err\?\./.test(page)) {
+if (!/searchError\s*=\s*toErrorMessage\(err,/.test(page)) {
   failures.push('Search page must surface backend search errors instead of swallowing them');
 }
 

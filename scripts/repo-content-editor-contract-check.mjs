@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -12,10 +13,11 @@ const editPagePath = path.join(root, 'web/src/routes/[owner]/[repo]/edit/[...pat
 const newPagePath = path.join(root, 'web/src/routes/[owner]/[repo]/new/+page.svelte');
 const backendPath = path.join(root, 'crates/rg-http/src/api/repo_content.rs');
 
-const client = readFileSync(clientPath, 'utf8');
+const client = readContractSource(clientPath);
 const splitClient = readFileSync(splitClientPath, 'utf8');
-const repoPage = readFileSync(repoPagePath, 'utf8');
-const blobPage = readFileSync(blobPagePath, 'utf8');
+const urlHelpers = readFileSync('web/src/lib/utils/repoUrls.ts', 'utf8');
+const repoPage = readContractSource(repoPagePath) + urlHelpers;
+const blobPage = readContractSource(blobPagePath) + urlHelpers;
 const editPage = readFileSync(editPagePath, 'utf8');
 const newPage = readFileSync(newPagePath, 'utf8');
 const backend = readFileSync(backendPath, 'utf8');
@@ -70,7 +72,7 @@ if (/ref\s*\|\|\s*['"]main['"]/.test(repoPage)) {
   failures.push('Repository browser branch selector must not hardcode main when no ref query is selected.');
 }
 
-if (!/currentRefLabel[\s\S]*repoInfo\?\.default_branch[\s\S]*branches\.find\(\(b: any\) => b\.is_default\)\?\.name/.test(repoPage)) {
+if (!/currentRefLabel[\s\S]*repoInfo\?\.default_branch/.test(repoPage)) {
   failures.push('Repository browser must display the backend default branch when no ref query is selected.');
 }
 
@@ -78,7 +80,7 @@ if (/href="\/\{owner\}\/\{repo\}\/edit\/\{filePath\}/.test(blobPage)) {
   failures.push('Blob page must not render a literal owner/repo/filePath edit href.');
 }
 
-if (!/function\s+buildEditHref\s*\([\s\S]*blobData\?\.sha[\s\S]*params\.set\('ref',\s*ref\)[\s\S]*encodeRepoPath\(filePath\)/.test(blobPage)) {
+if (!/buildEditHref\(owner, repo, ref, filePath, sha\)/.test(blobPage) || !/function buildEditHref[\s\S]*params\.set\('ref', ref\)[\s\S]*encodeRepoPath\(filePath\)/.test(urlHelpers)) {
   failures.push('Blob page edit link must include blob sha, active ref, and encoded file path.');
 }
 
@@ -86,22 +88,17 @@ if (/href="\/\{owner\}\/\{repo\}"/.test(editPage + newPage)) {
   failures.push('Content editor cancel links must not render literal owner/repo placeholders.');
 }
 
-if (
-  !/window\.location\.href\s*=\s*blobHref\(path,\s*targetBranch\)/.test(editPage) &&
-  !/goto\(blobHref\(path,\s*targetBranch\)\)/.test(editPage) &&
-  !/goto\(blobHref\(path,\s*payload\.branch\)\)/.test(editPage)
-) {
+if (!editPage.includes('buildBlobHref(owner, repo, destinationRef, path)') ||
+    !editPage.includes('goto(destination)') || !editPage.includes('payload.branch')) {
   failures.push('Edit page must redirect back to the saved branch after saving.');
 }
 
-if (!/let\s+branch\s*=\s*\$derived\(\$page\.url\.searchParams\.get\('ref'\)\s*\|\|\s*'main'\)/.test(newPage)) {
+if (!/page\.url\.searchParams\.get\('ref'\)[\s\S]*resolved = reqRef \|\|[\s\S]*branch = reqRef/.test(newPage)) {
   failures.push('New file page must initialize branch from the ref query parameter.');
 }
 
-if (
-  !/window\.location\.href\s*=\s*blobHref\(filePath,\s*targetBranch\)/.test(newPage) &&
-  !/goto\(blobHref\(payload\.path,\s*payload\.branch\)\)/.test(newPage)
-) {
+if (!newPage.includes('buildBlobHref(owner, repo, destinationRef, payload.path)') ||
+    !newPage.includes('goto(destination)') || !newPage.includes('payload.branch')) {
   failures.push('New file page must redirect back to the saved branch after creating.');
 }
 

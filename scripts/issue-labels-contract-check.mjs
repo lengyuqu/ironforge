@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
+import { readContractSource } from './contract-source.mjs';
 
 const checks = [];
 
 function read(path) {
-  return readFileSync(path, 'utf8');
+  return readContractSource(path);
 }
 
 function check(condition, message) {
@@ -48,7 +48,7 @@ for (const [name, source] of [
 }
 
 check(
-  /issue\.labels\?\.length/.test(issuesListPage) && /\{#each issue\.labels as label\}/.test(issuesListPage),
+  /issue\.labels\?\.length/.test(issuesListPage) && /\{#each issue\.labels as label \(label\)\}/.test(issuesListPage),
   'issue list page renders issue.labels as an iterable array',
 );
 check(
@@ -61,7 +61,7 @@ check(
   'issue list page renders translated issue numbers without a stray dollar sign',
 );
 check(
-  /issue\.labels\?\.length/.test(issueDetailPage) && /\{#each issue\.labels as label\}/.test(issueDetailPage),
+  /issue\.labels\?\.length/.test(issueDetailPage) && /\{#each issue\.labels as label \(label\)\}/.test(issueDetailPage),
   'issue detail page renders issue.labels as an iterable array',
 );
 

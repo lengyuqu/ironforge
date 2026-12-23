@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -9,7 +10,7 @@ const loginPath = path.join(root, 'web/src/routes/login/+page.svelte');
 const backendPath = path.join(root, 'crates/rg-http/src/api/sso.rs');
 const routerPath = path.join(root, 'crates/rg-http/src/lib.rs');
 
-const client = readFileSync(clientPath, 'utf8');
+const client = readContractSource(clientPath);
 const login = readFileSync(loginPath, 'utf8');
 const backend = readFileSync(backendPath, 'utf8');
 const router = readFileSync(routerPath, 'utf8');

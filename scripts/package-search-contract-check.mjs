@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -12,12 +13,12 @@ const packageFormatsPath = path.join(root, 'web/src/lib/packageFormats.ts');
 const backendPackageServicePath = path.join(root, 'crates/rg-core/src/package_registry/service.rs');
 const httpLibPath = path.join(root, 'crates/rg-http/src/lib.rs');
 
-const client = readFileSync(clientPath, 'utf8');
-const page = readFileSync(pagePath, 'utf8');
+const client = readContractSource(clientPath);
+const page = readContractSource(pagePath);
 const formatPage = readFileSync(formatPagePath, 'utf8');
-const uploadPage = readFileSync(uploadPath, 'utf8');
+const uploadPage = readContractSource(uploadPath);
 const detailPagePath = path.join(root, 'web/src/routes/[owner]/[repo]/packages/[format]/[...name]/+page.svelte');
-const detailPage = readFileSync(detailPagePath, 'utf8');
+const detailPage = readContractSource(detailPagePath);
 const packageFormats = readFileSync(packageFormatsPath, 'utf8');
 const backendPackageService = readFileSync(backendPackageServicePath, 'utf8');
 const httpLib = readFileSync(httpLibPath, 'utf8');
@@ -93,7 +94,7 @@ if (!/function\s+encodePackageRouteName\s*\(\s*name:\s*string\s*\)[\s\S]*name\.s
   failures.push('Packages page must encode package name segments while preserving slash separators for scoped names');
 }
 
-if (!/function\s+packageHref\s*\([\s\S]*encodeURIComponent\(pkg\.format\)[\s\S]*encodePackageRouteName\(pkg\.name\)/.test(page)) {
+if (!/function\s+packageHref\s*\([\s\S]*encodeURIComponent\(pkg\.format \|\| ''\)[\s\S]*encodePackageRouteName\(pkg\.name\)/.test(page)) {
   failures.push('Packages page must use catch-all-safe package name links');
 }
 
@@ -133,7 +134,7 @@ if (!/version\.files[\s\S]*file\.filename/.test(detailPage)) {
   failures.push('Package detail page must render backend package version files');
 }
 
-if (!/handleDeleteVersion[\s\S]*packages\.delete\([\s\S]*await\s+loadPackage\(\)/.test(detailPage)) {
+if (!/packages\.delete\([\s\S]*await onRefresh\(\)/.test(detailPage) || !detailPage.includes('onRefresh={loadPackage}')) {
   failures.push('Package detail page must reload package detail after deleting a version so latest_version stays in sync');
 }
 
@@ -161,7 +162,15 @@ if (!/packageFormatLabel/.test(page + formatPage + uploadPage)) {
 }
 
 if (backendTypes && sharedTypes) {
-  const missingFromShared = backendTypes.filter((type) => !sharedTypes.includes(type));
+  // Skill and MCP server manifests cannot go through generic package upload.
+  const handler = readFileSync('crates/rg-http/src/api/packages.rs', 'utf8');
+  const dedicated = new Map([['skill', 'SKILL'], ['mcp-server', 'MCP_SERVER']]);
+  for (const [type, constant] of dedicated) {
+    if (!backendTypes.includes(type) || sharedTypes.includes(type) || !handler.includes('if pkg_type == rg_core::package_registry::package_types::' + constant)) {
+      failures.push('Expected dedicated publishing instead of generic upload for ' + type);
+    }
+  }
+  const missingFromShared = backendTypes.filter(type => !dedicated.has(type) && !sharedTypes.includes(type));
   const extraInShared = sharedTypes.filter((type) => !backendTypes.includes(type));
   if (missingFromShared.length > 0) {
     failures.push(`Shared package format list is missing backend package types: ${missingFromShared.join(', ')}`);

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -13,7 +14,7 @@ const routerPath = path.join(root, 'crates/rg-http/src/lib.rs');
 const failures = [];
 
 function read(file) {
-  return readFileSync(file, 'utf8');
+  return readContractSource(file);
 }
 
 function expect(source, pattern, message) {
@@ -65,7 +66,7 @@ expect(page, /mfa\.setup\(\)/, 'Security page must call mfa.setup() for QR enrol
 expect(page, /mfa\.enable\(verificationCode\.trim\(\)\)/, 'Security page must enable MFA with the entered code');
 expect(page, /mfa\.backup\(\)/, 'Security page must load backup code status');
 expect(page, /mfa\.disable\(disablePassword\)/, 'Security page must disable MFA with current password');
-expect(page, /{@html setup\.qr_svg}/, 'Security page must render backend QR SVG from setup response');
+expect(page, /data:image\/svg\+xml.*encodeURIComponent\(setup\.qr_svg\)/, 'Security page must use an encoded image for the backend QR SVG from setup response');
 expect(navbar, /href="\/settings\/security"/, 'User menu must link to security settings');
 
 if (failures.length > 0) {

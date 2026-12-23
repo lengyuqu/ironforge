@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -10,9 +11,9 @@ const settingsLayoutPath = path.join(root, 'web/src/routes/[owner]/[repo]/settin
 const settingsPagePath = path.join(root, 'web/src/routes/[owner]/[repo]/settings/branches/+page.svelte');
 
 const backend = readFileSync(backendPath, 'utf8');
-const client = readFileSync(clientPath, 'utf8');
+const client = readContractSource(clientPath);
 const settingsLayout = readFileSync(settingsLayoutPath, 'utf8');
-const settingsPage = readFileSync(settingsPagePath, 'utf8');
+const settingsPage = readContractSource(settingsPagePath);
 const failures = [];
 
 for (const [method, route] of [

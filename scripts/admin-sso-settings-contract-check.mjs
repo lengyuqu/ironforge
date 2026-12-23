@@ -1,15 +1,16 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
 const root = process.cwd();
-const pagePath = path.join(root, 'web/src/routes/admin/settings/+page.svelte');
+const pagePath = path.join(root, 'web/src/routes/admin/auth/+page.svelte');
 const clientPath = path.join(root, 'web/src/lib/api/client.svelte.ts');
 const backendPath = path.join(root, 'crates/rg-http/src/api/admin.rs');
 
-const page = readFileSync(pagePath, 'utf8');
-const client = readFileSync(clientPath, 'utf8');
+const page = readContractSource(pagePath) + readFileSync('web/src/lib/components/admin/ssoForm.ts', 'utf8');
+const client = readContractSource(clientPath);
 const backend = readFileSync(backendPath, 'utf8');
 
 const failures = [];
@@ -37,7 +38,7 @@ for (const route of [
   }
 }
 
-if (!/ssoProviders\s*=\s*providers/.test(page)) {
+if (!/providers\s*=\s*result/.test(page)) {
   failures.push('Admin settings page must render providers returned by the backend');
 }
 
@@ -45,11 +46,11 @@ if (!/editingSsoId[\s\S]*admin\.updateSsoProvider/.test(page)) {
   failures.push('Admin settings page must update existing SSO providers');
 }
 
-if (!/client_secret:\s*ssoForm\.client_secret\s*\|\|\s*undefined/.test(page)) {
+if (!/client_secret:\s*form\.client_secret\s*\|\|\s*undefined/.test(page)) {
   failures.push('Admin settings page must omit blank client_secret fields');
 }
 
-if (!/ldap_bind_password:\s*ssoForm\.ldap_bind_password\s*\|\|\s*undefined/.test(page)) {
+if (!/ldap_bind_password:\s*form\.ldap_bind_password\s*\|\|\s*undefined/.test(page)) {
   failures.push('Admin settings page must omit blank LDAP bind password fields');
 }
 

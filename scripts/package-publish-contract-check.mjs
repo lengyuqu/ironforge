@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
+import { readContractSource } from './contract-source.mjs';
 
-const source = readFileSync('web/src/lib/api/client.svelte.ts', 'utf8');
+const source = readContractSource('web/src/lib/api/client.svelte.ts');
 const failures = [];
 
 if (!/headers\[['"]Content-Disposition['"]\]\s*=\s*contentDispositionAttachment\(filename\)/.test(source)) {

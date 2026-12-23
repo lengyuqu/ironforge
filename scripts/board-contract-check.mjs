@@ -1,9 +1,9 @@
 #!/usr/bin/env node
 
-import { readFileSync } from 'node:fs';
+import { readContractSource } from './contract-source.mjs';
 
 const files = {
-  client: 'web/src/lib/api/client.svelte.ts',
+  client: 'web/src/lib/api/boards.ts',
   boardsPage: 'web/src/routes/[owner]/[repo]/boards/+page.svelte',
   issueBoardPage: 'web/src/routes/[owner]/[repo]/issues/board/+page.svelte',
   backend: 'crates/rg-http/src/api/boards.rs',
@@ -11,7 +11,7 @@ const files = {
 };
 
 const source = Object.fromEntries(
-  Object.entries(files).map(([key, file]) => [key, readFileSync(file, 'utf8')]),
+  Object.entries(files).map(([key, file]) => [key, readContractSource(file)]),
 );
 
 const checks = [
@@ -46,8 +46,8 @@ const checks = [
   {
     name: 'standalone board page fetches full board before rendering columns',
     ok:
-      /async function selectBoard\(board: any\)[\s\S]*boards\.get\(owner, repo, board\.id\)/.test(source.boardsPage) &&
-      /function normalizeColumns\(board: any\)/.test(source.boardsPage),
+      /async function loadBoard\(id: number\)[\s\S]*boards\.get\(reqOwner, reqRepo, id\)/.test(source.boardsPage) &&
+      /activeBoard = board;/.test(source.boardsPage),
   },
   {
     name: 'standalone board page renders card note instead of absent title',
@@ -68,8 +68,8 @@ const checks = [
   {
     name: 'board card creation pages send note payloads',
     ok:
-      /createCard\(owner, repo, activeBoard\.id, colId, \{\s*note: newCardTitle\.trim\(\),\s*\}\)/.test(source.boardsPage) &&
-      /createCard\(owner, repo, activeBoardId!, colId, \{ note \}\)/.test(source.issueBoardPage),
+      /createCard\(owner, repo, boardId, column\.id, \{ note \}\)/.test(source.boardsPage) &&
+      /createCard\(owner, repo, boardId, column\.id, \{ note \}\)/.test(source.issueBoardPage),
   },
 ];
 

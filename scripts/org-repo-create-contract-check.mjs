@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -11,14 +12,14 @@ const files = {
   backend: path.join(root, 'crates/rg-http/src/api/repos.rs'),
 };
 
-const monolithClient = readFileSync(files.monolithClient, 'utf8');
+const monolithClient = readContractSource(files.monolithClient);
 const splitClient = readFileSync(files.splitClient, 'utf8');
-const orgPage = readFileSync(files.orgPage, 'utf8');
+const orgPage = readContractSource(files.orgPage);
 const backend = readFileSync(files.backend, 'utf8');
 const failures = [];
 
 function expectCreateObjectContract(label, source) {
-  const createBlock = source.match(/create:\s*\([^)]*\)\s*=>\s*\n?\s*request<[\s\S]*?\/repos[\s\S]*?\n\s*\}\),/);
+  const createBlock = source.match(/create:\s*\(opts:\s*\{[^}]*\}\)\s*=>\s*request<[^>]+>\('\/repos',\s*\{\s*method: 'POST',[\s\S]*?\n\s*\}\),/);
   if (!createBlock) {
     failures.push(`${label} must expose repos.create for POST /repos`);
     return;
@@ -44,7 +45,7 @@ if (!/body\.org[\s\S]*get_org_by_name/.test(backend)) {
   failures.push('Backend create_repo must resolve the org field instead of ignoring it');
 }
 
-if (!/repos\.create\(\s*\{[\s\S]*name:\s*newRepoName[\s\S]*is_private:\s*newRepoPrivate[\s\S]*org:\s*page\.params\.name!/.test(orgPage)) {
+if (!/organization=\{org\.name\}/.test(orgPage) || !/repos\.create\(\s*\{\s*name,[\s\S]*org: targetOrg[\s\S]*is_private: newPrivate/.test(orgPage)) {
   failures.push('Organization page must create repositories with an object payload including the org owner');
 }
 
