@@ -34,6 +34,7 @@ import os
 import platform
 import re
 import shutil
+import stat
 import socket
 import subprocess
 import sys
@@ -1119,6 +1120,11 @@ def run_restore(work, keep):
         bad = copy_backup("bad-git")
         objects = [os.path.join(b_, n) for b_, _d, fs in os.walk(os.path.join(bad, "data", OWNER, f"{REPO}.git", "objects")) for n in fs]
         victim = sorted(objects, key=os.path.getsize)[-1]
+        # copytree preserves Git's read-only object mode. Only the disposable
+        # corruption fixture should be writable, never the pristine backup.
+        info = os.lstat(victim)
+        check(stat.S_ISREG(info.st_mode) and info.st_nlink == 1, "expected an independent Git object copy")
+        os.chmod(victim, stat.S_IMODE(info.st_mode) | stat.S_IWUSR)
         with open(victim, "r+b") as f:
             f.seek(os.path.getsize(victim) // 2)
             byte = f.read(1)
