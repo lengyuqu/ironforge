@@ -407,6 +407,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/archive/{archive}"),
     repo("/repos/{owner}/{name}/branches/protection").idem(),
     repo("/repos/{owner}/{name}/branches/protection/{id}").idem(),
+    repo("/repos/{owner}/{name}/protection/check"),
     repo("/repos/{owner}/{name}/tags/protection"),
     repo("/repos/{owner}/{name}/tags/protection/{id}"),
     repo("/repos/{owner}/{name}/collaborators"),
