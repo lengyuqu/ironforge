@@ -251,9 +251,9 @@ ironforge/
 
 ## 状态与边界
 
-当前版本：**0.6.0**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：**0.7.0**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
-配合 ifg 0.11.0 可使用浏览器授权、手动触发工作流、管理看板和搜索提交。
+配合 ifg 0.12.0 可查看跨仓待办、管理 Issue 关系、预检保护规则并校验发布制品。
 
 - **只支持单实例。** 多实例部署与滚动升级不支持：数据库、仓库存储、启动迁移和周期任务都没有外置。见 [docs/operations.md](docs/operations.md)。
 - **仓库权限仍是三档**（read / write / admin）。Unit 级权限已设计但未实现（见 [docs/design/authorization.md](docs/design/authorization.md) §9）。

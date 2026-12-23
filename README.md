@@ -251,9 +251,9 @@ ironforge/
 
 ## Status and limitations
 
-Current release: **0.6.0**. See [CHANGELOG.md](CHANGELOG.md) for the version history.
+Current release: **0.7.0**. See [CHANGELOG.md](CHANGELOG.md) for the version history.
 
-Use ifg 0.11.0 for browser authorization, workflow dispatch, board management and commit search.
+Use ifg 0.12.0 to review work across repositories, manage issue relationships, inspect protection rules and verify release assets.
 
 - **Single instance only.** Multi-instance deployment and rolling upgrades are not supported: the database, repository storage, startup migrations and periodic jobs are not externalised. See [docs/operations.md](docs/operations.md).
 - **Repository permissions are still three-tier** (read / write / admin). Unit-level permissions are designed but not implemented (see [docs/design/authorization.md](docs/design/authorization.md) §9).

@@ -1,7 +1,9 @@
 # CI：配置、执行与安全边界
 
-> 状态（0.6.0）：本文描述已实现的行为。事实来源：`crates/rg-ci/`、`crates/rg-runner/`、`crates/rg-ci-isolation/`、`.github/workflows/regression.yml`。
+> 状态（0.7.0）：本文描述已实现的行为。事实来源：`crates/rg-ci/`、`crates/rg-runner/`、`crates/rg-ci-isolation/`、`.github/workflows/regression.yml`。
 > 第三方 Action 的信任边界由 [ADR-0001](adr-0001-third-party-actions.md) 冻结。
+
+流水线可按精确提交或工作流 ID 筛选。只有能确定单一工作流来源时才记录 `workflow_id`，历史流水线可为空。
 
 ## 1. 配置来源
 
