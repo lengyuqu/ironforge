@@ -75,6 +75,10 @@ pub struct Query<'a> {
     pub kind: Kind,
     /// Substring to look for in name or description.
     pub text: Option<&'a str>,
+    /// Only entries whose repository is owned by this user or organization.
+    pub owner: Option<&'a str>,
+    /// Only entries published in a repository with this name.
+    pub repo: Option<&'a str>,
     pub limit: usize,
     /// The `next_cursor` of the previous page.
     pub cursor: Option<&'a str>,
@@ -119,6 +123,11 @@ pub struct Page {
     pub entries: Vec<Entry>,
     /// Present when there may be more: pass it back as `cursor`.
     pub next_cursor: Option<String>,
+    /// Filter keys the server applied, present only when the caller asked for
+    /// a filter. A client uses this to tell a server that filtered from an
+    /// older one that ignored the unknown query parameters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applied_filters: Option<Vec<&'static str>>,
 }
 
 fn invalid(code: &'static str, message: impl Into<String>) -> CoreError {
@@ -150,6 +159,18 @@ pub async fn discover(db: &DatabaseConnection, query: Query<'_>) -> CoreResult<P
             "INVALID_QUERY",
             format!("q may be at most {MAX_QUERY_CHARS} characters"),
         ));
+    }
+    let owner_filter = query.owner.map(str::trim).filter(|t| !t.is_empty());
+    let repo_filter = query.repo.map(str::trim).filter(|t| !t.is_empty());
+    for (name, value) in [("owner", owner_filter), ("repo", repo_filter)] {
+        if value
+            .is_some_and(|t| t.chars().count() > MAX_QUERY_CHARS || t.chars().any(char::is_control))
+        {
+            return Err(invalid(
+                "INVALID_FILTER",
+                format!("{name} may be at most {MAX_QUERY_CHARS} characters and must not contain control characters"),
+            ));
+        }
     }
     let mut after = parse_cursor(query.cursor)?;
 
@@ -199,6 +220,19 @@ pub async fn discover(db: &DatabaseConnection, query: Query<'_>) -> CoreResult<P
             };
             if !crate::repo::service::can_read_repo(db, repo, query.actor_id).await? {
                 continue;
+            }
+            if owner_filter.is_some() || repo_filter.is_some() {
+                let (owner_name, repo_name) = owners.names(db, repo).await?;
+                if let Some(wanted) = owner_filter {
+                    if !owner_name.eq_ignore_ascii_case(wanted) {
+                        continue;
+                    }
+                }
+                if let Some(wanted) = repo_filter {
+                    if !repo_name.eq_ignore_ascii_case(wanted) {
+                        continue;
+                    }
+                }
             }
             let versions = rg_db::ops::package_version_ops::list_by_package(db, pkg.id)
                 .await
@@ -273,9 +307,17 @@ pub async fn discover(db: &DatabaseConnection, query: Query<'_>) -> CoreResult<P
         });
     }
 
+    let mut applied = Vec::new();
+    if owner_filter.is_some() {
+        applied.push("owner");
+    }
+    if repo_filter.is_some() {
+        applied.push("repo");
+    }
     Ok(Page {
         entries,
         next_cursor: (!exhausted).then(|| after.to_string()),
+        applied_filters: (!applied.is_empty()).then_some(applied),
     })
 }
 
