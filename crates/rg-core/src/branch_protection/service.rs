@@ -124,37 +124,41 @@ pub async fn update_protection(
             "required_approvals cannot be negative",
         ));
     }
-    let mut protection = protected_branch_ops::find_by_id(db, protection_id)
+    let protection = protected_branch_ops::find_by_id(db, protection_id)
         .await?
         .ok_or_else(|| CoreError::not_found("protection rule not found"))?;
 
+    // SeaORM 2 converts a Model into an ActiveModel with every column marked
+    // Unchanged, so only the fields explicitly set here are written. This is
+    // what keeps unspecified fields intact and actually persists explicit
+    // `false` / empty-list values.
+    let mut active: protected_branch::ActiveModel = protection.into();
     if let Some(v) = require_pr {
-        protection.require_pr = v;
+        active.require_pr = Set(v);
     }
     if let Some(v) = require_status_check {
-        protection.require_status_check = v;
+        active.require_status_check = Set(v);
     }
     if let Some(v) = required_status_checks {
-        protection.required_status_checks = Some(serde_json::to_string(&v).unwrap_or_default());
+        active.required_status_checks = Set(Some(serde_json::to_string(&v).unwrap_or_default()));
     }
     if let Some(v) = require_approval {
-        protection.require_approval = v;
+        active.require_approval = Set(v);
     }
     if let Some(v) = required_approvals {
-        protection.required_approvals = Some(v);
+        active.required_approvals = Set(Some(v));
     }
     if let Some(v) = allow_force_push {
-        protection.allow_force_push = v;
+        active.allow_force_push = Set(v);
     }
     if let Some(v) = require_signed_commits {
-        protection.require_signed_commits = v;
+        active.require_signed_commits = Set(v);
     }
     if let Some(v) = allowed_push_user_ids {
-        protection.allowed_push_user_ids = Some(serde_json::to_string(&v).unwrap_or_default());
+        active.allowed_push_user_ids = Set(Some(serde_json::to_string(&v).unwrap_or_default()));
     }
-    protection.updated_at = Utc::now();
+    active.updated_at = Set(Utc::now());
 
-    let active: protected_branch::ActiveModel = protection.into();
     Ok(protected_branch_ops::update(db, active).await?)
 }
 

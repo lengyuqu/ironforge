@@ -556,3 +556,89 @@ async fn malformed_rule_is_unknown_for_merge_and_never_allowed() {
     assert!(spec.contains("/repos/{owner}/{name}/protection/check"));
     assert!(spec.contains("ref_name"));
 }
+
+#[tokio::test]
+async fn branch_and_tag_protection_patch_persist_and_preserve_unspecified_fields() {
+    let f = Fixture::new(true).await;
+    let created = f
+        .protect_branch(json!({
+            "branch_name": "main",
+            "require_pr": true,
+            "require_status_check": true,
+            "required_status_checks": ["ci"],
+            "require_approval": true,
+            "required_approvals": 3,
+            "allowed_push_user_ids": [f.owner_id],
+        }))
+        .await;
+    let id = created["id"].as_i64().unwrap();
+
+    // Explicit false must persist, and fields not in the body stay untouched.
+    let (status, updated) = f
+        .call(
+            Method::PATCH,
+            &format!("/branches/protection/{id}"),
+            Some(&f.owner_token),
+            Some(json!({"require_pr": false})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{updated}");
+    assert_eq!(updated["require_pr"], false, "{updated}");
+    assert_eq!(updated["require_status_check"], true);
+    assert_eq!(updated["required_status_checks"], "[\"ci\"]");
+    assert_eq!(updated["require_approval"], true);
+    assert_eq!(updated["required_approvals"], 3);
+    assert_eq!(
+        updated["allowed_push_user_ids"],
+        format!("[{}]", f.owner_id)
+    );
+    let (_, fetched) = f
+        .call(
+            Method::GET,
+            &format!("/branches/protection/{id}"),
+            Some(&f.owner_token),
+            None,
+        )
+        .await;
+    assert_eq!(fetched["require_pr"], false, "{fetched}");
+
+    // Clearing list fields with an explicit empty list works too.
+    let (status, cleared) = f
+        .call(
+            Method::PATCH,
+            &format!("/branches/protection/{id}"),
+            Some(&f.owner_token),
+            Some(json!({
+                "required_status_checks": [],
+                "allowed_push_user_ids": [],
+            })),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{cleared}");
+    assert_eq!(cleared["required_status_checks"], "[]");
+    assert_eq!(cleared["allowed_push_user_ids"], "[]");
+    assert_eq!(cleared["require_approval"], true);
+    assert_eq!(cleared["required_approvals"], 3);
+
+    // Tag PATCH replaces allowed_user_ids and leaves the pattern intact.
+    let tag = f
+        .protect_tag(json!({"pattern": "v*", "allowed_user_ids": [f.owner_id]}))
+        .await;
+    let tag_id = tag["id"].as_i64().unwrap();
+    let (status, tag_cleared) = f
+        .call(
+            Method::PATCH,
+            &format!("/tags/protection/{tag_id}"),
+            Some(&f.owner_token),
+            Some(json!({"allowed_user_ids": []})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{tag_cleared}");
+    assert_eq!(tag_cleared["pattern"], "v*");
+    assert_eq!(tag_cleared["allowed_user_ids"], json!([]));
+    let (_, tag_fetched) = f
+        .call(Method::GET, "/tags/protection", Some(&f.owner_token), None)
+        .await;
+    assert_eq!(tag_fetched[0]["pattern"], "v*");
+    assert_eq!(tag_fetched[0]["allowed_user_ids"], json!([]));
+}
