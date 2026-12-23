@@ -643,6 +643,158 @@ pub async fn list_forks(
     Ok((repos, total))
 }
 
+/// Server-side filters for repository listings. Applied in SQL before
+/// counting and pagination so a filtered list can never be a truncated
+/// page of unfiltered rows.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RepoListFilter {
+    /// `Some(true)` = private only, `Some(false)` = public only.
+    pub is_private: Option<bool>,
+    pub archived: Option<bool>,
+    /// `Some(true)` = forks only, `Some(false)` = non-forks only.
+    pub fork: Option<bool>,
+}
+
+fn filtered_repo_query(
+    base: sea_orm::Select<RepoEntity>,
+    filter: RepoListFilter,
+) -> sea_orm::Select<RepoEntity> {
+    let mut base = base;
+    if let Some(is_private) = filter.is_private {
+        base = base.filter(repository::Column::IsPrivate.eq(is_private));
+    }
+    if let Some(archived) = filter.archived {
+        base = base.filter(repository::Column::Archived.eq(archived));
+    }
+    match filter.fork {
+        Some(true) => {
+            base = base.filter(
+                Condition::any()
+                    .add(repository::Column::ForkId.is_not_null())
+                    .add(repository::Column::OriginRepoId.is_not_null()),
+            );
+        }
+        Some(false) => {
+            base = base.filter(
+                Condition::all()
+                    .add(repository::Column::ForkId.is_null())
+                    .add(repository::Column::OriginRepoId.is_null()),
+            );
+        }
+        None => {}
+    }
+    base
+}
+
+async fn paginate_filtered_repos(
+    base: sea_orm::Select<RepoEntity>,
+    db: &DatabaseConnection,
+    offset: u64,
+    limit: u64,
+    context: &'static str,
+) -> Result<(Vec<Repo>, i64)> {
+    let total = base.clone().count(db).await.context(context)? as i64;
+    let repos = base
+        .offset(offset)
+        .limit(limit)
+        .all(db)
+        .await
+        .context(context)?;
+    Ok((repos, total))
+}
+
+/// Personal repositories owned by `owner_id`, filtered before pagination.
+pub async fn list_by_owner_filtered_paginated(
+    db: &DatabaseConnection,
+    owner_id: i64,
+    filter: RepoListFilter,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<Repo>, i64)> {
+    let base = RepoEntity::find()
+        .filter(repository::Column::OwnerId.eq(owner_id))
+        .filter(repository::Column::OrgId.is_null())
+        .filter(repository::Column::DeletedAt.is_null())
+        .order_by_asc(repository::Column::Name);
+    paginate_filtered_repos(
+        filtered_repo_query(base, filter),
+        db,
+        offset,
+        limit,
+        "db: list filtered repos by owner",
+    )
+    .await
+}
+
+/// Public personal repositories owned by `owner_id`, filtered before pagination.
+pub async fn list_public_by_owner_filtered_paginated(
+    db: &DatabaseConnection,
+    owner_id: i64,
+    filter: RepoListFilter,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<Repo>, i64)> {
+    let base = RepoEntity::find()
+        .filter(repository::Column::OwnerId.eq(owner_id))
+        .filter(repository::Column::OrgId.is_null())
+        .filter(repository::Column::IsPrivate.eq(false))
+        .filter(repository::Column::DeletedAt.is_null())
+        .order_by_asc(repository::Column::Name);
+    paginate_filtered_repos(
+        filtered_repo_query(base, filter),
+        db,
+        offset,
+        limit,
+        "db: list filtered public repos by owner",
+    )
+    .await
+}
+
+/// Organization repositories, filtered before pagination.
+pub async fn list_by_org_filtered_paginated(
+    db: &DatabaseConnection,
+    org_id: i64,
+    filter: RepoListFilter,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<Repo>, i64)> {
+    let base = RepoEntity::find()
+        .filter(repository::Column::OrgId.eq(org_id))
+        .filter(repository::Column::DeletedAt.is_null())
+        .order_by_asc(repository::Column::Name);
+    paginate_filtered_repos(
+        filtered_repo_query(base, filter),
+        db,
+        offset,
+        limit,
+        "db: list filtered repos by org",
+    )
+    .await
+}
+
+/// Public organization repositories, filtered before pagination.
+pub async fn list_public_by_org_filtered_paginated(
+    db: &DatabaseConnection,
+    org_id: i64,
+    filter: RepoListFilter,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<Repo>, i64)> {
+    let base = RepoEntity::find()
+        .filter(repository::Column::OrgId.eq(org_id))
+        .filter(repository::Column::IsPrivate.eq(false))
+        .filter(repository::Column::DeletedAt.is_null())
+        .order_by_asc(repository::Column::Name);
+    paginate_filtered_repos(
+        filtered_repo_query(base, filter),
+        db,
+        offset,
+        limit,
+        "db: list filtered public repos by org",
+    )
+    .await
+}
+
 /// Update repo owner (for transfer).
 pub async fn update_owner(
     db: &DatabaseConnection,

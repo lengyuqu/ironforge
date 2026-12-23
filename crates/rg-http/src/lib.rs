@@ -824,8 +824,16 @@ fn build_routes(
             get(api::repos::list_gitignore_templates),
         )
         .route(
+            "/repos/templates/gitignores/{key}",
+            get(api::repos::get_gitignore_template),
+        )
+        .route(
             "/repos/templates/licenses",
             get(api::repos::list_license_templates),
+        )
+        .route(
+            "/repos/templates/licenses/{key}",
+            get(api::repos::get_license_template),
         )
         .route(
             "/repos/templates/readmes",
