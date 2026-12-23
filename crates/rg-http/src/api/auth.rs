@@ -160,6 +160,39 @@ pub(crate) async fn ensure_token_may_write_branch(
     }
 }
 
+/// The access token a session was minted from, reduced to the two
+/// restrictions that change what a write may do: its scopes and its branch
+/// limit. A plain login session has neither (the helper returns `None`).
+pub(crate) struct SessionTokenPolicy {
+    pub scopes: String,
+    pub ref_allowlist: Option<Vec<String>>,
+}
+
+/// Read the PAT restrictions behind the current session, if any.
+///
+/// Used by read-only preflights that must say whether *this* credential could
+/// perform a write, without performing one. A token that was revoked or
+/// expired since the session was minted is an error, matching the write paths.
+pub(crate) async fn session_token_policy(
+    db: &sea_orm::DatabaseConnection,
+    headers: &HeaderMap,
+    jwt_secret: &str,
+) -> Result<Option<SessionTokenPolicy>, crate::error::AppError> {
+    let Some(claims) = extract_claims(headers, jwt_secret) else {
+        return Ok(None);
+    };
+    let Some(token) = session_access_token(db, &claims).await? else {
+        return Ok(None);
+    };
+    Ok(Some(SessionTokenPolicy {
+        scopes: token.scopes,
+        ref_allowlist: token
+            .ref_allowlist
+            .as_deref()
+            .map(rg_core::auth::pat_scope::parse_ref_allowlist),
+    }))
+}
+
 /// Stable `reason` of the refusal an agent gets when it tries to approve.
 pub(crate) const AGENT_MAY_NOT_APPROVE: &str = "AGENT_MAY_NOT_APPROVE";
 

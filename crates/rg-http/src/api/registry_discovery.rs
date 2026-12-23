@@ -31,6 +31,12 @@ pub struct DiscoveryParams {
     /// Case-insensitive substring of the name or description (at most 200
     /// characters). Omit to list everything the caller may read.
     pub q: Option<String>,
+    /// Only entries published in repositories owned by this user or
+    /// organization (case-insensitive). Echoed in `applied_filters` when set.
+    pub owner: Option<String>,
+    /// Only entries published in a repository with this name
+    /// (case-insensitive). Echoed in `applied_filters` when set.
+    pub repo: Option<String>,
     /// Entries per page: 1 to 100, default 20. Over 100 is an error, not a cut.
     pub limit: Option<usize>,
     /// The `next_cursor` of the previous page.
@@ -50,6 +56,8 @@ async fn discover(
         discovery::Query {
             kind,
             text: params.q.as_deref(),
+            owner: params.owner.as_deref(),
+            repo: params.repo.as_deref(),
             limit: params.limit.unwrap_or(discovery::DEFAULT_LIMIT),
             cursor: params.cursor.as_deref(),
             actor_id,
@@ -71,7 +79,7 @@ async fn discover(
     params(DiscoveryParams),
     responses(
         (status = 200, description = "A page of skills, each with owner/repo/name, latest version, digests, publisher", body = serde_json::Value),
-        (status = 400, description = "INVALID_LIMIT, INVALID_QUERY or INVALID_CURSOR", body = serde_json::Value),
+        (status = 400, description = "INVALID_LIMIT, INVALID_QUERY, INVALID_FILTER or INVALID_CURSOR", body = serde_json::Value),
     ),
 )]
 pub async fn discover_skills(
@@ -93,7 +101,7 @@ pub async fn discover_skills(
     params(DiscoveryParams),
     responses(
         (status = 200, description = "A page of MCP server manifests, each with owner/repo/name, latest version, digest, publisher", body = serde_json::Value),
-        (status = 400, description = "INVALID_LIMIT, INVALID_QUERY or INVALID_CURSOR", body = serde_json::Value),
+        (status = 400, description = "INVALID_LIMIT, INVALID_QUERY, INVALID_FILTER or INVALID_CURSOR", body = serde_json::Value),
     ),
 )]
 pub async fn discover_mcp_servers(

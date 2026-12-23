@@ -67,6 +67,7 @@ pub mod orgs;
 pub mod packages;
 pub mod pr_commits;
 pub mod pr_export;
+pub mod protection_check;
 pub mod pull_readiness;
 pub mod pulls;
 pub mod push_mirrors;

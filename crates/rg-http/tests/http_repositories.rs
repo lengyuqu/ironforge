@@ -21,6 +21,8 @@ mod import_full_migration_tests;
 mod lfs_signed_url_tests;
 #[path = "http_repositories/log_path_tests.rs"]
 mod log_path_tests;
+#[path = "http_repositories/p2_repo_files_tests.rs"]
+mod p2_repo_files_tests;
 #[path = "http_repositories/repo_access_matrix_tests.rs"]
 mod repo_access_matrix_tests;
 #[path = "http_repositories/repo_audit_tests.rs"]

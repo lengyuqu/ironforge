@@ -824,8 +824,16 @@ fn build_routes(
             get(api::repos::list_gitignore_templates),
         )
         .route(
+            "/repos/templates/gitignores/{key}",
+            get(api::repos::get_gitignore_template),
+        )
+        .route(
             "/repos/templates/licenses",
             get(api::repos::list_license_templates),
+        )
+        .route(
+            "/repos/templates/licenses/{key}",
+            get(api::repos::get_license_template),
         )
         .route(
             "/repos/templates/readmes",
@@ -1559,6 +1567,10 @@ fn build_routes(
                 .delete(api::branch_protection::delete_protection),
         )
         .route(
+            "/repos/{owner}/{name}/protection/check",
+            get(api::protection_check::check_protection),
+        )
+        .route(
             "/repos/{owner}/{name}/tags/protection",
             get(api::tag_protection::list).post(api::tag_protection::create),
         )
@@ -1918,6 +1930,14 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/releases/{id}/pipelines",
             get(api::ci::list_release_pipelines),
+        )
+        .route(
+            "/repos/{owner}/{name}/releases/{id}/archive/{archive}",
+            get(api::archive::download_release_archive),
+        )
+        .route(
+            "/repos/{owner}/{name}/git/tags/{tag}",
+            get(api::releases::get_tag_source),
         )
         // Release Assets
         .route(
@@ -3891,27 +3911,7 @@ fn tag_protection_rejected_refs(
     protections: Vec<rg_db::entities::protected_tag::Model>,
     actor_id: Option<i64>,
 ) -> Vec<(String, String)> {
-    protections
-        .into_iter()
-        .filter_map(|protection| {
-            let allowed = actor_id.is_some_and(|uid| {
-                protection
-                    .allowed_user_ids
-                    .as_deref()
-                    .and_then(|json| serde_json::from_str::<Vec<i64>>(json).ok())
-                    .is_some_and(|ids| ids.contains(&uid))
-            });
-            (!allowed).then(|| {
-                (
-                    format!("refs/tags/{}", protection.pattern),
-                    format!(
-                        "creation or update of protected tag pattern '{}' is not allowed",
-                        protection.pattern
-                    ),
-                )
-            })
-        })
-        .collect()
+    rg_core::branch_protection::service::tag_protection_rejected_refs(&protections, actor_id)
 }
 
 /// Post-push hook: trigger CI pipeline and webhook for push events.

@@ -4,6 +4,7 @@ use chrono::Utc;
 use sea_orm::{DatabaseConnection, Set};
 
 use rg_db::entities::protected_branch::{self, Model as ProtectedBranch};
+use rg_db::entities::protected_tag::Model as ProtectedTag;
 use rg_db::ops::protected_branch_ops;
 
 use crate::error::{CoreError, CoreResult};
@@ -123,37 +124,41 @@ pub async fn update_protection(
             "required_approvals cannot be negative",
         ));
     }
-    let mut protection = protected_branch_ops::find_by_id(db, protection_id)
+    let protection = protected_branch_ops::find_by_id(db, protection_id)
         .await?
         .ok_or_else(|| CoreError::not_found("protection rule not found"))?;
 
+    // SeaORM 2 converts a Model into an ActiveModel with every column marked
+    // Unchanged, so only the fields explicitly set here are written. This is
+    // what keeps unspecified fields intact and actually persists explicit
+    // `false` / empty-list values.
+    let mut active: protected_branch::ActiveModel = protection.into();
     if let Some(v) = require_pr {
-        protection.require_pr = v;
+        active.require_pr = Set(v);
     }
     if let Some(v) = require_status_check {
-        protection.require_status_check = v;
+        active.require_status_check = Set(v);
     }
     if let Some(v) = required_status_checks {
-        protection.required_status_checks = Some(serde_json::to_string(&v).unwrap_or_default());
+        active.required_status_checks = Set(Some(serde_json::to_string(&v).unwrap_or_default()));
     }
     if let Some(v) = require_approval {
-        protection.require_approval = v;
+        active.require_approval = Set(v);
     }
     if let Some(v) = required_approvals {
-        protection.required_approvals = Some(v);
+        active.required_approvals = Set(Some(v));
     }
     if let Some(v) = allow_force_push {
-        protection.allow_force_push = v;
+        active.allow_force_push = Set(v);
     }
     if let Some(v) = require_signed_commits {
-        protection.require_signed_commits = v;
+        active.require_signed_commits = Set(v);
     }
     if let Some(v) = allowed_push_user_ids {
-        protection.allowed_push_user_ids = Some(serde_json::to_string(&v).unwrap_or_default());
+        active.allowed_push_user_ids = Set(Some(serde_json::to_string(&v).unwrap_or_default()));
     }
-    protection.updated_at = Utc::now();
+    active.updated_at = Set(Utc::now());
 
-    let active: protected_branch::ActiveModel = protection.into();
     Ok(protected_branch_ops::update(db, active).await?)
 }
 
@@ -317,6 +322,43 @@ pub fn signed_commit_required_patterns(rules: &[ProtectedBranch]) -> Vec<String>
         .iter()
         .filter(|rule| rule.require_signed_commits)
         .map(protection_ref_pattern)
+        .collect()
+}
+
+/// Whether `actor_id` is allowlisted to create or update tags matching
+/// `protection`. A malformed allowlist allows nobody (fail closed).
+pub fn is_tag_push_allowlisted(protection: &ProtectedTag, actor_id: Option<i64>) -> bool {
+    actor_id.is_some_and(|uid| {
+        protection
+            .allowed_user_ids
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<Vec<i64>>(json).ok())
+            .is_some_and(|ids| ids.contains(&uid))
+    })
+}
+
+/// Rejections for tag creation or update by `actor_id`.
+///
+/// One `(ref_pattern, message)` entry per tag protection rule the actor is not
+/// allowlisted for. The receive-pack path and the read-only protection preflight
+/// both consume this function so a rule cannot mean one thing to a push and
+/// another to the preflight.
+pub fn tag_protection_rejected_refs(
+    protections: &[ProtectedTag],
+    actor_id: Option<i64>,
+) -> Vec<(String, String)> {
+    protections
+        .iter()
+        .filter(|protection| !is_tag_push_allowlisted(protection, actor_id))
+        .map(|protection| {
+            (
+                format!("refs/tags/{}", protection.pattern),
+                format!(
+                    "creation or update of protected tag pattern '{}' is not allowed",
+                    protection.pattern
+                ),
+            )
+        })
         .collect()
 }
 

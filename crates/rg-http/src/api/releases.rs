@@ -162,22 +162,70 @@ pub async fn create_release(
     }
 
     let repo_path = state.repo_root.join(format!("{}/{}.git", owner, name));
+    use rg_core::release::service::TargetKind;
+    let (target, kind) = match body.target_commitish.as_deref() {
+        Some(target) => (target, TargetKind::Explicit),
+        None => (repo.default_branch.as_str(), TargetKind::DefaultBranch),
+    };
 
-    match rg_core::release::service::create_release(
+    match rg_core::release::service::create_release_with_target(
         &state.db,
         repo.id,
         user_id,
         &body.tag_name,
         &body.title,
         body.body.as_deref(),
-        body.target_commitish.as_deref().unwrap_or("main"),
+        target,
         body.is_draft.unwrap_or(false),
         body.is_prerelease.unwrap_or(false),
         &repo_path,
+        kind,
     )
     .await
     {
         Ok(release) => (StatusCode::CREATED, Json(serde_json::json!(release))).into_response(),
+        Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+/// GET /api/v1/repos/:owner/:name/git/tags/:tag
+///
+/// Tag source facts used by release verification and `--notes-from-tag`:
+/// the peeled commit, whether the tag is annotated, and its note text.
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/git/tags/{tag}",
+    tag = "Releases",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("tag" = String, Path, description = "tag name"),
+    ),
+    responses(
+        (status = 200, description = "Tag source", body = serde_json::Value),
+        (status = 400, description = "Bad request", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Forbidden", body = serde_json::Value),
+        (status = 404, description = "Tag not found", body = serde_json::Value),
+    ),
+)]
+pub async fn get_tag_source(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name, tag)): Path<(String, String, String)>,
+) -> impl IntoResponse {
+    if let Err(e) = super::repo_access::require_read(&state, &headers, &owner, &name).await {
+        return e.into_response();
+    }
+    if let Err(e) = rg_core::platform::validate_repo_path(&owner) {
+        return AppError::bad_request(e.to_string()).into_response();
+    }
+    if let Err(e) = rg_core::platform::validate_repo_path(&name) {
+        return AppError::bad_request(e.to_string()).into_response();
+    }
+    let repo_path = state.repo_root.join(format!("{owner}/{name}.git"));
+    match rg_core::release::service::tag_source(&repo_path, &tag) {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
 }

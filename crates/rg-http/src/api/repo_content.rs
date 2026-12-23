@@ -6,6 +6,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use chrono;
 use rg_core::error::{CoreContext, CoreError, CoreResult};
+use rg_core::repo::refs::resolve_ref_commit;
 use serde::{Deserialize, Serialize};
 use std::sync::{Arc, OnceLock};
 use tokio::sync::Semaphore;
@@ -180,6 +181,9 @@ pub struct BlobContent {
     pub content: String,
     pub encoding: String, // "utf-8" | "base64"
     pub is_binary: bool,
+    /// False when `content` is the complete blob. Clients must reject a
+    /// response that sets this or whose decoded length disagrees with `size`.
+    pub truncated: bool,
 }
 
 #[derive(Serialize)]
@@ -911,58 +915,82 @@ pub(crate) fn open_repo(repo_path: &std::path::Path) -> CoreResult<gix::Reposito
         .map_err(|e| CoreError::internal(format!("failed to open repository {repo_path:?}: {e}")))
 }
 
+fn commit_tree_id(repo: &gix::Repository, commit_id: gix::ObjectId) -> CoreResult<gix::ObjectId> {
+    let commit = repo
+        .find_commit(commit_id)
+        .map_err(|error| CoreError::internal(format!("failed to find commit: {error}")))?;
+    let decoded = commit
+        .decode()
+        .map_err(|error| CoreError::internal(format!("failed to decode commit: {error}")))?;
+    Ok(decoded.tree())
+}
+
+/// Walk `path` from the commit tree without letting Git revision syntax
+/// interpret it, so names containing spaces, `:`, `^`, `~`, `{` or non-ASCII
+/// characters resolve to the actual tree entry. Returns the object ID and
+/// whether the final entry is a tree.
+fn lookup_path(
+    repo: &gix::Repository,
+    commit_id: gix::ObjectId,
+    path: &str,
+) -> CoreResult<(gix::ObjectId, bool)> {
+    if path.is_empty() {
+        return Err(CoreError::not_found("path not found"));
+    }
+    let components: Vec<&str> = path.split('/').collect();
+    if components
+        .iter()
+        .any(|part| part.is_empty() || *part == "." || *part == "..")
+    {
+        return Err(CoreError::not_found(format!("path '{path}' not found")));
+    }
+    let mut current_tree = commit_tree_id(repo, commit_id)?;
+    for (index, component) in components.iter().enumerate() {
+        let tree = repo
+            .find_tree(current_tree)
+            .map_err(|error| CoreError::internal(format!("failed to get tree: {error}")))?;
+        let entry = tree
+            .iter()
+            .filter_map(|entry| entry.ok())
+            .find(|entry| entry.filename() == *component)
+            .ok_or_else(|| CoreError::not_found(format!("path '{path}' not found")))?;
+        let is_tree = entry.mode().is_tree();
+        if index + 1 == components.len() {
+            return Ok((entry.oid().to_owned(), is_tree));
+        }
+        if !is_tree {
+            return Err(CoreError::not_found(format!("path '{path}' not found")));
+        }
+        current_tree = entry.oid().to_owned();
+    }
+    unreachable!("path has at least one component")
+}
+
 fn list_tree_entries(
     repo_path: &std::path::Path,
     git_ref: &str,
     sub_path: &str,
 ) -> CoreResult<Vec<TreeEntry>> {
     let repo = open_repo(repo_path)?;
+    let commit_id = resolve_ref_commit(&repo, git_ref)?;
 
-    // Resolve ref to commit. A ref that does not resolve is the caller's
-    // problem (404); the underlying gix error text is only logged.
-    let revision = format!("{git_ref}^{{commit}}");
-    let commit_id = repo.rev_parse_single(revision.as_str()).map_err(|e| {
-        tracing::debug!(error = %e, git_ref, "ref did not resolve");
-        CoreError::not_found(format!("ref '{git_ref}' not found"))
-    })?;
-
-    let commit = repo
-        .find_commit(commit_id)
-        .map_err(|e| CoreError::internal(format!("failed to find commit: {e}")))?;
-
-    let decoded = commit
-        .decode()
-        .map_err(|e| CoreError::internal(format!("failed to decode commit: {e}")))?;
-
-    let tree_oid = decoded.tree();
-    let mut tree = repo
-        .find_tree(tree_oid)
-        .map_err(|e| CoreError::internal(format!("failed to get tree: {e}")))?;
-
-    // Traverse into sub_path if specified
-    if !sub_path.is_empty() {
-        for component in sub_path.split('/') {
-            let entry = tree
-                .iter()
-                .filter_map(|e| e.ok())
-                .find(|e| e.filename() == component);
-            let entry =
-                entry.ok_or_else(|| CoreError::not_found(format!("path not found: {sub_path}")))?;
-            // A path component that is a file (or submodule) rather than a
-            // directory cannot be listed.
-            if !entry.mode().is_tree() {
-                return Err(CoreError::not_found(format!("path not found: {sub_path}")));
-            }
-            tree = repo
-                .find_tree(entry.oid())
-                .map_err(|e| CoreError::internal(format!("failed to find sub-tree: {e}")))?;
+    let tree_id = if sub_path.is_empty() {
+        commit_tree_id(&repo, commit_id)?
+    } else {
+        let (entry_id, is_tree) = lookup_path(&repo, commit_id, sub_path)?;
+        if !is_tree {
+            return Err(CoreError::not_found(format!("path not found: {sub_path}")));
         }
-    }
+        entry_id
+    };
+    let tree = repo
+        .find_tree(tree_id)
+        .map_err(|error| CoreError::internal(format!("failed to get tree: {error}")))?;
 
     let mut entries = Vec::new();
     for entry in tree.iter() {
         let entry = match entry {
-            Ok(e) => e,
+            Ok(entry) => entry,
             Err(_) => continue,
         };
         let oid = entry.oid();
@@ -972,19 +1000,16 @@ fn list_tree_entries(
         } else {
             "blob".to_string()
         };
-
         let size = if kind == "blob" {
-            get_blob_size(repo_path, &oid.to_string()).ok()
+            blob_size(&repo, oid.to_owned()).ok()
         } else {
             None
         };
-
         let full_path = if sub_path.is_empty() {
             name.clone()
         } else {
             format!("{}/{}", sub_path, name)
         };
-
         entries.push(TreeEntry {
             name,
             path: full_path,
@@ -993,8 +1018,50 @@ fn list_tree_entries(
             sha: Some(oid.to_string()),
         });
     }
-
     Ok(entries)
+}
+
+fn blob_size(repo: &gix::Repository, oid: gix::ObjectId) -> CoreResult<i64> {
+    let object = repo
+        .find_object(oid)
+        .map_err(|error| CoreError::internal(format!("object not found: {error}")))?;
+    let blob = object
+        .try_into_blob()
+        .map_err(|error| CoreError::internal(format!("not a blob: {error}")))?;
+    Ok(blob.data.len() as i64)
+}
+
+fn base64_encode(data: &[u8]) -> String {
+    use std::fmt::Write;
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len() * 4 / 3 + 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        let _ = write!(
+            out,
+            "{}",
+            ALPHABET[((triple >> 18) & 0x3F) as usize] as char
+        );
+        let _ = write!(
+            out,
+            "{}",
+            ALPHABET[((triple >> 12) & 0x3F) as usize] as char
+        );
+        if chunk.len() > 1 {
+            let _ = write!(out, "{}", ALPHABET[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            let _ = write!(out, "{}", ALPHABET[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
 }
 
 fn get_blob_content(
@@ -1003,23 +1070,15 @@ fn get_blob_content(
     path: &str,
 ) -> CoreResult<BlobContent> {
     let repo = open_repo(repo_path)?;
+    let commit_id = resolve_ref_commit(&repo, git_ref)?;
+    let (object_id, is_tree) = lookup_path(&repo, commit_id, path)?;
+    if is_tree {
+        return Err(CoreError::not_found(format!("path '{path}' is not a file")));
+    }
 
-    let commit_sha = resolve_commit_id(&repo, git_ref).map(|id| id.to_string());
-    let resolved_ref = commit_sha.as_deref().unwrap_or(git_ref);
-    let target = format!("{resolved_ref}:{path}");
-
-    // Resolve ref:path to object ID. Any failure to resolve means the ref or
-    // the path does not exist; the gix error text is only logged.
-    let object_id = repo.rev_parse_single(target.as_str()).map_err(|e| {
-        tracing::debug!(error = %e, git_ref, path, "blob path did not resolve");
-        CoreError::not_found(format!("path '{path}' not found at ref '{git_ref}'"))
-    })?;
-
-    // Find and decode the blob
     let object = repo
         .find_object(object_id)
-        .map_err(|e| CoreError::internal(format!("failed to find object: {e}")))?;
-
+        .map_err(|error| CoreError::internal(format!("failed to find object: {error}")))?;
     let blob = object
         .try_into_blob()
         .map_err(|_| CoreError::not_found(format!("path '{path}' is not a file")))?;
@@ -1027,37 +1086,15 @@ fn get_blob_content(
     let data = blob.data.as_slice();
     let size = data.len() as i64;
 
-    // Check if binary by looking for null bytes
-    let is_binary = data.contains(&0);
-
+    // Binary means NUL bytes or bytes that are not valid UTF-8: lossy UTF-8
+    // would silently replace bytes and no longer match the Git blob.
+    let is_binary = data.contains(&0) || std::str::from_utf8(data).is_err();
     let (content, encoding) = if is_binary {
-        use std::fmt::Write;
-        let mut s = String::with_capacity(data.len() * 4 / 3 + 4);
-        // Simple base64 encoding
-        const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let chunks = data.chunks(3);
-        for chunk in chunks {
-            let b0 = chunk[0] as u32;
-            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
-            let triple = (b0 << 16) | (b1 << 8) | b2;
-            let _ = write!(s, "{}", ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-            let _ = write!(s, "{}", ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-            if chunk.len() > 1 {
-                let _ = write!(s, "{}", ALPHABET[((triple >> 6) & 0x3F) as usize] as char);
-            } else {
-                let _ = write!(s, "=");
-            }
-            if chunk.len() > 2 {
-                let _ = write!(s, "{}", ALPHABET[(triple & 0x3F) as usize] as char);
-            } else {
-                let _ = write!(s, "=");
-            }
-        }
-        (s, "base64".to_string())
+        (base64_encode(data), "base64".to_string())
     } else {
         (
-            String::from_utf8_lossy(data).to_string(),
+            String::from_utf8(data.to_vec())
+                .map_err(|error| CoreError::internal(format!("invalid utf-8 blob: {error}")))?,
             "utf-8".to_string(),
         )
     };
@@ -1065,29 +1102,13 @@ fn get_blob_content(
     Ok(BlobContent {
         path: path.to_string(),
         sha: object_id.to_string(),
-        commit_sha,
+        commit_sha: Some(commit_id.to_string()),
         size,
         content,
         encoding,
         is_binary,
+        truncated: false,
     })
-}
-
-fn get_blob_size(repo_path: &std::path::Path, sha: &str) -> CoreResult<i64> {
-    let repo = open_repo(repo_path)?;
-
-    let oid = gix::ObjectId::from_hex(sha.as_bytes())
-        .map_err(|e| CoreError::internal(format!("invalid SHA: {e}")))?;
-
-    let object = repo
-        .find_object(oid)
-        .map_err(|e| CoreError::internal(format!("object not found: {e}")))?;
-
-    let blob = object
-        .try_into_blob()
-        .map_err(|e| CoreError::internal(format!("not a blob: {e}")))?;
-
-    Ok(blob.data.len() as i64)
 }
 
 fn resolve_commit_id(repo: &gix::Repository, git_ref: &str) -> Option<gix::ObjectId> {

@@ -227,6 +227,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/auth/sso/{slug}/unlink"),
     repo("/repos").idem(),
     repo("/repos/templates/gitignores"),
+    repo("/repos/templates/gitignores/{key}"),
     // Gitea-client handshake endpoints. `/version` and `/settings/*` are read
     // before a client has a credential, so their handlers must not require one;
     // declaring them `user` here only means a personal-access token restricted
@@ -236,6 +237,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/settings/ui"),
     user("/user"),
     repo("/repos/templates/licenses"),
+    repo("/repos/templates/licenses/{key}"),
     repo("/repos/templates/readmes"),
     repo("/repos/templates/labels"),
     repo("/repos/explore"),
@@ -405,6 +407,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/archive/{archive}"),
     repo("/repos/{owner}/{name}/branches/protection").idem(),
     repo("/repos/{owner}/{name}/branches/protection/{id}").idem(),
+    repo("/repos/{owner}/{name}/protection/check"),
     repo("/repos/{owner}/{name}/tags/protection"),
     repo("/repos/{owner}/{name}/tags/protection/{id}"),
     repo("/repos/{owner}/{name}/collaborators"),
@@ -518,6 +521,8 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/releases/generate-notes").idem(),
     repo("/repos/{owner}/{name}/releases/{id}").idem(),
     repo("/repos/{owner}/{name}/releases/{id}/pipelines"),
+    repo("/repos/{owner}/{name}/releases/{id}/archive/{archive}").idem(),
+    repo("/repos/{owner}/{name}/git/tags/{tag}"),
     repo("/repos/{owner}/{name}/releases/{release_id}/assets").idem(),
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}").idem(),
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}/download").idem(),

@@ -6,12 +6,15 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{CoreContext, CoreError, CoreResult};
 
+use crate::repo::refs::resolve_ref_commit;
 use rg_db::{
     entities::release::{ActiveModel as ReleaseActiveModel, Model as Release},
     entities::release_asset::{ActiveModel as AssetActiveModel, Model as Asset},
 };
 
-/// Create a new release.
+/// Create a new release with the historical semantics: a target that cannot
+/// be resolved is stored verbatim (used by imports, which carry tag names from
+/// another host and may not have the tag in the local repository yet).
 #[allow(clippy::too_many_arguments)]
 pub async fn create_release(
     db: &DatabaseConnection,
@@ -23,7 +26,51 @@ pub async fn create_release(
     target_commitish: &str,
     is_draft: bool,
     is_prerelease: bool,
-    _repo_path: &std::path::Path,
+    repo_path: &std::path::Path,
+) -> CoreResult<Release> {
+    create_release_with_target(
+        db,
+        repo_id,
+        author_id,
+        tag_name,
+        title,
+        body,
+        target_commitish,
+        is_draft,
+        is_prerelease,
+        repo_path,
+        TargetKind::Imported,
+    )
+    .await
+}
+
+/// Only explicit user input requires a resolvable target. Imports and
+/// releases on an unborn default branch retain their historical text.
+#[derive(Debug, Clone, Copy)]
+pub enum TargetKind {
+    Imported,
+    DefaultBranch,
+    Explicit,
+}
+
+/// Create a new release, resolving `target_commitish` (a ref or commit SHA) to
+/// the exact commit when the repository has it. An explicit target that does
+/// not resolve is refused before anything is written. The stored
+/// `target_commitish` becomes that resolved commit SHA so archives and
+/// verification stay tied to one tree even if a branch moves later.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_release_with_target(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    author_id: i64,
+    tag_name: &str,
+    title: &str,
+    body: Option<&str>,
+    target_commitish: &str,
+    is_draft: bool,
+    is_prerelease: bool,
+    repo_path: &std::path::Path,
+    kind: TargetKind,
 ) -> CoreResult<Release> {
     // Validate inputs
     if tag_name.is_empty() {
@@ -44,6 +91,32 @@ pub async fn create_release(
         )));
     }
 
+    let target_ref = match kind {
+        TargetKind::DefaultBranch => format!("refs/heads/{target_commitish}"),
+        _ => target_commitish.to_owned(),
+    };
+    let stored_target = match gix::open(repo_path) {
+        Ok(repo) => match resolve_ref_commit(&repo, &target_ref) {
+            Ok(id) => id.to_string(),
+            Err(_) if matches!(kind, TargetKind::Imported) => target_commitish.to_owned(),
+            Err(CoreError::NotFound(_)) if matches!(kind, TargetKind::DefaultBranch) => {
+                target_commitish.to_owned()
+            }
+            Err(CoreError::NotFound(_)) => {
+                return Err(CoreError::invalid_input(format!(
+                    "target '{target_commitish}' does not resolve to a commit in this repository"
+                )))
+            }
+            Err(error) => return Err(error),
+        },
+        Err(_) if matches!(kind, TargetKind::Imported) => target_commitish.to_owned(),
+        Err(error) => {
+            return Err(CoreError::internal(format!(
+                "failed to open repository: {error}"
+            )))
+        }
+    };
+
     let now = Utc::now();
     let model = ReleaseActiveModel {
         repo_id: Set(repo_id),
@@ -51,7 +124,7 @@ pub async fn create_release(
         tag_name: Set(tag_name.to_string()),
         title: Set(title.to_string()),
         body: Set(body.map(str::to_string)),
-        target_commitish: Set(target_commitish.to_string()),
+        target_commitish: Set(stored_target),
         is_draft: Set(is_draft),
         is_prerelease: Set(is_prerelease),
         created_at: Set(now),
@@ -387,4 +460,76 @@ fn asset_blob_key(
         &asset.filename,
     ])
     .map_err(|error| blob_error(error, "failed to build release asset key"))
+}
+
+// ─── Target resolution, tag source and generated notes ───────────────────
+
+fn message_after_headers(raw: &[u8]) -> String {
+    let text = String::from_utf8_lossy(raw);
+    match text.split_once("\n\n") {
+        Some((_, message)) => message.trim_end().to_string(),
+        None => String::new(),
+    }
+}
+
+/// Resolve a stored release target (a commit SHA or a ref) to a commit SHA.
+pub fn resolve_release_target(repo_path: &Path, target: &str) -> CoreResult<String> {
+    let repo = gix::open(repo_path)
+        .map_err(|e| CoreError::internal(format!("failed to open repository: {e}")))?;
+    resolve_ref_commit(&repo, target).map(|id| id.to_string())
+}
+
+/// Inspect one tag: whether it is annotated, the commit it peels to, and the
+/// note text (annotation message, or commit message for a lightweight tag).
+pub fn tag_source(repo_path: &Path, tag: &str) -> CoreResult<serde_json::Value> {
+    if tag.is_empty() {
+        return Err(CoreError::invalid_input("tag name cannot be empty"));
+    }
+    let repo = gix::open(repo_path)
+        .map_err(|e| CoreError::internal(format!("failed to open repository: {e}")))?;
+    let full = format!("refs/tags/{tag}");
+    let missing = || CoreError::not_found(format!("tag '{tag}' not found in repository"));
+    let name = gix::refs::FullName::try_from(full.as_str()).map_err(|_| missing())?;
+    let id = repo
+        .try_find_reference(name.as_ref())
+        .map_err(|error| CoreError::internal(format!("failed to read tag reference: {error}")))?
+        .and_then(|reference| reference.try_id().map(|id| id.detach()))
+        .ok_or_else(missing)?;
+    let object = repo
+        .find_object(id)
+        .map_err(|e| CoreError::internal(format!("failed to read tag object: {e}")))?;
+    let raw = object.data.clone();
+    let annotated = object.try_into_tag().is_ok();
+    let peeled = repo
+        .find_object(id)
+        .ok()
+        .and_then(|object| object.peel_to_commit().ok())
+        .ok_or_else(|| {
+            CoreError::invalid_input(format!("tag '{}' does not point to a commit", tag))
+        })?;
+    let commit_sha = peeled.id.to_string();
+    let message = if annotated {
+        message_after_headers(&raw)
+    } else {
+        let commit_raw = repo
+            .find_object(peeled.id)
+            .map(|object| object.data.clone())
+            .unwrap_or_default();
+        let parsed = message_after_headers(&commit_raw);
+        if parsed.is_empty() {
+            peeled
+                .message_raw()
+                .map(|message| String::from_utf8_lossy(message).trim_end().to_string())
+                .unwrap_or_default()
+        } else {
+            parsed
+        }
+    };
+    Ok(serde_json::json!({
+        "tag": tag,
+        "object_sha": id.to_string(),
+        "commit_sha": commit_sha,
+        "annotated": annotated,
+        "message": message,
+    }))
 }
