@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -10,9 +11,9 @@ const wikiPagePath = path.join(root, 'web/src/routes/[owner]/[repo]/wiki/[title]
 const wikiHistoryPath = path.join(root, 'web/src/routes/[owner]/[repo]/wiki/[title]/history/+page.svelte');
 const backendPath = path.join(root, 'crates/rg-http/src/api/wiki.rs');
 
-const client = readFileSync(clientPath, 'utf8');
+const client = readContractSource(clientPath);
 const splitClient = readFileSync(splitClientPath, 'utf8');
-const wikiPage = readFileSync(wikiPagePath, 'utf8');
+const wikiPage = readContractSource(wikiPagePath);
 const wikiHistory = readFileSync(wikiHistoryPath, 'utf8');
 const backend = readFileSync(backendPath, 'utf8');
 const failures = [];
@@ -68,7 +69,7 @@ for (const [label, source] of [
 
 expect(
   wikiHistory,
-  /wiki\/\$\{encodeURIComponent\(title\)\}`/,
+  /wiki\/\$\{encodeURIComponent\(scope\.title\)\}`/,
   'Wiki history breadcrumb must encode the title when linking back to the page',
 );
 

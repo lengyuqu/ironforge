@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -11,10 +12,10 @@ const repoHeaderPath = path.join(root, 'web/src/lib/components/RepoHeader.svelte
 const enTranslationsPath = path.join(root, 'web/src/lib/i18n/translations/en.json');
 const zhTranslationsPath = path.join(root, 'web/src/lib/i18n/translations/zh-CN.json');
 
-const client = readFileSync(clientPath, 'utf8');
-const page = readFileSync(pagePath, 'utf8');
+const client = readContractSource(clientPath);
+const page = readContractSource(pagePath);
 const backend = readFileSync(backendPath, 'utf8');
-const repoHeader = readFileSync(repoHeaderPath, 'utf8');
+const repoHeader = readContractSource(repoHeaderPath);
 const enTranslations = JSON.parse(readFileSync(enTranslationsPath, 'utf8'));
 const zhTranslations = JSON.parse(readFileSync(zhTranslationsPath, 'utf8'));
 
@@ -30,7 +31,7 @@ for (const route of [
   }
 }
 
-if (!/timeTracking\s*=\s*\{[\s\S]*request<PaginatedResponse<any>>\(`\/repos\/\$\{owner\}\/\$\{repo\}\/issues\/\$\{issueNumber\}\/time/.test(client)) {
+if (!/timeTracking\s*=\s*\{[\s\S]*request<PaginatedResponse<TimeEntry>>\(`\/repos\/\$\{owner\}\/\$\{repo\}\/issues\/\$\{issueNumber\}\/time/.test(client)) {
   failures.push('API client must list issue time entries from the backend time route');
 }
 

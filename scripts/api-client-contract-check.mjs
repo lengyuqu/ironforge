@@ -447,7 +447,7 @@ function resolveClientSources(rawSources) {
   const files = [];
   for (const file of list) {
     if (/\.(ts|svelte\.ts)$/.test(file)) {
-      files.push(file);
+      if (!/\.(test|spec)\.ts$/.test(file)) files.push(file);
     }
   }
 
@@ -580,13 +580,25 @@ const PARAM_EQUIVALENT_GROUPS = [
   ['card_id', 'card'],
   ['user_id', 'user'],
   ['rev_id', 'rev'],
+  ['task_id', 'id'],
+  ['question_id', 'id'],
+  ['decision_id', 'id'],
+  ['package_id', 'id'],
+  ['review_id', 'id'],
+  ['comment_id', 'id'],
+  ['attachment_id', 'id'],
+  ['target_id', 'number', 'comment_id'],
+  ['secret_name', 'name'],
+  ['org', 'name'],
 ];
 
 const PARAM_EQUIVALENCE = new Map();
 for (const group of PARAM_EQUIVALENT_GROUPS) {
   for (const rawKey of group) {
     const key = toSnakeCase(rawKey);
-    PARAM_EQUIVALENCE.set(key, new Set(group.map((value) => toSnakeCase(value))));
+    const aliases = PARAM_EQUIVALENCE.get(key) ?? new Set();
+    for (const value of group) aliases.add(toSnakeCase(value));
+    PARAM_EQUIVALENCE.set(key, aliases);
   }
 }
 
@@ -750,6 +762,32 @@ function parseMethod(source, start) {
   return start;
 }
 
+// Resolve the template helpers used by the split API modules. This is
+// intentionally static: unknown expressions remain visible as mismatches.
+function clientPaths(template, source, file) {
+  let value = template;
+  for (const match of [...source.matchAll(/const (\w+) = \([^)]*\) =>\s*`([^`]+)`;/g)].reverse()) {
+    const [, helper, prefix] = match;
+    value = value.replace(new RegExp('\\$\\{' + helper + '\\([^)]*\\)\\}', 'g'), () => prefix);
+  }
+  for (const match of source.matchAll(/function (\w+)\([^)]*\): string \{[^}]*?return `([^`]+)`;/g)) {
+    value = value.replace(new RegExp('\\$\\{' + match[1] + '\\([^)]*\\)\\}', 'g'), () => match[2]);
+  }
+
+  // Expand each concrete endpoint carried by a shared client function.
+  const variants = {
+    'webhooks.ts': { path: ['/repos/{owner}/{repo}/hooks'] },
+    'attachments.ts': { target: ['issues', 'pulls', 'issues/comments', 'pulls/comments'] },
+    'repos.ts': { route: ['branches', 'tags', 'branches/rename', 'tags/delete'], operation: ['cherry-pick', 'revert'] },
+  };
+  let paths = [value];
+  for (const [key, choices] of Object.entries(variants[path.basename(file)] ?? {})) {
+    const token = '${' + key + '}';
+    if (value.includes(token)) paths = paths.flatMap(item => choices.map(choice => item.replace(token, choice)));
+  }
+  return paths.map(normalizeTemplatePath);
+}
+
 function extractRequestCalls(source, file) {
   const calls = [];
   let cursor = 0;
@@ -783,7 +821,7 @@ function extractRequestCalls(source, file) {
       continue;
     }
 
-    const targetPath = normalizeTemplatePath(pathArg.value);
+    const targetPaths = clientPaths(pathArg.value, source, file);
     i = skipWhitespace(source, pathArg.end);
 
     let method = 'get';
@@ -808,12 +846,9 @@ function extractRequestCalls(source, file) {
       i += 1;
     }
     if (source[i] === ')') {
-      calls.push({
-        method,
-        path: targetPath,
-        file,
-        body,
-      });
+      for (const targetPath of targetPaths) {
+        calls.push({ method, path: targetPath, file, body });
+      }
       cursor = i + 1;
       continue;
     }
@@ -845,7 +880,7 @@ function inspectFrontendFlowContracts() {
   );
   const authStoreFile = path.resolve(process.cwd(), 'web/src/lib/stores/auth.svelte.ts');
   const loginPageFile = path.resolve(process.cwd(), 'web/src/routes/login/+page.svelte');
-  const repoHeaderFile = path.resolve(process.cwd(), 'web/src/lib/components/RepoHeader.svelte');
+  const repoHeaderFile = path.resolve(process.cwd(), 'web/src/lib/components/repo/RepoActions.svelte');
   const reposApiFile = path.resolve(process.cwd(), 'crates/rg-http/src/api/repos.rs');
 
   let packageDetailSource = '';
@@ -892,9 +927,11 @@ function inspectFrontendFlowContracts() {
     }
     const mfaIndex = loginBody.indexOf('res.mfa_required');
     const tokenIndex = loginBody.indexOf('setToken(res.token)');
-    if (mfaIndex === -1 || tokenIndex === -1 || tokenIndex < mfaIndex) {
+    const profileIndex = loginBody.indexOf('await auth.me()');
+    if (mfaIndex === -1 || profileIndex < mfaIndex || (tokenIndex !== -1 && tokenIndex < mfaIndex) ||
+        !/return false;/.test(loginBody.slice(mfaIndex, profileIndex))) {
       ISSUE.count += 1;
-      ISSUE.lines.push(`❌ 登录契约会保存空 MFA token: setToken(res.token) 必须发生在 mfa_required 分支之后（来源: ${authStoreFile}）`);
+      ISSUE.lines.push(`❌ 登录契约未对齐: MFA 分支应先返回，成功后才能读取会话用户（来源: ${authStoreFile}）`);
     }
   }
 
@@ -910,7 +947,9 @@ function inspectFrontendFlowContracts() {
 
   let repoHeaderSource = '';
   try {
-    repoHeaderSource = readFileSync(repoHeaderFile, 'utf8');
+    repoHeaderSource = [
+      repoHeaderFile, 'web/src/lib/components/CloneModal.svelte', 'web/src/lib/utils/repoUrls.ts',
+    ].map(file => readFileSync(file, 'utf8')).join('\n');
   } catch (error) {
     ISSUE.count += 1;
     ISSUE.lines.push(`❌ 前端流程缺失: 无法读取仓库头部组件（${repoHeaderFile}）`);
@@ -919,17 +958,18 @@ function inspectFrontendFlowContracts() {
 
   if (/archive\/main\.zip/.test(repoHeaderSource)) {
     ISSUE.count += 1;
-    ISSUE.lines.push(`❌ 仓库归档链接硬编码 main: RepoHeader 必须使用仓库 default_branch 或后端返回值（来源: ${repoHeaderFile}）`);
+    ISSUE.lines.push(`❌ 仓库归档链接硬编码 main: RepoActions 必须使用仓库 default_branch 或后端返回值（来源: ${repoHeaderFile}）`);
   }
 
   if (!/\bdefaultBranch\b/.test(repoHeaderSource) || !/\brepos\.get\(/.test(repoHeaderSource)) {
     ISSUE.count += 1;
-    ISSUE.lines.push(`❌ 仓库归档链接未对齐默认分支: RepoHeader 应从 props 或 /repos/{owner}/{repo} 获取 default_branch（来源: ${repoHeaderFile}）`);
+    ISSUE.lines.push(`❌ 仓库归档链接未对齐默认分支: RepoActions 应从 props 或 /repos/{owner}/{repo} 获取 default_branch（来源: ${repoHeaderFile}）`);
   }
 
-  if (!/\bdownloadApiFile\(/.test(repoHeaderSource) || !/archive\/\$\{encodeURIComponent\(archiveRef\)\}\.zip/.test(repoHeaderSource)) {
+  if (!/\bdownloadApiFile\(/.test(repoHeaderSource) || !/buildArchiveApiPath\(owner, repo, archiveRef, 'zip'\)/.test(repoHeaderSource) ||
+      !/archive\/\$\{encodeURIComponent\(ref\)\}/.test(repoHeaderSource)) {
     ISSUE.count += 1;
-    ISSUE.lines.push(`❌ 仓库归档下载未使用认证 API helper/ref 编码: RepoHeader 下载应对齐后端 /archive/{ref}.zip 并携带 Bearer auth（来源: ${repoHeaderFile}）`);
+    ISSUE.lines.push(`❌ 仓库归档下载未使用认证 API helper/ref 编码: RepoActions 下载应对齐后端 /archive/{ref}.zip 并携带 Bearer auth（来源: ${repoHeaderFile}）`);
   }
 
   let reposApiSource = '';
@@ -1014,21 +1054,15 @@ async function main() {
     }
 
     const firstMatch = rawPaths[matches[0]][method];
-    const apiParams = new Set(extractParamNames(matches[0]));
-    const clientParams = new Set(extractParamNames(targetPath));
-
-    for (const name of clientParams) {
-      const matched = [...apiParams].some((entry) => equivalentParam(name, entry));
-      if (!matched) {
+    // Match by position: two different ids in one path must not be swapped.
+    const apiParams = extractParamNames(matches[0]);
+    const clientParams = extractParamNames(targetPath);
+    for (let i = 0; i < Math.max(apiParams.length, clientParams.length); i++) {
+      const expected = apiParams[i];
+      const actual = clientParams[i];
+      if (!actual || !expected || !equivalentParam(actual, expected)) {
         ISSUE.count += 1;
-        ISSUE.lines.push(`⚠️ 参数名潜在不一致: ${method.toUpperCase()} ${targetPath}, 客户端使用 ${name}，接口定义 ${Array.from(apiParams).join(', ') || '无参数'}（来源: ${call.file})`);
-      }
-    }
-    for (const name of apiParams) {
-      const matched = [...clientParams].some((entry) => equivalentParam(name, entry));
-      if (!matched) {
-        ISSUE.count += 1;
-        ISSUE.lines.push(`⚠️ 参数名缺失: ${method.toUpperCase()} ${targetPath}, OpenAPI 需要 {${name}} 但客户端模板未显式包含（来源: ${call.file})`);
+        ISSUE.lines.push(`⚠️ 参数名潜在不一致: ${method.toUpperCase()} ${targetPath}, 客户端使用 ${actual}, 接口定义 ${expected}（来源: ${call.file}）`);
       }
     }
 

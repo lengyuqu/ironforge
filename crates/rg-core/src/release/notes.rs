@@ -4,7 +4,7 @@
 //! The range is `previous..target`: all commits reachable from the target that
 //! are not reachable from the start point. The start point is the explicit
 //! `--notes-start-tag` when given, otherwise the most recent published
-//! (non-draft) release of the repository whose tag still resolves to a commit.
+//! (non-draft) release's pinned commit. Older records without a pinned SHA use their Git tag.
 //! With no previous release (first version) every commit reachable from the
 //! target is listed.
 //!
@@ -67,17 +67,17 @@ pub async fn generate_notes(
         ));
     }
 
-    let previous_tag = match request.previous_tag_name {
+    let previous = match request.previous_tag_name {
         Some(explicit) => {
             if explicit.trim().is_empty() {
                 return Err(CoreError::invalid_input("notes start tag cannot be empty"));
             }
-            Some(explicit.to_string())
+            Some(NotesStart::tag(explicit.to_owned()))
         }
-        None => latest_published_release_tag(db, request.repo_id, request.tag_name).await?,
+        None => latest_published_release(db, request.repo_id, request.tag_name).await?,
     };
 
-    // Repository writes are blocking (gix object reads); keep them off the
+    // Repository reads are blocking (gix object reads); keep them off the
     // async workers.
     let repo_path = request.repo_path.to_path_buf();
     let tag_name = request.tag_name.to_string();
@@ -85,19 +85,12 @@ pub async fn generate_notes(
         .target_commitish
         .map(str::to_owned)
         .unwrap_or_else(|| format!("refs/heads/{}", request.default_branch));
-    let previous_for_git = previous_tag.clone();
 
     let (body, commit_count, resolved_previous) = tokio::task::spawn_blocking(move || {
-        generate_in_repo(&repo_path, &target, previous_for_git.as_deref())
+        generate_in_repo(&repo_path, &target, previous.as_ref())
     })
     .await
     .map_err(|error| CoreError::internal(format!("release notes task failed: {error}")))??;
-
-    let resolved_previous = if request.previous_tag_name.is_some() {
-        resolved_previous
-    } else {
-        previous_tag.filter(|_| resolved_previous.is_some())
-    };
 
     Ok(GeneratedNotes {
         tag_name: tag_name.clone(),
@@ -108,29 +101,53 @@ pub async fn generate_notes(
     })
 }
 
-async fn latest_published_release_tag(
+struct NotesStart {
+    label: String,
+    revision: String,
+}
+
+impl NotesStart {
+    fn tag(label: String) -> Self {
+        Self {
+            revision: format!("refs/tags/{label}"),
+            label,
+        }
+    }
+}
+
+async fn latest_published_release(
     db: &DatabaseConnection,
     repo_id: i64,
     new_tag: &str,
-) -> CoreResult<Option<String>> {
-    let releases = release::Entity::find()
+) -> CoreResult<Option<NotesStart>> {
+    let previous = release::Entity::find()
         .filter(release::Column::RepoId.eq(repo_id))
         .filter(release::Column::IsDraft.eq(false))
+        .filter(release::Column::TagName.ne(new_tag))
         .order_by_desc(release::Column::CreatedAt)
         .order_by_desc(release::Column::Id)
-        .all(db)
+        .one(db)
         .await
-        .context("db: list releases for notes")?;
-    Ok(releases
-        .into_iter()
-        .map(|row| row.tag_name)
-        .find(|tag| tag != new_tag))
+        .context("db: find previous release for notes")?;
+    Ok(previous.map(|row| {
+        // Creating a release does not necessarily create a Git tag. Even if
+        // present, the tag may have moved since publication.
+        let revision = row.target_commitish;
+        if matches!(revision.len(), 40 | 64) && revision.bytes().all(|b| b.is_ascii_hexdigit()) {
+            NotesStart {
+                label: row.tag_name,
+                revision,
+            }
+        } else {
+            NotesStart::tag(row.tag_name)
+        }
+    }))
 }
 
 fn generate_in_repo(
     repo_path: &Path,
     target: &str,
-    previous_tag: Option<&str>,
+    previous: Option<&NotesStart>,
 ) -> CoreResult<(String, usize, Option<String>)> {
     let repo = gix::open(repo_path)
         .map_err(|error| CoreError::internal(format!("failed to open repository: {error}")))?;
@@ -141,8 +158,8 @@ fn generate_in_repo(
         )),
         other => other,
     })?;
-    let previous_id = previous_tag
-        .map(|tag| resolve_ref_commit(&repo, &format!("refs/tags/{tag}")))
+    let previous_id = previous
+        .map(|start| resolve_ref_commit(&repo, &start.revision))
         .transpose()?;
 
     let mut walk = repo.rev_walk([target_id]);
@@ -209,7 +226,7 @@ fn generate_in_repo(
         &commits[..]
     };
 
-    let previous_name = previous_tag.map(str::to_string);
+    let previous_name = previous.map(|start| start.label.clone());
     let mut body = String::new();
     match &previous_name {
         Some(tag) => {

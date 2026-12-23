@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -8,8 +9,8 @@ const pagePath = path.join(root, 'web/src/routes/[owner]/[repo]/pulls/[number]/+
 const clientPath = path.join(root, 'web/src/lib/api/client.svelte.ts');
 const backendPath = path.join(root, 'crates/rg-core/src/review/service.rs');
 
-const page = readFileSync(pagePath, 'utf8');
-const client = readFileSync(clientPath, 'utf8');
+const page = readContractSource(pagePath);
+const client = readContractSource(clientPath);
 const backend = readFileSync(backendPath, 'utf8');
 const failures = [];
 
@@ -29,8 +30,8 @@ if (!/body:\s*JSON\.stringify\(\{\s*body,\s*action:\s*verdict\s*\}\)/.test(clien
   failures.push('API client must send PR review verdict as the backend action field.');
 }
 
-if (!/reviewAction\(review\)/.test(page) || !/review\.action\s*\|\|\s*review\.verdict/.test(page)) {
-  failures.push('PR review list must render backend action values, with verdict only as a compatibility fallback.');
+if (!/actionInfo\(review\.action\)/.test(page)) {
+  failures.push('PR review list must render backend action values.');
 }
 
 if (/class:approved=\{review\.verdict/.test(page) || /pulls\.verdict\.\$\{review\.verdict/.test(page)) {

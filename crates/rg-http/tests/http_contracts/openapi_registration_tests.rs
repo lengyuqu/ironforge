@@ -342,3 +342,19 @@ fn client_responses_expose_typed_success_and_error_contracts() {
     assert!(error.get("code").is_some());
     assert!(error.get("message").is_some());
 }
+
+#[test]
+fn web_logout_and_package_yank_are_documented() {
+    let spec: serde_json::Value = serde_json::from_str(&rg_http::openapi::openapi_spec()).unwrap();
+    assert!(spec["paths"]["/users/logout"]["post"]["responses"]["200"].is_object());
+    let yank = &spec["paths"]
+        ["/repos/{owner}/{name}/packages/{pkg_type}/{pkg_name}/{version}/yank"]["patch"];
+    assert_eq!(
+        yank["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/YankRequest"
+    );
+    assert_eq!(
+        spec["components"]["schemas"]["YankRequest"]["properties"]["yank"]["type"],
+        "boolean"
+    );
+}

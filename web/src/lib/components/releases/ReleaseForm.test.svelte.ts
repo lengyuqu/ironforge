@@ -190,7 +190,7 @@ describe('ReleaseForm.svelte', () => {
 
     it('starts on tags and lists them after the empty option', () => {
       render(ReleaseForm, { owner: 'a', repo: 'r', tags: ['v1', 'v2'], branches: ['main', 'dev'] });
-      expect(optionValues()).toEqual(['', 'v1', 'v2']);
+      expect(optionValues()).toEqual(['', 'refs/tags/v1', 'refs/tags/v2']);
       expect(screen.getByText('releases.target_tags')).toHaveClass('active');
     });
 
@@ -198,21 +198,25 @@ describe('ReleaseForm.svelte', () => {
       render(ReleaseForm, { owner: 'a', repo: 'r', tags: ['v1'], branches: ['main', 'dev'] });
 
       await fireEvent.click(screen.getByText('releases.target_branches'));
-      expect(optionValues()).toEqual(['', 'main', 'dev']);
+      expect(optionValues()).toEqual(['', 'refs/heads/main', 'refs/heads/dev']);
       expect(screen.getByText('releases.target_branches')).toHaveClass('active');
       expect(screen.getByText('releases.target_tags')).not.toHaveClass('active');
 
       await fireEvent.click(screen.getByText('releases.target_tags'));
-      expect(optionValues()).toEqual(['', 'v1']);
+      expect(optionValues()).toEqual(['', 'refs/tags/v1']);
     });
 
-    it('sends the chosen branch as target_commitish', async () => {
+    it.each([
+      ['branch', 'refs/heads/dev', false],
+      ['tag', 'refs/tags/dev', false],
+      ['tag', undefined, true],
+    ] as const)('submits the visible %s selection as %s (switch: %s)', async (type, expected, switchType) => {
       releasesCreate.mockResolvedValue(undefined);
-      render(ReleaseForm, { owner: 'a', repo: 'r', branches: ['main', 'dev'], onCreated: () => {} });
+      render(ReleaseForm, { owner: 'a', repo: 'r', branches: ['main', 'dev'], tags: ['dev'], onCreated: () => {} });
 
       await fireEvent.input(screen.getByLabelText(/tag_name/), { target: { value: 'v9' } });
       await fireEvent.input(screen.getByLabelText(/release_title/), { target: { value: 'T' } });
-      await fireEvent.click(screen.getByText('releases.target_branches'));
+      if (type === 'branch') await fireEvent.click(screen.getByText('releases.target_branches'));
       // happy-dom has no `:checked` for <option>, which Svelte's select binding
       // queries to read the choice; answer it from selectedIndex for this test.
       const original = HTMLSelectElement.prototype.querySelector;
@@ -224,14 +228,15 @@ describe('ReleaseForm.svelte', () => {
             : original.call(this, selector);
         });
       try {
-        await fireEvent.change(targetSelect(), { target: { value: 'dev' } });
+        await fireEvent.change(targetSelect(), { target: { value: type === 'branch' ? 'refs/heads/dev' : 'refs/tags/dev' } });
+        if (switchType) await fireEvent.click(screen.getByText('releases.target_branches'));
       } finally {
         spy.mockRestore();
       }
       await fireEvent.click(submitButton()!);
 
       await waitFor(() => expect(releasesCreate).toHaveBeenCalledTimes(1));
-      expect(releasesCreate.mock.calls[0][2]).toMatchObject({ tag_name: 'v9', target_commitish: 'dev' });
+      expect(releasesCreate.mock.calls[0][2]).toMatchObject({ tag_name: 'v9', target_commitish: expected });
     });
 
     it('is absent in edit mode', () => {

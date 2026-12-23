@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -8,7 +9,7 @@ const settingsPath = path.join(root, 'web/src/routes/[owner]/[repo]/settings/+pa
 const enPath = path.join(root, 'web/src/lib/i18n/translations/en.json');
 const zhPath = path.join(root, 'web/src/lib/i18n/translations/zh-CN.json');
 
-const settings = readFileSync(settingsPath, 'utf8');
+const settings = readContractSource(settingsPath);
 const en = JSON.parse(readFileSync(enPath, 'utf8'));
 const zh = JSON.parse(readFileSync(zhPath, 'utf8'));
 
@@ -26,7 +27,7 @@ if (!/deleteConfirm\s*!==\s*repositoryPath/.test(settings)) {
   failures.push('Delete button and handler must require the full repository path.');
 }
 
-if (!/confirm_instruction',\s*\{\s*repo:\s*repositoryPath\s*\}/.test(settings)) {
+if (!/confirm_instruction',\s*\{\s*repo:\s*REPO_SENTINEL\s*\}[\s\S]*<strong>\{repositoryPath\}/.test(settings)) {
   failures.push('Delete confirmation copy must display the exact owner/repo path the backend route deletes.');
 }
 

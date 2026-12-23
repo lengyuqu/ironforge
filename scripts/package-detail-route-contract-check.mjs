@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { existsSync, readFileSync } from 'node:fs';
 
 const allPackagesPagePath = 'web/src/routes/[owner]/[repo]/packages/+page.svelte';
@@ -13,9 +14,9 @@ if (!existsSync(detailPagePath)) {
   failures.push('Package detail page must use a catch-all route so scoped package names can contain slash separators.');
 }
 
-const allPackagesPage = readFileSync(allPackagesPagePath, 'utf8');
+const allPackagesPage = readContractSource(allPackagesPagePath);
 const formatPackagesPage = readFileSync(formatPackagesPagePath, 'utf8');
-const client = readFileSync(clientPath, 'utf8');
+const client = readContractSource(clientPath);
 
 for (const [label, source] of [
   ['All packages page', allPackagesPage],

@@ -444,3 +444,54 @@ async fn ambiguous_release_target_needs_a_namespace_and_tag_lookup_is_literal() 
         .unwrap();
     assert_eq!(response.status(), 404);
 }
+
+#[tokio::test]
+async fn notes_follow_the_previous_release_commit_without_a_git_tag() {
+    let base = spawn_test_app().await;
+    let owner = register(&base, "notes-pin").await;
+    create_repo(&base, &owner, "demo", true).await;
+    let first = add_file(&base, &owner, "notes-pin", "demo", "first.txt", "a").await;
+    let (status, _) = create_release(
+        &base,
+        &owner,
+        "notes-pin",
+        "demo",
+        json!({"tag_name":"v1","title":"published","target_commitish":first}),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let client = Client::new();
+    let repo = format!("{base}/api/v1/repos/notes-pin/demo");
+    let notes = |previous: Option<&str>| {
+        client
+            .post(format!("{repo}/releases/generate-notes"))
+            .bearer_auth(&owner)
+            .json(&json!({"tag_name":"v2","previous_tag_name":previous}))
+            .send()
+    };
+    let response = notes(None).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.json::<Value>().await.unwrap()["commit_count"], 0);
+    assert_eq!(notes(Some("v1")).await.unwrap().status(), 404);
+
+    let second = add_file(&base, &owner, "notes-pin", "demo", "second.txt", "b").await;
+    let response = client
+        .post(format!("{repo}/refs/tags"))
+        .bearer_auth(&owner)
+        .json(&json!({"name":"v1","source":second}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    // A tag created later must not silently move an implicit release range.
+    for (previous, count) in [(None, 1), (Some("v1"), 0)] {
+        let data = notes(previous)
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        assert_eq!(data["previous_tag_name"], "v1");
+        assert_eq!(data["commit_count"], count);
+    }
+}

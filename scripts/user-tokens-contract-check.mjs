@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -12,9 +13,9 @@ const navbarPath = path.join(root, 'web/src/lib/components/Navbar.svelte');
 
 const router = readFileSync(routerPath, 'utf8');
 const backend = readFileSync(backendPath, 'utf8');
-const client = readFileSync(clientPath, 'utf8');
-const page = readFileSync(pagePath, 'utf8');
-const navbar = readFileSync(navbarPath, 'utf8');
+const client = readContractSource(clientPath);
+const page = readContractSource(pagePath) + readContractSource('web/src/routes/settings/+layout.svelte');
+const navbar = readContractSource(navbarPath);
 const failures = [];
 
 if (!/\.route\(\s*"\/users\/tokens",\s*get\(api::users::list_tokens\)\.post\(api::users::create_token\)/.test(router)) {
@@ -42,11 +43,11 @@ if (!/export const tokens\s*=\s*\{/.test(client)) {
   failures.push('API client must export tokens helper');
 }
 
-if (!/list:\s*\(\)\s*=>[\s\S]*request<Array<\{[\s\S]*last_used_at\?:\s*string\s*\|\s*null[\s\S]*\}>>\('\/users\/tokens'\)/.test(client)) {
+if (!/request<AccessToken\[\]>\('\/users\/tokens'\)/.test(client) || !/interface AccessToken \{[^}]*last_used_at\?/.test(client) || /interface AccessToken \{[^}]*\btoken:/.test(client)) {
   failures.push('API client tokens.list must call GET /users/tokens with sanitized metadata shape');
 }
 
-if (!/create:\s*\([^)]*name[^)]*scopes[^)]*expires_at[^)]*\)\s*=>[\s\S]*request<\{[^}]*token:\s*string[\s\S]*\}>\('\/users\/tokens'/.test(client)) {
+if (!/interface CreatedToken \{[^}]*token:\s*string/.test(client) || !/request<CreatedToken>\('\/users\/tokens',\s*\{\s*method: 'POST'/.test(client)) {
   failures.push('API client tokens.create must return the one-time raw token');
 }
 
@@ -66,7 +67,7 @@ if (!/tokens\.delete\(token\.id\)/.test(page)) {
   failures.push('Tokens settings page must revoke tokens through the API client');
 }
 
-if (!/isLoggedIn\(\)/.test(page) || !/goto\('\/login'\)/.test(page)) {
+if (!/isLoggedIn\(\)/.test(page) || !/goto\(loginLink\(page\.url\)\)/.test(page)) {
   failures.push('Tokens settings page must redirect anonymous users to login');
 }
 

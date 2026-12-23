@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -11,8 +12,8 @@ const pagePath = path.join(root, 'web/src/routes/admin/audit/+page.svelte');
 
 const router = readFileSync(routerPath, 'utf8');
 const backend = readFileSync(backendPath, 'utf8');
-const client = readFileSync(clientPath, 'utf8');
-const page = readFileSync(pagePath, 'utf8');
+const client = readContractSource(clientPath);
+const page = readContractSource(pagePath);
 const failures = [];
 
 if (!/\.route\(\s*"\/admin\/audit\/logs",\s*get\(api::audit::list_audit_logs\)/.test(router)) {
@@ -27,11 +28,11 @@ if (!/pub async fn list_audit_logs/.test(backend) || !/pub async fn get_audit_lo
   failures.push('Backend audit API must keep list and detail handlers');
 }
 
-if (!/page_size:\s*Option<u64>/.test(backend) || !/logs:\s*Vec<AuditLogEntry>/.test(backend)) {
-  failures.push('Backend audit list contract must return page_size and logs');
+if (!/per_page:\s*Option<u64>/.test(backend) || !/logs:\s*Vec<AuditLogEntry>/.test(backend)) {
+  failures.push('Backend audit list contract must return per_page and logs');
 }
 
-if (!/listAuditLogs:\s*\(query\?:\s*AuditLogQuery\)\s*=>[\s\S]*request<AuditLogResponse>\(`\/admin\/audit\/logs/.test(client)) {
+if (!/listAuditLogs:\s*\(query\?:\s*AuditLogQuery, options\?: RequestOptions\)\s*=>[\s\S]*request<AuditLogResponse>\(`\/admin\/audit\/logs/.test(client)) {
   failures.push('API client must call GET /admin/audit/logs for audit listing');
 }
 
@@ -39,7 +40,7 @@ if (!/getAuditLog:\s*\(id:\s*number\)\s*=>[\s\S]*request<AuditLogEntry>\(`\/admi
   failures.push('API client must call GET /admin/audit/logs/{id} for audit detail');
 }
 
-if (!/async function openDetail\(log:\s*AuditLogEntry\)[\s\S]*admin\.getAuditLog\(log\.id\)/.test(page)) {
+if (!/admin\s*\.getAuditLog\(id\)/.test(page)) {
   failures.push('Audit page Details action must fetch the backend detail endpoint');
 }
 

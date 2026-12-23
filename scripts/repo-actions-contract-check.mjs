@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -15,8 +16,8 @@ const routerPath = path.join(root, 'crates/rg-http/src/lib.rs');
 
 const backend = readFileSync(backendPath, 'utf8');
 const router = readFileSync(routerPath, 'utf8');
-const header = readFileSync(headerPath, 'utf8');
-const repoPage = readFileSync(repoPagePath, 'utf8');
+const header = readContractSource(headerPath);
+const repoPage = readContractSource(repoPagePath);
 const basePath = path.join(root, 'web/src/lib/api/_base.svelte.ts');
 const base = readFileSync(basePath, 'utf8');
 const failures = [];
@@ -64,7 +65,7 @@ if (deleteAnnotationBlock && /status = 204/.test(deleteAnnotationBlock[0])) {
 }
 
 for (const clientPath of clientPaths) {
-  const source = readFileSync(clientPath, 'utf8');
+  const source = readContractSource(clientPath);
   const name = path.relative(root, clientPath);
 
   if (!/starred:\s*\([^)]*\)\s*=>\s*\n?\s*request<\{\s*starred:\s*boolean\s*\}>\(`\/repos\/\$\{owner\}\/\$\{repo\}\/starred`,\s*\{\s*method:\s*'GET'\s*\}/.test(source)) {
@@ -94,19 +95,19 @@ for (const clientPath of clientPaths) {
   }
 }
 
-if (!/repos\.starred\(owner,\s*repo\)/.test(header)) {
+if (!/repos\s*\.starred\(owner,\s*repo\)/.test(header)) {
   failures.push('RepoHeader must load starred status from the backend before rendering the star action');
 }
 
-if (!/repos\.watchStatus\(owner,\s*repo\)/.test(header)) {
+if (!/repos\s*\.watchStatus\(owner,\s*repo\)/.test(header)) {
   failures.push('RepoHeader must load watch status from the backend before rendering the watch action');
 }
 
-if (!/import\s+\{[^}]*withBackendBase[^}]*\}\s+from '\$lib\/api\/_base'/.test(header)) {
+if (!/import\s+\{[^}]*withBackendBase[^}]*\}\s+from '\$lib\/api\/_base\.svelte'/.test(header)) {
   failures.push('RepoHeader must import withBackendBase so clone URLs use the configured backend origin');
 }
 
-if (!/httpCloneUrl\s*=\s*\$derived\(withBackendBase\(`\/git\/\$\{encodeURIComponent\(owner\)\}\/\$\{encodeURIComponent\(repo\)\}`\)\)/.test(header)) {
+if (!/httpCloneUrl\s*=\s*\$derived\(\s*withBackendBase\(`\/git\/\$\{encodeURIComponent\(owner\)\}\/\$\{encodeURIComponent\(repo\)\}`\)\)/.test(header)) {
   failures.push('RepoHeader HTTP clone URL must target backend /git/{owner}/{repo}, not the frontend origin');
 }
 
@@ -120,7 +121,7 @@ if (/\.git/.test(httpCloneLine)) {
   failures.push('RepoHeader HTTP clone URL must not append .git to the backend /git/{owner}/{repo} path');
 }
 
-if (!/import\s+\{[^}]*buildSshCloneUrl[^}]*\}\s+from '\$lib\/api\/_base'/.test(header)) {
+if (!/import\s+\{[^}]*buildSshCloneUrl[^}]*\}\s+from '\$lib\/api\/_base\.svelte'/.test(header)) {
   failures.push('RepoHeader must use the shared SSH clone URL helper');
 }
 
@@ -134,11 +135,11 @@ if (/git@[^`]*:\$\{owner\}\/\$\{repo\}\.git/.test(sshCloneLine)) {
   failures.push('RepoHeader SSH clone URL must not use scp-like default-port syntax with .git suffix');
 }
 
-if (!/import\s+\{[^}]*withBackendBase[^}]*\}\s+from '\$lib\/api\/_base'/.test(repoPage)) {
+if (!/import\s+\{[^}]*withBackendBase[^}]*\}\s+from '\$lib\/api\/_base\.svelte'/.test(repoPage)) {
   failures.push('Repository page must import withBackendBase for empty-repo HTTP clone instructions');
 }
 
-if (!/httpCloneUrl\s*=\s*\$derived\(withBackendBase\(`\/git\/\$\{encodeURIComponent\(owner\)\}\/\$\{encodeURIComponent\(repo\)\}`\)\)/.test(repoPage)) {
+if (!/httpCloneUrl\s*=\s*\$derived\(\s*withBackendBase\(`\/git\/\$\{encodeURIComponent\(owner\)\}\/\$\{encodeURIComponent\(repo\)\}`\)\s*\)/.test(repoPage)) {
   failures.push('Repository empty state HTTP clone URL must target backend /git/{owner}/{repo}, not the frontend origin');
 }
 
@@ -152,7 +153,7 @@ if (/\.git/.test(repoPageHttpCloneLine)) {
   failures.push('Repository empty state HTTP clone URL must not append .git to the backend /git/{owner}/{repo} path');
 }
 
-if (!/import\s+\{[^}]*buildSshCloneUrl[^}]*\}\s+from '\$lib\/api\/_base'/.test(repoPage)) {
+if (!/import\s+\{[^}]*buildSshCloneUrl[^}]*\}\s+from '\$lib\/api\/_base\.svelte'/.test(repoPage)) {
   failures.push('Repository page must use the shared SSH clone URL helper');
 }
 

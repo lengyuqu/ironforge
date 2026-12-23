@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { readContractSource } from './contract-source.mjs';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -8,14 +9,13 @@ const clientPath = path.join(root, 'web/src/lib/api/client.svelte.ts');
 const pagePath = path.join(root, 'web/src/routes/[owner]/[repo]/settings/runners/+page.svelte');
 const settingsLayoutPath = path.join(root, 'web/src/routes/[owner]/[repo]/settings/+layout.svelte');
 const adminPagePath = path.join(root, 'web/src/routes/admin/runners/+page.svelte');
-const adminIndexPath = path.join(root, 'web/src/routes/admin/+page.svelte');
 const backendPath = path.join(root, 'crates/rg-http/src/api/runners.rs');
 
-const client = readFileSync(clientPath, 'utf8');
-const page = readFileSync(pagePath, 'utf8');
+const client = readContractSource(clientPath);
+const page = readContractSource(pagePath);
 const settingsLayout = readFileSync(settingsLayoutPath, 'utf8');
-const adminPage = readFileSync(adminPagePath, 'utf8');
-const adminIndex = readFileSync(adminIndexPath, 'utf8');
+const adminPage = readContractSource(adminPagePath);
+const adminIndex = readContractSource('web/src/routes/admin/+layout.svelte');
 const backend = readFileSync(backendPath, 'utf8');
 
 const failures = [];
@@ -48,8 +48,8 @@ if (!/path\s*=\s*"\/admin\/runners"/.test(backend) || !/pub\s+async\s+fn\s+list_
   failures.push('Backend must expose the admin-only runner list contract');
 }
 
-if (!/href="\/admin\/runners"/.test(adminIndex)) {
-  failures.push('Admin dashboard must link to runner management');
+if (!/path: '\/admin\/runners'/.test(adminIndex)) {
+  failures.push('Admin navigation must link to runner management');
 }
 
 if (!/isAdmin\(\)/.test(adminPage) || !/runners\.list\(/.test(adminPage)) {
