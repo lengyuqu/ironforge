@@ -1773,6 +1773,7 @@ async fn store_imported_release_asset(
         content_type,
         1,
         data,
+        None,
     )
     .await
     {

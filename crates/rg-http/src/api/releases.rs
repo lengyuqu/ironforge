@@ -7,7 +7,8 @@
 //! DELETE /api/v1/repos/:owner/:name/releases/:id                 — delete release
 //! GET    /api/v1/repos/:owner/:name/releases/:release_id/assets   — list assets
 //! POST   /api/v1/repos/:owner/:name/releases/:release_id/assets   — upload asset
-//! GET    /api/v1/repos/:owner/:name/releases/assets/:asset_id     — get asset
+//! PUT    /api/v1/repos/:owner/:name/releases/:release_id/assets   — replace by expected id
+//! GET    /api/v1/repos/:owner/:name/releases/assets/:asset_id     — get or verify asset
 //! GET    /api/v1/repos/:owner/:name/releases/assets/:asset_id/download — download asset
 //! DELETE /api/v1/repos/:owner/:name/releases/assets/:asset_id     — delete asset
 
@@ -556,6 +557,7 @@ pub async fn list_assets(
     ),
     responses(
         (status = 201, description = "Created", body = serde_json::Value),
+        (status = 409, description = "Name already used for different content or ambiguous"),
         (status = 400, description = "Bad request", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
     ),
@@ -566,6 +568,53 @@ pub async fn upload_asset(
     Path((owner, name, release_id)): Path<(String, String, i64)>,
     body: Body,
 ) -> impl IntoResponse {
+    write_asset(state, headers, owner, name, release_id, body, None).await
+}
+
+/// Create or atomically replace an asset. Using PUT instead of a POST option
+/// prevents old servers from silently appending a duplicate.
+#[utoipa::path(
+    put,
+    path = "/repos/{owner}/{name}/releases/{release_id}/assets",
+    tag = "Releases",
+    params(
+        ("owner" = String, Path),("name" = String, Path),("release_id" = i64, Path),
+        ("x-expected-asset-id" = i64, Header, description = "Existing asset id, or zero to require absence"),
+    ),
+    responses(
+        (status = 201, description = "Stored asset", body = serde_json::Value),
+        (status = 400, description = "Invalid asset or missing expected id"),
+        (status = 403, description = "Write access required"),
+        (status = 409, description = "Stale or ambiguous asset"),
+    )
+)]
+pub async fn replace_asset(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name, release_id)): Path<(String, String, i64)>,
+    body: Body,
+) -> impl IntoResponse {
+    let Some(id) = headers
+        .get("x-expected-asset-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.parse::<i64>().ok())
+        .filter(|id| *id >= 0)
+    else {
+        return AppError::bad_request("x-expected-asset-id must be a nonnegative integer")
+            .into_response();
+    };
+    write_asset(state, headers, owner, name, release_id, body, Some(id)).await
+}
+
+async fn write_asset(
+    state: AppState,
+    headers: HeaderMap,
+    owner: String,
+    name: String,
+    release_id: i64,
+    body: Body,
+    expected: Option<i64>,
+) -> axum::response::Response {
     let claims = match extract_claims(&headers, &state.jwt_secret) {
         Some(c) => c,
         None => {
@@ -645,6 +694,7 @@ pub async fn upload_asset(
         &content_type,
         user_id,
         &bytes,
+        expected,
     )
     .await
     {
@@ -697,6 +747,12 @@ fn hex_val(b: u8) -> Result<u8, ()> {
     }
 }
 
+#[derive(Deserialize)]
+pub struct AssetQuery {
+    #[serde(default)]
+    pub verify: bool,
+}
+
 /// GET /api/v1/repos/:owner/:name/releases/assets/:asset_id
 #[utoipa::path(
     get,
@@ -706,6 +762,7 @@ fn hex_val(b: u8) -> Result<u8, ()> {
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
         ("asset_id" = i64, Path, description = "asset_id"),
+        ("verify" = Option<bool>, Query, description = "Read and hash stored bytes without counting a download"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
@@ -715,12 +772,39 @@ fn hex_val(b: u8) -> Result<u8, ()> {
 pub async fn get_asset(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<AssetQuery>,
     Path((owner, name, asset_id)): Path<(String, String, i64)>,
 ) -> impl IntoResponse {
     let repo = match super::repo_access::require_read(&state, &headers, &owner, &name).await {
         Ok(repo) => repo,
         Err(e) => return e.into_response(),
     };
+
+    if query.verify {
+        use sha2::{Digest, Sha256};
+        return match rg_core::release::service::read_asset(
+            &state.db,
+            repo.id,
+            asset_id,
+            state.blob_storage.as_ref(),
+            &state.repo_root,
+            &owner,
+            &name,
+            false,
+        )
+        .await
+        {
+            Ok((asset, bytes)) => Json(serde_json::json!({
+                "id": asset.id,
+                "release_id": asset.release_id,
+                "filename": asset.filename,
+                "content_size": bytes.len(),
+                "content_sha256": hex::encode(Sha256::digest(&bytes)),
+            }))
+            .into_response(),
+            Err(e) => AppError::from(e).into_response(),
+        };
+    }
 
     match rg_core::release::service::get_asset(&state.db, repo.id, asset_id).await {
         Ok(asset) => (StatusCode::OK, Json(serde_json::json!(asset))).into_response(),
@@ -776,7 +860,7 @@ pub async fn download_asset(
         }
     }
 
-    match rg_core::release::service::download_asset(
+    match rg_core::release::service::read_asset(
         &state.db,
         repo.id,
         asset_id,
@@ -784,6 +868,7 @@ pub async fn download_asset(
         &state.repo_root,
         &owner,
         &name,
+        true,
     )
     .await
     {

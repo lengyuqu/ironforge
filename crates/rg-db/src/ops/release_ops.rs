@@ -79,7 +79,10 @@ pub async fn delete_by_id(db: &DatabaseConnection, id: i64) -> Result<()> {
 }
 
 /// Create a release asset.
-pub async fn create_asset(db: &DatabaseConnection, model: AssetActiveModel) -> Result<AssetModel> {
+pub async fn create_asset<C: ConnectionTrait>(
+    db: &C,
+    model: AssetActiveModel,
+) -> Result<AssetModel> {
     model.insert(db).await.context("db: create asset")
 }
 
@@ -102,7 +105,7 @@ pub async fn find_asset_by_id(db: &DatabaseConnection, id: i64) -> Result<Option
 }
 
 /// Delete an asset by ID.
-pub async fn delete_asset_by_id(db: &DatabaseConnection, id: i64) -> Result<()> {
+pub async fn delete_asset_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<()> {
     AssetEntity::delete_by_id(id)
         .exec(db)
         .await
@@ -110,21 +113,75 @@ pub async fn delete_asset_by_id(db: &DatabaseConnection, id: i64) -> Result<()> 
     Ok(())
 }
 
-/// Increment download count for an asset.
+/// Take a write lock before looking up a name. The first statement must be
+/// a write on SQLite. Different servers sharing a SQL database also serialize
+/// through the release row on PostgreSQL/MySQL.
+pub async fn lock_release(tx: &DatabaseTransaction, repo_id: i64, id: i64) -> Result<bool> {
+    ReleaseEntity::update_many()
+        .col_expr(
+            release::Column::Id,
+            sea_query::Expr::col(release::Column::Id),
+        )
+        .filter(release::Column::Id.eq(id))
+        .filter(release::Column::RepoId.eq(repo_id))
+        .exec(tx)
+        .await?;
+    // MySQL can report zero affected rows for an unchanged value.
+    Ok(ReleaseEntity::find_by_id(id)
+        .filter(release::Column::RepoId.eq(repo_id))
+        .one(tx)
+        .await?
+        .is_some())
+}
+
+pub async fn assets_named(
+    tx: &DatabaseTransaction,
+    release_id: i64,
+    filename: &str,
+) -> Result<Vec<AssetModel>> {
+    let rows = AssetEntity::find()
+        .filter(release_asset::Column::ReleaseId.eq(release_id))
+        .filter(release_asset::Column::Filename.eq(filename))
+        .all(tx)
+        .await?;
+    // MySQL collations may compare differently cased filenames as equal.
+    Ok(rows
+        .into_iter()
+        .filter(|a| a.filename == filename)
+        .collect())
+}
+
+pub async fn pin_recovered_key(
+    db: &DatabaseConnection,
+    asset: &AssetModel,
+    key: &str,
+) -> Result<()> {
+    let mut change = AssetEntity::update_many()
+        .col_expr(
+            release_asset::Column::StorageKey,
+            sea_query::Expr::value(key.to_owned()),
+        )
+        .filter(release_asset::Column::Id.eq(asset.id))
+        .filter(release_asset::Column::ReleaseId.eq(asset.release_id));
+    change = match &asset.storage_key {
+        Some(old) => change.filter(release_asset::Column::StorageKey.eq(old.as_str())),
+        None => change.filter(release_asset::Column::StorageKey.is_null()),
+    };
+    change.exec(db).await?;
+    Ok(())
+}
+
+/// Only successful content downloads count. Do not write stale metadata from
+/// a preceding read back over a concurrent update.
 pub async fn increment_download_count(db: &DatabaseConnection, id: i64) -> Result<()> {
-    let asset = AssetEntity::find_by_id(id)
-        .one(db)
+    AssetEntity::update_many()
+        .col_expr(
+            release_asset::Column::DownloadCount,
+            sea_query::Expr::col(release_asset::Column::DownloadCount).add(1),
+        )
+        .filter(release_asset::Column::Id.eq(id))
+        .exec(db)
         .await
-        .context("db: find asset for increment")?
-        .ok_or_else(|| anyhow::anyhow!("asset not found"))?;
-
-    let new_count = asset.download_count + 1;
-    let mut model: AssetActiveModel = asset.into();
-    model.download_count = Set(new_count);
-    model
-        .update(db)
-        .await
-        .context("db: update download count")?;
-
+        .context("db: increment download count")?;
     Ok(())
 }

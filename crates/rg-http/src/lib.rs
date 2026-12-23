@@ -1942,7 +1942,7 @@ fn build_routes(
         // Release Assets
         .route(
             "/repos/{owner}/{name}/releases/{release_id}/assets",
-            get(api::releases::list_assets).post(api::releases::upload_asset),
+            get(api::releases::list_assets).post(api::releases::upload_asset).put(api::releases::replace_asset),
         )
         .route(
             "/repos/{owner}/{name}/releases/assets/{asset_id}",
