@@ -626,6 +626,26 @@ pub async fn delete_version(
 }
 
 /// PATCH /api/v1/repos/:owner/:name/packages/:type/:pkg/:ver/yank
+#[utoipa::path(
+    patch,
+    path = "/repos/{owner}/{name}/packages/{pkg_type}/{pkg_name}/{version}/yank",
+    tag = "Packages",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "repository"),
+        ("pkg_type" = String, Path, description = "package type supporting yank"),
+        ("pkg_name" = String, Path, description = "package name"),
+        ("version" = String, Path, description = "package version"),
+    ),
+    request_body = YankRequest,
+    responses(
+        (status = 200, description = "Yank state updated", body = serde_json::Value),
+        (status = 400, description = "Package type does not support yanking"),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Write access required"),
+        (status = 500, description = "Update failed"),
+    )
+)]
 pub async fn yank_version(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,

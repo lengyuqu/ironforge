@@ -30,6 +30,7 @@ pub struct PaginatedRepoResponse {
         // Users
         crate::api::users::register,
         crate::api::users::login,
+        crate::api::users::logout,
         crate::api::device::start,
         crate::api::device::confirm,
         crate::api::device::exchange,
@@ -462,6 +463,7 @@ pub struct PaginatedRepoResponse {
         crate::api::packages::list_versions,
         crate::api::packages::get_version,
         crate::api::packages::delete_version,
+        crate::api::packages::yank_version,
         // Imports
         crate::api::imports::start_import,
         crate::api::imports::list_imports,
@@ -565,6 +567,7 @@ pub struct PaginatedRepoResponse {
     ),
     components(
         schemas(
+            crate::api::packages::YankRequest,
             crate::api::repos::UpdateRepoSettingsRequest,
             crate::api::repo_refs::CreateReferenceRequest,
             crate::api::repo_refs::RenameBranchRequest,

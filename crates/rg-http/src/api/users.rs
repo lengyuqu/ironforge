@@ -373,6 +373,14 @@ pub async fn login(
 /// The frontend calls this on logout to invalidate the cookie.
 /// The JWT itself remains valid until expiry (stateless JWT), but the
 /// browser will no longer send it.
+#[utoipa::path(
+    post,
+    path = "/users/logout",
+    tag = "Users",
+    responses(
+        (status = 200, description = "Clear the browser session cookie", body = serde_json::Value),
+    )
+)]
 pub async fn logout(headers: HeaderMap) -> impl IntoResponse {
     let is_https = is_https_request(&headers);
     let cookie = build_clear_cookie(is_https);
