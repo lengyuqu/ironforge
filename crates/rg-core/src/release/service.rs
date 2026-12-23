@@ -2,14 +2,14 @@
 
 use chrono::Utc;
 use sea_orm::{ActiveValue::Set, DatabaseConnection, TransactionTrait};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use crate::error::{CoreContext, CoreError, CoreResult};
 
 use crate::repo::refs::resolve_ref_commit;
 use rg_db::{
     entities::release::{ActiveModel as ReleaseActiveModel, Model as Release},
-    entities::release_asset::{ActiveModel as AssetActiveModel, Model as Asset},
+    entities::release_asset::Model as Asset,
 };
 
 /// Create a new release with the historical semantics: a target that cannot
@@ -269,105 +269,7 @@ pub async fn delete_release(db: &DatabaseConnection, repo_id: i64, id: i64) -> C
     Ok(())
 }
 
-/// Upload a release asset to a release of `repo_id` (saves the file and
-/// creates the DB record). The blob key carries the route's owner and name,
-/// so the release has to be that repository's.
-#[allow(clippy::too_many_arguments)]
-pub async fn upload_asset(
-    db: &DatabaseConnection,
-    repo_id: i64,
-    release_id: i64,
-    storage: &dyn crate::blob_storage::BlobStorage,
-    repo_root: &Path,
-    owner: &str,
-    repo_name: &str,
-    filename: &str,
-    size: i64,
-    content_type: &str,
-    uploader_id: i64,
-    data: &[u8],
-) -> CoreResult<Asset> {
-    let _release = release_in_repo(db, repo_id, release_id).await?;
-
-    // Record the integrity digest before persisting the row so the DB record
-    // and the stored blob always agree. Exposed to clients on download as
-    // `x-checksum-sha256`.
-    let sha256 = {
-        use sha2::Digest;
-        let mut hasher = sha2::Sha256::new();
-        hasher.update(data);
-        hex::encode(hasher.finalize())
-    };
-
-    // Create DB record first to get asset ID
-    let model = AssetActiveModel {
-        release_id: Set(release_id),
-        filename: Set(filename.to_string()),
-        size: Set(size),
-        content_type: Set(content_type.to_string()),
-        download_count: Set(0),
-        uploader_id: Set(uploader_id),
-        created_at: Set(Utc::now()),
-        sha256: Set(Some(sha256)),
-        ..Default::default()
-    };
-    let asset = rg_db::ops::release_ops::create_asset(db, model).await?;
-
-    let key = asset_blob_key(owner, repo_name, &asset)?;
-    if let Err(error) = storage.put(&key, data).await {
-        let _ = rg_db::ops::release_ops::delete_asset_by_id(db, asset.id).await;
-        return Err(blob_error(error, "failed to write release asset"));
-    }
-
-    // Keep the parameter during the compatibility window: old assets are read
-    // from this root, while all new writes use backend-neutral keys.
-    let _ = repo_root;
-
-    Ok(asset)
-}
-
-/// Download a release asset of `repo_id` (increments download count, returns
-/// the file bytes).
-pub async fn download_asset(
-    db: &DatabaseConnection,
-    repo_id: i64,
-    asset_id: i64,
-    storage: &dyn crate::blob_storage::BlobStorage,
-    repo_root: &Path,
-    owner: &str,
-    repo_name: &str,
-) -> CoreResult<(Asset, Vec<u8>)> {
-    let asset = asset_in_repo(db, repo_id, asset_id).await?;
-
-    // Increment download count
-    rg_db::ops::release_ops::increment_download_count(db, asset_id).await?;
-
-    let key = asset_blob_key(owner, repo_name, &asset)?;
-    let data = match storage.get(&key).await {
-        Ok(data) => data,
-        Err(crate::blob_storage::BlobStorageError::NotFound(_)) => {
-            let file_path = asset_file_path(repo_root, owner, repo_name, &asset);
-            match tokio::fs::read(&file_path).await {
-                Ok(data) => data,
-                // Neither the current backend nor the legacy location has the
-                // bytes: the asset's content is unavailable. Do not echo the
-                // storage path to the client.
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    tracing::warn!(
-                        asset_id,
-                        path = %file_path.display(),
-                        "release asset content missing from storage"
-                    );
-                    return Err(CoreError::not_found("asset content not found"));
-                }
-                Err(error) => return Err(error).context("failed to read legacy release asset"),
-            }
-        }
-        Err(error) => return Err(blob_error(error, "failed to read release asset")),
-    };
-
-    Ok((asset, data))
-}
+pub use super::assets::{delete_asset, read_asset, upload_asset};
 
 /// Get a release asset by ID, scoped to `repo_id` (without incrementing the
 /// download count).
@@ -383,83 +285,6 @@ pub async fn list_assets(
 ) -> CoreResult<Vec<Asset>> {
     release_in_repo(db, repo_id, release_id).await?;
     Ok(rg_db::ops::release_ops::list_assets(db, release_id).await?)
-}
-
-/// Delete a release asset of `repo_id` (removes the DB record and the file).
-pub async fn delete_asset(
-    db: &DatabaseConnection,
-    repo_id: i64,
-    asset_id: i64,
-    storage: &dyn crate::blob_storage::BlobStorage,
-    repo_root: &Path,
-    owner: &str,
-    repo_name: &str,
-) -> CoreResult<()> {
-    let asset = asset_in_repo(db, repo_id, asset_id).await?;
-
-    let key = asset_blob_key(owner, repo_name, &asset)?;
-    if let Err(error) = storage.delete(&key).await {
-        tracing::warn!(%key, %error, "failed to remove release asset blob");
-    }
-
-    // Remove file from disk (ignore errors if file doesn't exist)
-    let file_path = asset_file_path(repo_root, owner, repo_name, &asset);
-    if let Err(e) = tokio::fs::remove_file(&file_path).await {
-        tracing::warn!("Failed to remove asset file {}: {e}", file_path.display());
-    }
-
-    // Remove parent directory if empty
-    if let Some(parent) = file_path.parent() {
-        if let Err(e) = tokio::fs::remove_dir(parent).await {
-            tracing::warn!("Failed to remove asset directory {}: {e}", parent.display());
-        }
-    }
-
-    // Delete DB record
-    rg_db::ops::release_ops::delete_asset_by_id(db, asset_id).await?;
-
-    Ok(())
-}
-
-/// Get the storage directory for release assets.
-fn asset_storage_dir(repo_root: &Path, owner: &str, repo_name: &str) -> PathBuf {
-    repo_root.join(format!("{}/{}.releases/assets", owner, repo_name))
-}
-
-/// Get the file path for a specific asset.
-fn asset_file_path(repo_root: &Path, owner: &str, repo_name: &str, asset: &Asset) -> PathBuf {
-    asset_storage_dir(repo_root, owner, repo_name)
-        .join(asset.id.to_string())
-        .join(&asset.filename)
-}
-
-/// Classify a blob-storage failure: an invalid key is a caller mistake (for
-/// example an empty filename), everything else is an internal storage fault.
-fn blob_error(error: crate::blob_storage::BlobStorageError, context: &str) -> CoreError {
-    match error {
-        crate::blob_storage::BlobStorageError::InvalidKey(_) => {
-            CoreError::invalid_input("invalid release asset name")
-        }
-        other => CoreError::Internal(anyhow::Error::new(other).context(context.to_string())),
-    }
-}
-
-fn asset_blob_key(
-    owner: &str,
-    repo_name: &str,
-    asset: &Asset,
-) -> CoreResult<crate::blob_storage::BlobKey> {
-    let release_id = asset.release_id.to_string();
-    let asset_id = asset.id.to_string();
-    crate::blob_storage::BlobKey::from_segments([
-        "releases",
-        owner,
-        repo_name,
-        &release_id,
-        &asset_id,
-        &asset.filename,
-    ])
-    .map_err(|error| blob_error(error, "failed to build release asset key"))
 }
 
 // ─── Target resolution, tag source and generated notes ───────────────────

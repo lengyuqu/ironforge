@@ -495,3 +495,263 @@ async fn notes_follow_the_previous_release_commit_without_a_git_tag() {
         assert_eq!(data["commit_count"], count);
     }
 }
+
+#[tokio::test]
+async fn uploads_are_serialized_retries_are_idempotent_and_only_the_expected_id_is_replaced() {
+    let (base, _) = common::spawn_test_app_on_env_db().await;
+    let owner = register(&base, "assetwriter").await;
+    create_repo(&base, &owner, "demo", true).await;
+    let (code, r) = create_release(
+        &base,
+        &owner,
+        "assetwriter",
+        "demo",
+        json!({"tag_name":"v1","title":"demo"}),
+    )
+    .await;
+    assert_eq!(code, 201);
+    let client = Client::new();
+    let root = format!("{base}/api/v1/repos/assetwriter/demo/releases");
+    let url = format!("{root}/{}/assets", r["id"]);
+    let put = |body: &'static str, expected: Option<i64>| {
+        let req = match expected {
+            None => client.post(&url),
+            Some(id) => client
+                .put(&url)
+                .header("x-expected-asset-id", id.to_string()),
+        };
+        req.bearer_auth(&owner)
+            .header("x-asset-filename", "demo.bin")
+            .body(body)
+            .send()
+    };
+    let (a, b) = tokio::join!(put("old", None), put("old", None));
+    let a = a
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let b = b
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(a["id"], b["id"]);
+    assert!(a.get("storage_key").is_none() && a.get("name_key").is_none());
+    let id = a["id"].as_i64().unwrap();
+    assert_eq!(put("other", None).await.unwrap().status(), 409);
+    assert_eq!(put("other", Some(0)).await.unwrap().status(), 409);
+    let get = |path: String| client.get(path).bearer_auth(&owner).send();
+    let verify = get(format!("{root}/assets/{id}?verify=true"))
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(verify["content_sha256"], a["sha256"]);
+    assert_eq!(verify["content_size"], 3);
+    assert_eq!(
+        get(format!("{root}/assets/{id}"))
+            .await
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap()["download_count"],
+        0
+    );
+    assert_eq!(
+        client
+            .get(format!("{root}/assets/{id}?verify=true"))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        401
+    );
+    let (left, right) = tokio::join!(put("a", Some(id)), put("b", Some(id)));
+    let mut responses = [left.unwrap(), right.unwrap()];
+    responses.sort_by_key(|r| r.status());
+    let [success, stale] = responses;
+    assert_eq!(success.status(), 201);
+    assert_eq!(stale.status(), 409);
+    let current = success.json::<Value>().await.unwrap();
+    assert_ne!(current["id"], id);
+    let assets = get(url.clone())
+        .await
+        .unwrap()
+        .json::<Vec<Value>>()
+        .await
+        .unwrap();
+    assert_eq!(assets, vec![current.clone()]);
+    assert_eq!(
+        get(format!("{root}/assets/{id}/download"))
+            .await
+            .unwrap()
+            .status(),
+        404
+    );
+    let body = get(format!("{root}/assets/{}/download", current["id"]))
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(matches!(body.as_str(), "a" | "b"));
+    assert_eq!(
+        client
+            .put(&url)
+            .bearer_auth(&owner)
+            .header("x-asset-filename", "demo.bin")
+            .body("blocked")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(
+        get(url).await.unwrap().json::<Value>().await.unwrap()[0]["download_count"],
+        1
+    );
+}
+
+#[tokio::test]
+async fn asset_bytes_follow_rename_transfer_and_name_reuse_and_recover_old_locations() {
+    use sea_orm::{ActiveModelTrait, IntoActiveModel, Set};
+    let (base, db, root) = common::spawn_test_app_with_root().await;
+    let token = register(&base, "relmove").await;
+    create_repo(&base, &token, "before", true).await;
+    let client = Client::new();
+    let api = format!("{base}/api/v1");
+    let old = format!("{api}/repos/relmove/before");
+    let (status, release) = create_release(
+        &base,
+        &token,
+        "relmove",
+        "before",
+        json!({"tag_name":"v1","title":"fixture"}),
+    )
+    .await;
+    assert_eq!(status, 201);
+    let rid = release["id"].as_i64().unwrap();
+    let mut ids = Vec::new();
+    for name in ["new", "legacy", "moved", "no-digest"] {
+        let metadata = client
+            .post(format!("{old}/releases/{rid}/assets"))
+            .bearer_auth(&token)
+            .header("x-asset-filename", name)
+            .body(name)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json::<Value>()
+            .await
+            .unwrap();
+        let id = metadata["id"].as_i64().unwrap();
+        ids.push(id);
+        if name == "new" {
+            continue;
+        }
+        let row = rg_db::ops::release_ops::find_asset_by_id(&db, id)
+            .await
+            .unwrap()
+            .unwrap();
+        let namespace = if name == "legacy" {
+            "before"
+        } else {
+            "earlier"
+        };
+        let loc = root.join(format!("releases/relmove/{namespace}/{rid}/{id}/{name}"));
+        std::fs::create_dir_all(loc.parent().unwrap()).unwrap();
+        std::fs::rename(root.join(row.storage_key.as_ref().unwrap()), &loc).unwrap();
+        let mut model = row.into_active_model();
+        model.storage_key = Set(Some("legacy/relmove/before".into()));
+        if name == "no-digest" {
+            model.sha256 = Set(None);
+        }
+        model.update(&db).await.unwrap();
+    }
+    let info = client
+        .get(&old)
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    client
+        .post(format!("{old}/rename"))
+        .bearer_auth(&token)
+        .json(&json!({"new_name":"after","expected_version":info["settings_version"]}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    create_repo(&base, &token, "before", true).await;
+    let download = |repo: &str, id: i64| {
+        client
+            .get(format!("{repo}/releases/assets/{id}/download"))
+            .bearer_auth(&token)
+            .send()
+    };
+    assert_eq!(download(&old, ids[0]).await.unwrap().status(), 404);
+    let renamed = format!("{api}/repos/relmove/after");
+    assert_eq!(
+        download(&renamed, ids[0])
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap(),
+        "new"
+    );
+    client
+        .post(format!("{api}/orgs"))
+        .bearer_auth(&token)
+        .json(&json!({"name":"movegroup"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    client
+        .post(format!("{renamed}/transfer"))
+        .bearer_auth(&token)
+        .json(&json!({"new_owner":"movegroup"}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let moved = format!("{api}/repos/movegroup/after");
+    for (id, expected) in ids.iter().zip(["new", "legacy", "moved"]) {
+        let response = download(&moved, *id).await.unwrap();
+        assert_eq!(response.status(), 200);
+        assert_eq!(response.text().await.unwrap(), expected);
+    }
+    let repaired = rg_db::ops::release_ops::find_asset_by_id(&db, ids[2])
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        repaired.storage_key,
+        Some(format!("releases/relmove/earlier/{rid}/{}/moved", ids[2]))
+    );
+    assert_eq!(download(&moved, ids[3]).await.unwrap().status(), 404);
+    let response = client
+        .delete(format!("{moved}/releases/assets/{}", ids[2]))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    assert!(!root.join(repaired.storage_key.unwrap()).exists());
+}

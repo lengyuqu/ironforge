@@ -988,3 +988,60 @@ async fn wiki_database_failure_is_sanitised_500() {
     let (st, body) = app.get(&format!("{w}/Home/history"), None).await;
     assert_sanitised_500(&app, st, &body);
 }
+
+#[tokio::test]
+async fn failed_asset_replacement_keeps_original_and_remote_verify_detects_storage_loss() {
+    let app = spawn().await;
+    let token = app.user("assetrollback").await;
+    app.init_repo(&token, "demo").await;
+    let r = "/repos/assetrollback/demo/releases";
+    let (_, body) = app
+        .post(r, &token, json!({"tag_name":"v1","title":"one"}))
+        .await;
+    let release = serde_json::from_str::<Value>(&body).unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    let url = app.url(&format!("{r}/{release}/assets"));
+    let asset = app
+        .client
+        .post(&url)
+        .bearer_auth(&token)
+        .header("x-asset-filename", "sample")
+        .body("original")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    let id = asset["id"].as_i64().unwrap();
+    let storage = app.repo_root.join("releases");
+    let saved = app.repo_root.join("preserved-objects");
+    std::fs::rename(&storage, &saved).unwrap();
+    let (status, body) = app
+        .get(&format!("{r}/assets/{id}?verify=true"), Some(&token))
+        .await;
+    assert_eq!(status, 404);
+    assert_no_internals(&app, &body);
+    std::fs::write(&storage, "blocked").unwrap();
+    let failed = app
+        .client
+        .put(&url)
+        .bearer_auth(&token)
+        .header("x-expected-asset-id", id.to_string())
+        .header("x-asset-filename", "sample")
+        .body("replacement")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(failed.status(), 500);
+    std::fs::remove_file(&storage).unwrap();
+    std::fs::rename(&saved, &storage).unwrap();
+    let (status, data) = app
+        .get(&format!("{r}/assets/{id}/download"), Some(&token))
+        .await;
+    assert_eq!(status, 200);
+    assert_eq!(data, "original");
+}

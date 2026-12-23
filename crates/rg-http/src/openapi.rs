@@ -359,6 +359,7 @@ pub struct PaginatedRepoResponse {
         crate::api::releases::delete_release,
         crate::api::releases::list_assets,
         crate::api::releases::upload_asset,
+        crate::api::releases::replace_asset,
         crate::api::releases::get_asset,
         crate::api::releases::download_asset,
         crate::api::releases::delete_asset,
