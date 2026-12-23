@@ -60,7 +60,7 @@ describe('RepoToolbar.svelte', () => {
     expect(item.className).toContain('dropdown-item');
     await fireEvent.click(item);
 
-    await waitFor(() => expect(onSelectBranch).toHaveBeenCalledWith('feature'));
+    await waitFor(() => expect(onSelectBranch).toHaveBeenCalledWith('refs/heads/feature'));
   });
 
   it('marks the current ref as active in the branch dropdown', async () => {

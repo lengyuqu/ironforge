@@ -14,16 +14,19 @@ const newReleasePage = readFileSync(newReleasePagePath, 'utf8');
 
 const failures = [];
 
-if (!/fn list_branch_names[\s\S]*?anyhow::Result<Vec<String>>/.test(backend)) {
+if (!mainClient.includes("from './repos'") || !/export\s*\{\s*repos\b/.test(mainClient)) {
+  failures.push('The public API client must re-export repos');
+}
+
+if (!/fn list_branch_names[\s\S]*?CoreResult<Vec<String>>/.test(backend)) {
   failures.push('Backend branch listing contract changed; update client normalization or this check');
 }
 
-if (!/fn list_tag_names[\s\S]*?anyhow::Result<Vec<String>>/.test(backend)) {
+if (!/fn list_tag_names[\s\S]*?CoreResult<Vec<String>>/.test(backend)) {
   failures.push('Backend tag listing contract changed; update client normalization or this check');
 }
 
 for (const [name, source] of [
-  ['client.svelte.ts', mainClient],
   ['repos.ts', splitClient],
 ]) {
   if (!/type BranchRefResponse\s*=\s*string\s*\|/.test(source)) {

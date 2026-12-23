@@ -54,7 +54,7 @@
             <div class="reference-label">{t('repo.browser.branches')}</div>
             {#each matchingBranches as b (b.name)}
               <button type="button" class="dropdown-item" class:active={!isTag && b.name === currentRefLabel}
-                onclick={() => selectBranch(b.name, close)}>
+                onclick={() => selectBranch(`refs/heads/${b.name}`, close)}>
                 {b.name} {b.is_default ? t('repo.browser.default_branch') : ''}
               </button>
             {/each}

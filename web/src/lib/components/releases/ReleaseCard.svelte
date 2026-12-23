@@ -3,11 +3,10 @@
   // actions. Delete confirmation and asset download are self-contained
   // (API + toast); edit/browse links are built from owner/repo.
   import { pipelines, releases } from '$lib/api/client.svelte';
-  import { withApiBase } from '$lib/api/_base.svelte';
   import { createT, formatDate } from '$lib/i18n';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
-  import { buildArchiveApiPath, buildTreeHref } from '$lib/utils/repoUrls';
+  import { buildTreeHref } from '$lib/utils/repoUrls';
   import { renderMarkdown } from '$lib/utils/markdown';
   import type { Pipeline, Release } from '$lib/types/entities';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
@@ -33,7 +32,19 @@
   let confirmDelete = $state(false);
   let deleting = $state(false);
   let downloadingAssetId = $state<number | null>(null);
-  let tagRef = $derived(`refs/tags/${release.tag_name}`);
+  let sourceRef = $derived(release.target_commitish || `refs/tags/${release.tag_name}`);
+  let downloadingSource = $state(false);
+
+  async function downloadSource(format: 'zip' | 'tar.gz') {
+    downloadingSource = true;
+    try {
+      await releases.downloadSource(owner, repo, release.id, format);
+    } catch (e) {
+      toast.error(toErrorMessage(e, t('releases.download_failed', 'Download failed')));
+    } finally {
+      downloadingSource = false;
+    }
+  }
   let permalink = $derived(
     !release.is_draft && !['.', '..'].includes(release.tag_name)
       ? `/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/tag/${encodeURIComponent(release.tag_name)}`
@@ -154,10 +165,10 @@
   {/if}
 
   <div class="release-actions">
-    <a href={buildTreeHref(owner, repo, tagRef, '')} class="action-link">{t('releases.browse_files')}</a>
+    <a href={buildTreeHref(owner, repo, sourceRef, '')} class="action-link">{t('releases.browse_files')}</a>
     {#if !release.is_draft}
-      <a href={withApiBase(buildArchiveApiPath(owner, repo, tagRef, 'zip'))} class="action-link">{t('releases.source_zip')}</a>
-      <a href={withApiBase(buildArchiveApiPath(owner, repo, tagRef, 'tar.gz'))} class="action-link">{t('releases.source_targz')}</a>
+      <button type="button" class="action-link" disabled={downloadingSource} onclick={() => downloadSource('zip')}>{t('releases.source_zip')}</button>
+      <button type="button" class="action-link" disabled={downloadingSource} onclick={() => downloadSource('tar.gz')}>{t('releases.source_targz')}</button>
       <button type="button" class="action-link" aria-expanded={showRuns} onclick={toggleRuns}>{t('releases.build_artifacts')}</button>
     {/if}
     {#if onChanged}

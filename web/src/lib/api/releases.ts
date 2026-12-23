@@ -53,6 +53,11 @@ export const releases = {
     request<ReleaseAsset>(`/repos/${owner}/${repo}/releases/assets/${assetId}`),
   assetDownloadUrl: (owner: string, repo: string, assetId: number) =>
     `${API_BASE}/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/assets/${assetId}/download`,
+  downloadSource: (owner: string, repo: string, id: number, format: 'zip' | 'tar.gz') =>
+    downloadApiFile(
+      `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/${id}/archive/source.${format}`,
+      `${repo}-${id}.${format}`,
+    ),
   downloadAsset: (owner: string, repo: string, assetId: number, filename: string) =>
     downloadApiFile(
       `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/releases/assets/${assetId}/download`,

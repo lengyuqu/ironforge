@@ -14,6 +14,12 @@
   const t = createT();
 
   let targetType = $state<'branch' | 'tag'>('tag');
+
+  function selectType(type: 'branch' | 'tag') {
+    if (type === targetType) return;
+    targetType = type;
+    value = '';
+  }
 </script>
 
 <div class="form-group">
@@ -23,7 +29,7 @@
       type="button"
       class="toggle-btn"
       class:active={targetType === 'tag'}
-      onclick={() => (targetType = 'tag')}
+      onclick={() => selectType('tag')}
     >
       {t('releases.target_tags')}
     </button>
@@ -31,7 +37,7 @@
       type="button"
       class="toggle-btn"
       class:active={targetType === 'branch'}
-      onclick={() => (targetType = 'branch')}
+      onclick={() => selectType('branch')}
     >
       {t('releases.target_branches')}
     </button>
@@ -41,12 +47,12 @@
     {#if targetType === 'tag'}
       <option value="">{t('releases.select_tag')}</option>
       {#each tags as tag}
-        <option value={tag}>{tag}</option>
+        <option value={`refs/tags/${tag}`}>{tag}</option>
       {/each}
     {:else}
       <option value="">{t('releases.select_branch')}</option>
       {#each branches as branch}
-        <option value={branch}>{branch}</option>
+        <option value={`refs/heads/${branch}`}>{branch}</option>
       {/each}
     {/if}
   </select>

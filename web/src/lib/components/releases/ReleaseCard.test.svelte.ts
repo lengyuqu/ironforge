@@ -9,8 +9,10 @@ vi.mock('$lib/i18n', () => ({
 
 const releasesDelete = vi.fn();
 const releasesDownloadAsset = vi.fn();
+const downloadSource = vi.fn();
 vi.mock('$lib/api/client.svelte', () => ({
   releases: {
+    downloadSource: (...a: unknown[]) => downloadSource(...a),
     delete: (...a: unknown[]) => releasesDelete(...a),
     downloadAsset: (...a: unknown[]) => releasesDownloadAsset(...a),
   },
@@ -83,10 +85,18 @@ describe('ReleaseCard.svelte', () => {
       'href',
       '/alice/demo/releases/edit/11'
     );
-    expect(screen.getByRole('link', { name: 'releases.source_zip' }).getAttribute('href'))
-      .toMatch(/\/archive\/refs%2Ftags%2Fv1\.2\.0\.zip$/);
-    expect(screen.getByRole('link', { name: 'releases.source_targz' }).getAttribute('href'))
-      .toMatch(/\/archive\/refs%2Ftags%2Fv1\.2\.0\.tar\.gz$/);
+  });
+
+  it('uses the stored release commit for browsing and the release id for both archives', async () => {
+    const sha = 'a'.repeat(40);
+    render(ReleaseCard, { owner: 'alice', repo: 'demo', release: { ...release, target_commitish: sha }, assets });
+    expect(screen.getByText('releases.browse_files').closest('a')).toHaveAttribute('href', `/alice/demo?ref=${sha}`);
+    for (const [key, format] of [['zip', 'zip'], ['targz', 'tar.gz']]) {
+      const button = screen.getByRole('button', { name: `releases.source_${key}` });
+      await fireEvent.click(button);
+      await waitFor(() => expect(downloadSource).toHaveBeenCalledWith('alice', 'demo', 11, format));
+      expect(button).toBeEnabled();
+    }
   });
 
   it('downloads assets through the API and toasts on failure', async () => {
