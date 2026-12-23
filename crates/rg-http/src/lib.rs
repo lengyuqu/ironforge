@@ -1559,6 +1559,10 @@ fn build_routes(
                 .delete(api::branch_protection::delete_protection),
         )
         .route(
+            "/repos/{owner}/{name}/protection/check",
+            get(api::protection_check::check_protection),
+        )
+        .route(
             "/repos/{owner}/{name}/tags/protection",
             get(api::tag_protection::list).post(api::tag_protection::create),
         )
@@ -3891,27 +3895,7 @@ fn tag_protection_rejected_refs(
     protections: Vec<rg_db::entities::protected_tag::Model>,
     actor_id: Option<i64>,
 ) -> Vec<(String, String)> {
-    protections
-        .into_iter()
-        .filter_map(|protection| {
-            let allowed = actor_id.is_some_and(|uid| {
-                protection
-                    .allowed_user_ids
-                    .as_deref()
-                    .and_then(|json| serde_json::from_str::<Vec<i64>>(json).ok())
-                    .is_some_and(|ids| ids.contains(&uid))
-            });
-            (!allowed).then(|| {
-                (
-                    format!("refs/tags/{}", protection.pattern),
-                    format!(
-                        "creation or update of protected tag pattern '{}' is not allowed",
-                        protection.pattern
-                    ),
-                )
-            })
-        })
-        .collect()
+    rg_core::branch_protection::service::tag_protection_rejected_refs(&protections, actor_id)
 }
 
 /// Post-push hook: trigger CI pipeline and webhook for push events.

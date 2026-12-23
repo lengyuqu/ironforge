@@ -4,6 +4,7 @@ use chrono::Utc;
 use sea_orm::{DatabaseConnection, Set};
 
 use rg_db::entities::protected_branch::{self, Model as ProtectedBranch};
+use rg_db::entities::protected_tag::Model as ProtectedTag;
 use rg_db::ops::protected_branch_ops;
 
 use crate::error::{CoreError, CoreResult};
@@ -317,6 +318,43 @@ pub fn signed_commit_required_patterns(rules: &[ProtectedBranch]) -> Vec<String>
         .iter()
         .filter(|rule| rule.require_signed_commits)
         .map(protection_ref_pattern)
+        .collect()
+}
+
+/// Whether `actor_id` is allowlisted to create or update tags matching
+/// `protection`. A malformed allowlist allows nobody (fail closed).
+pub fn is_tag_push_allowlisted(protection: &ProtectedTag, actor_id: Option<i64>) -> bool {
+    actor_id.is_some_and(|uid| {
+        protection
+            .allowed_user_ids
+            .as_deref()
+            .and_then(|json| serde_json::from_str::<Vec<i64>>(json).ok())
+            .is_some_and(|ids| ids.contains(&uid))
+    })
+}
+
+/// Rejections for tag creation or update by `actor_id`.
+///
+/// One `(ref_pattern, message)` entry per tag protection rule the actor is not
+/// allowlisted for. The receive-pack path and the read-only protection preflight
+/// both consume this function so a rule cannot mean one thing to a push and
+/// another to the preflight.
+pub fn tag_protection_rejected_refs(
+    protections: &[ProtectedTag],
+    actor_id: Option<i64>,
+) -> Vec<(String, String)> {
+    protections
+        .iter()
+        .filter(|protection| !is_tag_push_allowlisted(protection, actor_id))
+        .map(|protection| {
+            (
+                format!("refs/tags/{}", protection.pattern),
+                format!(
+                    "creation or update of protected tag pattern '{}' is not allowed",
+                    protection.pattern
+                ),
+            )
+        })
         .collect()
 }
 

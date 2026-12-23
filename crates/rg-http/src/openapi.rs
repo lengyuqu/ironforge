@@ -392,6 +392,7 @@ pub struct PaginatedRepoResponse {
         crate::api::branch_protection::get_protection,
         crate::api::branch_protection::update_protection,
         crate::api::branch_protection::delete_protection,
+        crate::api::protection_check::check_protection,
         crate::api::tag_protection::list,
         crate::api::tag_protection::create,
         crate::api::tag_protection::update,
