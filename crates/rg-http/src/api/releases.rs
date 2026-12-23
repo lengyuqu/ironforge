@@ -162,11 +162,11 @@ pub async fn create_release(
     }
 
     let repo_path = state.repo_root.join(format!("{}/{}.git", owner, name));
-    let explicit_target = body.target_commitish.is_some();
-    let target = body
-        .target_commitish
-        .clone()
-        .unwrap_or_else(|| repo.default_branch.clone());
+    use rg_core::release::service::TargetKind;
+    let (target, kind) = match body.target_commitish.as_deref() {
+        Some(target) => (target, TargetKind::Explicit),
+        None => (repo.default_branch.as_str(), TargetKind::DefaultBranch),
+    };
 
     match rg_core::release::service::create_release_with_target(
         &state.db,
@@ -175,11 +175,11 @@ pub async fn create_release(
         &body.tag_name,
         &body.title,
         body.body.as_deref(),
-        &target,
+        target,
         body.is_draft.unwrap_or(false),
         body.is_prerelease.unwrap_or(false),
         &repo_path,
-        explicit_target,
+        kind,
     )
     .await
     {

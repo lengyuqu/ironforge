@@ -18,6 +18,7 @@ use std::path::Path;
 use sea_orm::{ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter, QueryOrder};
 
 use crate::error::{CoreContext, CoreError, CoreResult};
+use crate::repo::refs::resolve_ref_commit;
 use rg_db::entities::release;
 
 const MAX_LISTED_COMMITS: usize = 500;
@@ -80,20 +81,14 @@ pub async fn generate_notes(
     // async workers.
     let repo_path = request.repo_path.to_path_buf();
     let tag_name = request.tag_name.to_string();
-    let default_branch = request.default_branch.to_string();
     let target = request
         .target_commitish
-        .unwrap_or(request.default_branch)
-        .to_string();
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("refs/heads/{}", request.default_branch));
     let previous_for_git = previous_tag.clone();
 
     let (body, commit_count, resolved_previous) = tokio::task::spawn_blocking(move || {
-        generate_in_repo(
-            &repo_path,
-            &target,
-            &default_branch,
-            previous_for_git.as_deref(),
-        )
+        generate_in_repo(&repo_path, &target, previous_for_git.as_deref())
     })
     .await
     .map_err(|error| CoreError::internal(format!("release notes task failed: {error}")))??;
@@ -135,25 +130,20 @@ async fn latest_published_release_tag(
 fn generate_in_repo(
     repo_path: &Path,
     target: &str,
-    default_branch: &str,
     previous_tag: Option<&str>,
 ) -> CoreResult<(String, usize, Option<String>)> {
     let repo = gix::open(repo_path)
         .map_err(|error| CoreError::internal(format!("failed to open repository: {error}")))?;
 
-    let target_id = resolve_target_commit(&repo, target, default_branch).ok_or_else(|| {
-        CoreError::invalid_input(format!(
+    let target_id = resolve_ref_commit(&repo, target).map_err(|error| match error {
+        CoreError::NotFound(_) => CoreError::invalid_input(format!(
             "target commitish '{target}' does not resolve to a commit"
-        ))
+        )),
+        other => other,
     })?;
-
-    let previous_id =
-        match previous_tag {
-            Some(tag) => Some(resolve_tag_commit(&repo, tag).ok_or_else(|| {
-                CoreError::NotFound(format!("tag '{tag}' not found in repository"))
-            })?),
-            None => None,
-        };
+    let previous_id = previous_tag
+        .map(|tag| resolve_ref_commit(&repo, &format!("refs/tags/{tag}")))
+        .transpose()?;
 
     let mut walk = repo.rev_walk([target_id]);
     if let Some(hidden) = previous_id {
@@ -254,33 +244,4 @@ fn generate_in_repo(
         ));
     }
     Ok((body.trim_end().to_string(), total, previous_name))
-}
-
-fn resolve_target_commit(
-    repo: &gix::Repository,
-    target: &str,
-    default_branch: &str,
-) -> Option<gix::ObjectId> {
-    let target = target.trim();
-    if target.is_empty() {
-        return resolve_commit(repo, &format!("refs/heads/{default_branch}"));
-    }
-    if target.len() == 40 && target.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return resolve_commit(repo, &format!("{target}^{{commit}}"));
-    }
-    if target.starts_with("refs/") {
-        return resolve_commit(repo, &format!("{target}^{{commit}}"));
-    }
-    resolve_commit(repo, &format!("refs/heads/{target}"))
-        .or_else(|| resolve_commit(repo, &format!("refs/tags/{target}")))
-        .or_else(|| resolve_commit(repo, &format!("{target}^{{commit}}")))
-}
-
-fn resolve_tag_commit(repo: &gix::Repository, tag: &str) -> Option<gix::ObjectId> {
-    let full = format!("refs/tags/{tag}");
-    resolve_commit(repo, &format!("{full}^{{commit}}"))
-}
-
-fn resolve_commit(repo: &gix::Repository, spec: &str) -> Option<gix::ObjectId> {
-    repo.rev_parse_single(spec).ok().map(|id| id.detach())
 }

@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 
 use crate::error::{CoreContext, CoreError, CoreResult};
 
+use crate::repo::refs::resolve_ref_commit;
 use rg_db::{
     entities::release::{ActiveModel as ReleaseActiveModel, Model as Release},
     entities::release_asset::{ActiveModel as AssetActiveModel, Model as Asset},
@@ -38,9 +39,18 @@ pub async fn create_release(
         is_draft,
         is_prerelease,
         repo_path,
-        false,
+        TargetKind::Imported,
     )
     .await
+}
+
+/// Only explicit user input requires a resolvable target. Imports and
+/// releases on an unborn default branch retain their historical text.
+#[derive(Debug, Clone, Copy)]
+pub enum TargetKind {
+    Imported,
+    DefaultBranch,
+    Explicit,
 }
 
 /// Create a new release, resolving `target_commitish` (a ref or commit SHA) to
@@ -60,7 +70,7 @@ pub async fn create_release_with_target(
     is_draft: bool,
     is_prerelease: bool,
     repo_path: &std::path::Path,
-    explicit_target: bool,
+    kind: TargetKind,
 ) -> CoreResult<Release> {
     // Validate inputs
     if tag_name.is_empty() {
@@ -81,22 +91,29 @@ pub async fn create_release_with_target(
         )));
     }
 
-    let repo = gix::open(repo_path).ok();
-    let stored_target = match repo
-        .as_ref()
-        .and_then(|repo| resolve_commit_object(repo, target_commitish))
-    {
-        Some(id) => id.to_string(),
-        None => {
-            if explicit_target {
-                return Err(CoreError::invalid_input(format!(
-                    "target '{}' does not resolve to a commit in this repository",
-                    target_commitish
-                )));
+    let target_ref = match kind {
+        TargetKind::DefaultBranch => format!("refs/heads/{target_commitish}"),
+        _ => target_commitish.to_owned(),
+    };
+    let stored_target = match gix::open(repo_path) {
+        Ok(repo) => match resolve_ref_commit(&repo, &target_ref) {
+            Ok(id) => id.to_string(),
+            Err(_) if matches!(kind, TargetKind::Imported) => target_commitish.to_owned(),
+            Err(CoreError::NotFound(_)) if matches!(kind, TargetKind::DefaultBranch) => {
+                target_commitish.to_owned()
             }
-            // An empty repository has no commit to resolve against; keep the
-            // historical storage of the requested branch name.
-            target_commitish.to_string()
+            Err(CoreError::NotFound(_)) => {
+                return Err(CoreError::invalid_input(format!(
+                    "target '{target_commitish}' does not resolve to a commit in this repository"
+                )))
+            }
+            Err(error) => return Err(error),
+        },
+        Err(_) if matches!(kind, TargetKind::Imported) => target_commitish.to_owned(),
+        Err(error) => {
+            return Err(CoreError::internal(format!(
+                "failed to open repository: {error}"
+            )))
         }
     };
 
@@ -447,30 +464,6 @@ fn asset_blob_key(
 
 // ─── Target resolution, tag source and generated notes ───────────────────
 
-fn resolve_commit_object(repo: &gix::Repository, spec: &str) -> Option<gix::ObjectId> {
-    if spec.is_empty() {
-        return None;
-    }
-    let mut candidates = vec![spec.to_string()];
-    if !spec.starts_with("refs/") {
-        candidates.push(format!("refs/heads/{spec}"));
-        candidates.push(format!("refs/tags/{spec}"));
-    }
-    for candidate in candidates {
-        let Ok(id) = repo.rev_parse_single(candidate.as_str()) else {
-            continue;
-        };
-        let Ok(object) = repo.find_object(id) else {
-            continue;
-        };
-        let Ok(commit) = object.peel_to_commit() else {
-            continue;
-        };
-        return Some(commit.id);
-    }
-    None
-}
-
 fn message_after_headers(raw: &[u8]) -> String {
     let text = String::from_utf8_lossy(raw);
     match text.split_once("\n\n") {
@@ -483,14 +476,7 @@ fn message_after_headers(raw: &[u8]) -> String {
 pub fn resolve_release_target(repo_path: &Path, target: &str) -> CoreResult<String> {
     let repo = gix::open(repo_path)
         .map_err(|e| CoreError::internal(format!("failed to open repository: {e}")))?;
-    resolve_commit_object(&repo, target)
-        .map(|id| id.to_string())
-        .ok_or_else(|| {
-            CoreError::not_found(format!(
-                "release target '{}' does not resolve to a commit",
-                target
-            ))
-        })
+    resolve_ref_commit(&repo, target).map(|id| id.to_string())
 }
 
 /// Inspect one tag: whether it is annotated, the commit it peels to, and the
@@ -502,9 +488,13 @@ pub fn tag_source(repo_path: &Path, tag: &str) -> CoreResult<serde_json::Value> 
     let repo = gix::open(repo_path)
         .map_err(|e| CoreError::internal(format!("failed to open repository: {e}")))?;
     let full = format!("refs/tags/{tag}");
+    let missing = || CoreError::not_found(format!("tag '{tag}' not found in repository"));
+    let name = gix::refs::FullName::try_from(full.as_str()).map_err(|_| missing())?;
     let id = repo
-        .rev_parse_single(full.as_str())
-        .map_err(|_| CoreError::not_found(format!("tag '{}' not found in repository", tag)))?;
+        .try_find_reference(name.as_ref())
+        .map_err(|error| CoreError::internal(format!("failed to read tag reference: {error}")))?
+        .and_then(|reference| reference.try_id().map(|id| id.detach()))
+        .ok_or_else(missing)?;
     let object = repo
         .find_object(id)
         .map_err(|e| CoreError::internal(format!("failed to read tag object: {e}")))?;

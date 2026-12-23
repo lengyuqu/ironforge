@@ -363,3 +363,84 @@ async fn release_archive_is_built_from_the_resolved_target_commit() {
         .unwrap();
     assert_eq!(bad.status(), 400);
 }
+
+#[tokio::test]
+async fn ambiguous_release_target_needs_a_namespace_and_tag_lookup_is_literal() {
+    let base = spawn_test_app().await;
+    let owner = register(&base, "release-refs").await;
+    create_repo(&base, &owner, "demo", false).await;
+    let repo = format!("{base}/api/v1/repos/release-refs/demo");
+    let tag = add_file(&base, &owner, "release-refs", "demo", "tag.txt", "tag").await;
+    let branch = add_file(
+        &base,
+        &owner,
+        "release-refs",
+        "demo",
+        "branch.txt",
+        "branch",
+    )
+    .await;
+    let client = Client::new();
+    let response = client
+        .post(format!("{repo}/refs/tags"))
+        .bearer_auth(&owner)
+        .json(&json!({"name":"main","source":tag}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 201);
+    let (code, _) = create_release(
+        &base,
+        &owner,
+        "release-refs",
+        "demo",
+        json!({"tag_name":"ambiguous","title":"release","target_commitish":"main"}),
+    )
+    .await;
+    assert_eq!(code, 400);
+    for (target, previous, status) in [
+        (Some("main"), None, 400),
+        (None, Some("main~1"), 404),
+        (None, Some("main"), 200),
+    ] {
+        let response = client
+            .post(format!("{repo}/releases/generate-notes"))
+            .bearer_auth(&owner)
+            .json(&json!({
+                "tag_name": "preview",
+                "target_commitish": target,
+                "previous_tag_name": previous
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), status);
+        if status == 200 {
+            assert_eq!(response.json::<Value>().await.unwrap()["commit_count"], 1);
+        }
+    }
+    for (name, target, expected) in [
+        ("by-branch", Some("refs/heads/main"), &branch),
+        ("by-tag", Some("refs/tags/main"), &tag),
+        ("default", None, &branch),
+    ] {
+        let (code, body) = create_release(
+            &base,
+            &owner,
+            "release-refs",
+            "demo",
+            json!({"tag_name":name,"title":name,"target_commitish":target}),
+        )
+        .await;
+        assert_eq!(code, 201, "{body}");
+        assert_eq!(body["target_commitish"], expected.as_str());
+    }
+    // A tag endpoint must not evaluate a revision expression as another tag.
+    let response = client
+        .get(format!("{repo}/git/tags/main~1"))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 404);
+}
