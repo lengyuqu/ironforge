@@ -143,3 +143,105 @@ pub async fn download_archive(
     )
         .into_response()
 }
+
+/// GET /api/v1/repos/{owner}/{name}/releases/{id}/archive/{archive}
+///
+/// Source archive for a release's resolved target commit. The response
+/// carries `x-commit-sha` with the exact commit the archive was built from.
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/releases/{id}/archive/{archive}",
+    tag = "Releases",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+        ("id" = i64, Path, description = "Release id"),
+        ("archive" = String, Path, description = "Archive filename (source.zip or source.tar.gz)"),
+    ),
+    responses(
+        (status = 200, description = "Archive binary stream", content_type = "application/zip"),
+        (status = 400, description = "Unsupported archive format"),
+        (status = 401, description = "Unauthorized"),
+        (status = 403, description = "Forbidden"),
+        (status = 404, description = "Release or target not found"),
+    ),
+)]
+pub async fn download_release_archive(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name, id, archive)): Path<(String, String, i64, String)>,
+) -> impl IntoResponse {
+    let ext = if archive.ends_with(".tar.gz") {
+        "tar.gz"
+    } else if archive.ends_with(".tgz") {
+        "tgz"
+    } else if archive.ends_with(".zip") {
+        "zip"
+    } else {
+        return AppError::bad_request("Unsupported format").into_response();
+    };
+    let repo = match super::repo_access::require_read(&state, &headers, &owner, &name).await {
+        Ok(repo) => repo,
+        Err(e) => return e.into_response(),
+    };
+    if let Err(e) = rg_core::platform::validate_repo_path(&owner) {
+        return AppError::bad_request(e.to_string()).into_response();
+    }
+    if let Err(e) = rg_core::platform::validate_repo_path(&name) {
+        return AppError::bad_request(e.to_string()).into_response();
+    }
+
+    let release = match rg_core::release::service::get_release(&state.db, repo.id, id).await {
+        Ok(release) => release,
+        Err(e) => return AppError::from(e).into_response(),
+    };
+    let repo_path = state.repo_root.join(format!("{}/{}.git", owner, name));
+    if !repo_path.exists() {
+        return AppError::not_found("repository data not found").into_response();
+    }
+    let commit_sha = match rg_core::release::service::resolve_release_target(
+        &repo_path,
+        &release.target_commitish,
+    ) {
+        Ok(sha) => sha,
+        Err(e) => return AppError::from(e).into_response(),
+    };
+    let format = match ext {
+        "zip" => rg_git::ops::ArchiveFormat::Zip,
+        _ => rg_git::ops::ArchiveFormat::TarGz,
+    };
+    let mime = match ext {
+        "zip" => "application/zip",
+        _ => "application/gzip",
+    };
+    let archive_sha = commit_sha.clone();
+    let repo_path_clone = repo_path.clone();
+    let output = match tokio::task::spawn_blocking(move || {
+        rg_git::ops::archive(&repo_path_clone, &archive_sha, format)
+    })
+    .await
+    {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) => return AppError::internal("failed to build release archive").into_response(),
+        Err(e) => return AppError::internal(e.to_string()).into_response(),
+    };
+
+    let short: String = commit_sha.chars().take(7).collect();
+    let filename = format!("{}-{}.{}", name, short, ext);
+    (
+        StatusCode::OK,
+        [
+            (header::CONTENT_TYPE, mime.to_string()),
+            (
+                header::CONTENT_DISPOSITION,
+                format!("attachment; filename=\"{}\"", filename),
+            ),
+            (
+                axum::http::HeaderName::from_static("x-commit-sha"),
+                commit_sha.clone(),
+            ),
+        ],
+        output,
+    )
+        .into_response()
+}

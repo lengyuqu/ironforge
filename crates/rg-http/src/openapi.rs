@@ -352,6 +352,8 @@ pub struct PaginatedRepoResponse {
         crate::api::releases::get_release,
         crate::api::releases::get_release_by_tag,
         crate::api::releases::generate_release_notes,
+        crate::api::releases::get_tag_source,
+        crate::api::archive::download_release_archive,
         crate::api::releases::update_release,
         crate::api::releases::delete_release,
         crate::api::releases::list_assets,

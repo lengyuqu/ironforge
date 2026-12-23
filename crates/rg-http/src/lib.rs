@@ -1931,6 +1931,14 @@ fn build_routes(
             "/repos/{owner}/{name}/releases/{id}/pipelines",
             get(api::ci::list_release_pipelines),
         )
+        .route(
+            "/repos/{owner}/{name}/releases/{id}/archive/{archive}",
+            get(api::archive::download_release_archive),
+        )
+        .route(
+            "/repos/{owner}/{name}/git/tags/{tag}",
+            get(api::releases::get_tag_source),
+        )
         // Release Assets
         .route(
             "/repos/{owner}/{name}/releases/{release_id}/assets",
