@@ -20,6 +20,12 @@ pub struct Model {
     /// `None` for assets uploaded before digests were recorded; clients should
     /// treat a missing digest as "unverifiable", not as a failure.
     pub sha256: Option<String>,
+    /// Immutable object key, or a frozen legacy namespace during upgrade.
+    #[serde(skip)]
+    pub storage_key: Option<String>,
+    /// Digest of the exact UTF-8 filename. Legacy duplicates may have no claim.
+    #[serde(skip)]
+    pub name_key: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]
