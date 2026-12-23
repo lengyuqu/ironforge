@@ -193,3 +193,14 @@ cargo test -p <crate>      # 单 crate
 | [PLANNING.md](PLANNING.md) / [TASKS.md](TASKS.md) | 多 Agent 任务协议（启用时读） |
 
 > 文档规则：不再保留带日期的快照、逐次核实记录和已完成任务的执行日志；这些内容留在 git 历史。文档只写**当前仍成立的事实**，并注明代码入口。
+
+<!-- cargoy:managed:start -->
+## Rust build workflow (cargoy)
+
+- Prefer `cargoy check` over raw `cargo check` after editing `.rs` files: it returns compact root-cause diagnostics (span labels with expected/found, caret + continuation lines, fix suggestions, downstream cascades folded into the root cause) and hides warnings while errors remain.
+- Use `cargoy clippy --all-targets` and `cargoy test` (add `--no-run` for compile-only) for the same treatment. Pass `--include-warnings` only after errors reach 0. `cargoy check --format json` emits `schema: "cargoy.check/1"`.
+- Trust the exit code and `ok` field: `FAIL` with `[cargo stderr]` means cargo itself failed (bad manifest, sccache wrapper refusal, build script) even when no compiler diagnostics were parsed.
+- Run `cargoy doctor` to audit effective Cargo config (global vs project sccache/incremental conflicts, linker/OS mismatch, shared `CARGO_TARGET_DIR`). Apply its fix hint, e.g. `cargoy init --profile local-fast --write` (single repo) or `cargoy init --profile multi-worktree --write` (parallel git worktrees with sccache).
+- Never share one `CARGO_TARGET_DIR` across parallel worktree agents; keep per-worktree `target/` and run `cargoy gc --apply` to reclaim stale secondary worktree targets.
+- Full workflow: https://github.com/lengyuqu/cargoy/blob/main/SKILL.md
+<!-- cargoy:managed:end -->
