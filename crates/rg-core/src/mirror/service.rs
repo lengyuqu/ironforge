@@ -808,6 +808,9 @@ mod tests {
             &["push", &path_str, "main", "v1", "main:refs/heads/feat"],
             &work,
         );
+        // Pushing main does not change the bare upstream's symbolic HEAD.
+        // Make the advertised default independent of init.defaultBranch.
+        git(&["symbolic-ref", "HEAD", "refs/heads/main"], path);
         std::fs::remove_dir_all(&work).ok();
     }
 
@@ -887,8 +890,10 @@ mod tests {
         let target_str = target.to_string_lossy().to_string();
         git(&["init", "--bare", &target_str], tmp.path());
 
+        git(&["symbolic-ref", "HEAD", "refs/heads/other"], &target);
         let default_branch = sync_repository_refs(&mirror, &target).expect("first sync");
         assert_eq!(default_branch.as_deref(), Some("main"));
+        assert_eq!(git(&["symbolic-ref", "HEAD"], &target), "refs/heads/main");
         assert_eq!(
             refs(&target),
             vec![
