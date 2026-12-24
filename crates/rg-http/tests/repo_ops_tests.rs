@@ -55,6 +55,15 @@ async fn fork_to_organization_checks_membership_and_keeps_bodyless_compat() {
     )
     .await;
 
+    let source = send_json(
+        Client::new()
+            .get(format!("{base}/api/v1/repos/fo-owner/upstream"))
+            .bearer_auth(&member),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(source["supports_org_fork"], true);
+
     // A member forks into the organization; the directory lands under the org.
     let forked = send_json(
         Client::new()
@@ -292,6 +301,21 @@ async fn stars_and_watches_are_idempotent_and_list_only_active_people() {
     )
     .await;
     assert_eq!(value["starred"], true);
+    // Two clients that observed an unstarred repository may both submit
+    // the desired state. Neither may undo the other's star.
+    let set = || {
+        send_json(
+            client
+                .put(format!(
+                    "{base}/api/v1/repos/sw-owner/swrepo/star?starred=true"
+                ))
+                .bearer_auth(&fan),
+            StatusCode::OK,
+        )
+    };
+    let (first, second) = tokio::join!(set(), set());
+    assert_eq!(first["starred"], true);
+    assert_eq!(second["starred"], true);
     let status = send_json(client.get(&api).bearer_auth(&fan), StatusCode::OK).await;
     assert_eq!(status["starred"], true);
     let list = send_json(

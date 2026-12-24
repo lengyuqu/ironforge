@@ -488,6 +488,9 @@ pub async fn get_pr(
             // Enrich fork PRs with the head repository's namespace/name so
             // clients can build the clone URL (the row only stores an id).
             let mut body = serde_json::json!(pr);
+            // Without an explicit capability, a client must not send a
+            // pinned request to a server that would ignore its SHA.
+            body["supports_expected_head_binding"] = serde_json::json!(true);
             if let Some(head_repo_id) = pr.head_repo_id {
                 match rg_core::repo::service::repo_owner_and_name_by_id(&state.db, head_repo_id)
                     .await

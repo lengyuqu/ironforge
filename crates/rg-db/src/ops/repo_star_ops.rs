@@ -48,29 +48,29 @@ pub async fn set_star(
     repo_id: i64,
     starred: bool,
 ) -> Result<bool> {
-    let existing = RepoStarEntity::find()
-        .filter(repo_star::Column::UserId.eq(user_id))
-        .filter(repo_star::Column::RepoId.eq(repo_id))
-        .one(db)
-        .await
-        .context("db: check existing star")?;
-    match (existing, starred) {
-        (Some(existing), false) => {
-            RepoStarEntity::delete_by_id(existing.id)
-                .exec(db)
-                .await
-                .context("db: delete star")?;
+    if starred {
+        // Rely on the unique (user_id, repo_id) index rather than racing
+        // between a read and an insert. Only accept an actual duplicate.
+        let model = ActiveModel {
+            user_id: Set(user_id),
+            repo_id: Set(repo_id),
+            created_at: Set(chrono::Utc::now()),
+            ..Default::default()
+        };
+        if let Err(error) = model.insert(db).await {
+            if !matches!(error.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)))
+                || !is_starred(db, user_id, repo_id).await?
+            {
+                return Err(error).context("db: insert star");
+            }
         }
-        (None, true) => {
-            let model = ActiveModel {
-                user_id: Set(user_id),
-                repo_id: Set(repo_id),
-                created_at: Set(chrono::Utc::now()),
-                ..Default::default()
-            };
-            model.insert(db).await.context("db: insert star")?;
-        }
-        _ => {}
+    } else {
+        RepoStarEntity::delete_many()
+            .filter(repo_star::Column::UserId.eq(user_id))
+            .filter(repo_star::Column::RepoId.eq(repo_id))
+            .exec(db)
+            .await
+            .context("db: delete star")?;
     }
     Ok(starred)
 }

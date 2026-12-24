@@ -134,6 +134,8 @@ pub struct RepoResponse {
     /// The current viewer's repository write grant. Branch rules are evaluated on each write.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewer_can_write: Option<bool>,
+    /// Set on repository detail responses that support targeted organization forks.
+    pub supports_org_fork: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -487,6 +489,7 @@ pub async fn get_repo(
                 });
             let mut response = repo_with_settings_version(&repo);
             response["viewer_can_write"] = serde_json::json!(can_write);
+            response["supports_org_fork"] = serde_json::json!(true);
             (
                 [(header::CACHE_CONTROL, "private, no-store")],
                 Json(response),
@@ -868,6 +871,12 @@ pub struct WatchRequest {
     pub state: String,
 }
 
+#[derive(Deserialize)]
+pub struct StarQuery {
+    /// Omission keeps the toggle semantics used by the existing web client.
+    pub starred: Option<bool>,
+}
+
 /// PUT /api/v1/repos/:owner/:name/star
 #[utoipa::path(
     put,
@@ -876,6 +885,7 @@ pub struct WatchRequest {
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("starred" = Option<bool>, Query, description = "Set a specific state. Omit to toggle."),
     ),
     responses(
         (status = 200, description = "Updated", body = serde_json::Value),
@@ -885,6 +895,7 @@ pub struct WatchRequest {
 pub async fn star_repo(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<StarQuery>,
     Path((owner, name)): Path<(String, String)>,
 ) -> impl IntoResponse {
     let (repo, user_id) = match require_authenticated_read(&state, &headers, &owner, &name).await {
@@ -892,7 +903,13 @@ pub async fn star_repo(
         Err(e) => return e.into_response(),
     };
 
-    match rg_core::repo::service::toggle_star(&state.db, user_id, repo.id).await {
+    let result = match query.starred {
+        Some(desired) => {
+            rg_core::repo::service::set_star(&state.db, user_id, repo.id, desired).await
+        }
+        None => rg_core::repo::service::toggle_star(&state.db, user_id, repo.id).await,
+    };
+    match result {
         Ok(starred) => (
             StatusCode::OK,
             Json(serde_json::json!({ "starred": starred })),
