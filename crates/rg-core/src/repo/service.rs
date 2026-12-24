@@ -1024,6 +1024,18 @@ pub async fn toggle_star(db: &DatabaseConnection, user_id: i64, repo_id: i64) ->
     Ok(starred)
 }
 
+/// Set (or clear) a user's star idempotently and refresh the cached count.
+pub async fn set_star(
+    db: &DatabaseConnection,
+    user_id: i64,
+    repo_id: i64,
+    starred: bool,
+) -> CoreResult<bool> {
+    let starred = rg_db::ops::repo_star_ops::set_star(db, user_id, repo_id, starred).await?;
+    rg_db::ops::repo_ops::update_stars_count(db, repo_id).await?;
+    Ok(starred)
+}
+
 /// Check if user has starred a repo.
 pub async fn is_starred(db: &DatabaseConnection, user_id: i64, repo_id: i64) -> CoreResult<bool> {
     Ok(rg_db::ops::repo_star_ops::is_starred(db, user_id, repo_id).await?)
@@ -1411,12 +1423,34 @@ fn copy_repository_contents(
     Ok(())
 }
 
+/// Whether a fork target name is already used in the destination namespace.
+async fn fork_target_exists(
+    db: &DatabaseConnection,
+    user_id: i64,
+    org_id: Option<i64>,
+    repo_name: &str,
+) -> CoreResult<bool> {
+    match org_id {
+        Some(org_id) => Ok(repo_ops::find_by_org_and_name(db, org_id, repo_name)
+            .await?
+            .is_some()),
+        None => Ok(repo_ops::find_by_owner_and_name(db, user_id, repo_name)
+            .await?
+            .is_some()),
+    }
+}
+
 /// Fork a repository. Returns the forked repo.
+///
+/// A fork normally lands in the caller's personal namespace. Passing
+/// `target_org` puts it in that organization instead; the caller must be a
+/// member of it, the same bar as creating a repository there directly.
 pub async fn fork_repo(
     db: &DatabaseConnection,
     user_id: i64,
     owner: &str,
     repo_name: &str,
+    target_org: Option<&str>,
     repo_root: &std::path::Path,
 ) -> CoreResult<rg_db::entities::repository::Model> {
     let source_repo = find_repo_by_owner_name(db, owner, repo_name)
@@ -1430,14 +1464,30 @@ pub async fn fork_repo(
     // Agents own nothing, forks included.
     let forker = crate::agent::ensure_human(db, user_id).await?;
 
-    if repo_ops::find_by_owner_and_name(db, user_id, repo_name)
-        .await?
-        .is_some()
-    {
-        return Err(CoreError::conflict(format!(
-            "repository '{}' already exists in your account",
+    let (target_org_id, target_namespace) = match target_org {
+        Some(org_name) => {
+            let org = rg_db::ops::org_ops::get_org_by_name(db, org_name)
+                .await?
+                .ok_or_else(|| CoreError::not_found("organization not found"))?;
+            if !rg_db::ops::org_ops::is_org_member(db, org.id, user_id).await? {
+                return Err(CoreError::forbidden(
+                    "you are not a member of this organization",
+                ));
+            }
+            (Some(org.id), org.name)
+        }
+        None => (None, forker.username.clone()),
+    };
+
+    let conflict_message = match target_org {
+        Some(org) => format!(
+            "repository '{}' already exists in organization '{org}'",
             repo_name
-        )));
+        ),
+        None => format!("repository '{}' already exists in your account", repo_name),
+    };
+    if fork_target_exists(db, user_id, target_org_id, repo_name).await? {
+        return Err(CoreError::conflict(conflict_message));
     }
 
     // Same serialization as create/delete/transfer: the leftover check and the
@@ -1445,27 +1495,21 @@ pub async fn fork_repo(
     // just created. (Held for the whole fork, so a very large fork delays other
     // repository create/delete calls on this instance.)
     let _lifecycle = lifecycle_lock().lock().await;
-    if repo_ops::find_by_owner_and_name(db, user_id, repo_name)
-        .await?
-        .is_some()
-    {
-        return Err(CoreError::conflict(format!(
-            "repository '{}' already exists in your account",
-            repo_name
-        )));
+    if fork_target_exists(db, user_id, target_org_id, repo_name).await? {
+        return Err(CoreError::conflict(conflict_message));
     }
 
     let source_path = repo_root.join(format!("{}/{}.git", owner, repo_name));
-    let target_path = repo_root.join(format!("{}/{}.git", forker.username, repo_name));
+    let target_path = repo_root.join(format!("{}/{}.git", target_namespace, repo_name));
     // A directory left by a delete from before tombstones existed would make
     // `gix::create` refuse the fork; move it aside (never delete it).
     quarantine_leftover_dir(
         db,
         &target_path,
         repo_root,
-        &forker.username,
+        &target_namespace,
         user_id,
-        None,
+        target_org_id,
         repo_name,
     )
     .await?;
@@ -1507,8 +1551,11 @@ pub async fn fork_repo(
         fork_id: Set(None),
         stars_count: Set(0),
         forks_count: Set(0),
-        org_id: Set(None),
+        org_id: Set(target_org_id),
         origin_repo_id: Set(Some(source_repo.id)),
+        topics: Set(source_repo.topics.clone()),
+        site: Set(source_repo.site.clone()),
+        license: Set(source_repo.license.clone()),
         created_at: Set(now),
         updated_at: Set(now),
         deleted_at: Set(None),
@@ -1529,7 +1576,7 @@ pub async fn fork_repo(
             }
             return Err(name_conflict_or_internal(
                 error,
-                format!("repository '{}' already exists in your account", repo_name),
+                conflict_message,
                 "failed to record fork in the database (disk cleaned up)",
             ));
         }
@@ -1593,7 +1640,8 @@ pub fn settings_version(repo: &rg_db::entities::repository::Model) -> String {
         repo.description,
         repo.is_private,
         repo.default_branch,
-        repo.archived
+        repo.archived,
+        repo.topics
     ]);
     hex::encode(Sha256::digest(value.to_string().as_bytes()))
 }

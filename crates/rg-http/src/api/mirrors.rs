@@ -32,6 +32,19 @@ pub struct CreateMirrorRequest {
     pub sync_interval_seconds: i64,
 }
 
+/// Public mirror representation: never echo the stored encrypted password.
+fn mirror_json(mirror: &rg_db::entities::mirror::Model) -> serde_json::Value {
+    let mut value = serde_json::json!(mirror);
+    if let Some(object) = value.as_object_mut() {
+        object.remove("password_encrypted");
+        object.insert(
+            "has_password".to_string(),
+            serde_json::json!(mirror.password_encrypted.is_some()),
+        );
+    }
+    value
+}
+
 fn default_interval() -> i64 {
     86400
 }
@@ -111,7 +124,7 @@ pub async fn create_mirror(
     )
     .await
     {
-        Ok(mirror) => (StatusCode::CREATED, Json(serde_json::json!(mirror))).into_response(),
+        Ok(mirror) => (StatusCode::CREATED, Json(mirror_json(&mirror))).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
 }
@@ -145,7 +158,7 @@ pub async fn get_mirror(
     };
 
     match rg_core::mirror::service::get_mirror(&state.db, repo.id).await {
-        Ok(Some(mirror)) => (StatusCode::OK, Json(serde_json::json!(mirror))).into_response(),
+        Ok(Some(mirror)) => (StatusCode::OK, Json(mirror_json(&mirror))).into_response(),
         Ok(None) => AppError::not_found("no mirror configured for this repository").into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
@@ -209,7 +222,7 @@ pub async fn update_mirror(
     )
     .await
     {
-        Ok(mirror) => (StatusCode::OK, Json(serde_json::json!(mirror))).into_response(),
+        Ok(mirror) => (StatusCode::OK, Json(mirror_json(&mirror))).into_response(),
         Err(e) => AppError::from(e).into_response(),
     }
 }

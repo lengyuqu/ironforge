@@ -157,25 +157,64 @@ fn object_id(value: &str) -> Option<ObjectId> {
     ObjectId::from_hex(value.as_bytes()).ok()
 }
 
+fn named_reference_commit(
+    repo: &gix::Repository,
+    full: &FullName,
+) -> Result<Option<ObjectId>, AppError> {
+    let mut reference = match repo
+        .try_find_reference(full.as_ref())
+        .map_err(|e| AppError::from(anyhow::Error::from(e)))?
+    {
+        Some(reference) => reference,
+        None => return Ok(None),
+    };
+    reference
+        .peel_to_commit()
+        .map(|commit| Ok(Some(commit.id)))
+        .map_err(|_| AppError::bad_request("source reference does not point to a commit"))?
+}
+
 fn find_commit(repo: &gix::Repository, source: &str) -> Result<ObjectId, AppError> {
+    // Explicit full references are looked up verbatim and never fall back to
+    // another namespace.
     for kind in [Kind::Branch, Kind::Tag] {
         if let Some(name) = source.strip_prefix(kind.prefix()) {
             let reference = kind.full_name(name)?;
-            let mut reference = repo
-                .try_find_reference(reference.as_ref())
-                .map_err(|e| AppError::from(anyhow::Error::from(e)))?
-                .ok_or_else(|| AppError::not_found("source reference not found"))?;
-            return reference
-                .peel_to_commit()
-                .map(|commit| commit.id)
-                .map_err(|_| AppError::bad_request("source reference does not point to a commit"));
+            return named_reference_commit(repo, &reference)?
+                .ok_or_else(|| AppError::not_found("source reference not found"));
         }
     }
-    let id = object_id(source)
-        .ok_or_else(|| AppError::bad_request("select a branch, tag, or full commit ID"))?;
-    repo.find_commit(id)
-        .map(|commit| commit.id)
-        .map_err(|_| AppError::not_found("source commit not found"))
+    // A full commit ID names the object itself, even if a ref happens to
+    // share its spelling.
+    if let Some(id) = object_id(source) {
+        return repo
+            .find_commit(id)
+            .map(|commit| commit.id)
+            .map_err(|_| AppError::not_found("source commit not found"));
+    }
+    // A short name may be a branch or a tag. Both are tried; when both point
+    // at different commits the caller must disambiguate with a full ref.
+    if source.is_empty() || source.chars().any(char::is_control) {
+        return Err(AppError::bad_request(
+            "select a branch, tag, or full commit ID",
+        ));
+    }
+    let branch = kind_full(Kind::Branch, source)?;
+    let tag = kind_full(Kind::Tag, source)?;
+    let branch_commit = named_reference_commit(repo, &branch)?;
+    let tag_commit = named_reference_commit(repo, &tag)?;
+    match (branch_commit, tag_commit) {
+        (Some(left), Some(right)) if left != right => Err(AppError::bad_request(
+            "source name is ambiguous: both a branch and a tag exist; pass refs/heads/... or refs/tags/...",
+        )),
+        (Some(id), _) | (None, Some(id)) => Ok(id),
+        (None, None) => Err(AppError::not_found("source reference not found")),
+    }
+}
+
+fn kind_full(kind: Kind, name: &str) -> Result<FullName, AppError> {
+    kind.full_name(name)
+        .map_err(|_| AppError::bad_request("select a branch, tag, or full commit ID"))
 }
 
 fn read_target(repo: &gix::Repository, name: &FullName) -> Result<Option<ObjectId>, AppError> {
