@@ -379,14 +379,13 @@ mod tests {
         crate::migrations::Migrator::up(&db, None).await.unwrap();
         let manager = SchemaManager::new(&db);
         assert!(manager.has_table(TABLE).await.unwrap());
-        crate::migrations::Migrator::down(&db, Some(1))
-            .await
-            .unwrap();
+        // Exercise this migration regardless of later registrations.
+        Migration.down(&manager).await.unwrap();
         assert!(
             !manager.has_table(TABLE).await.unwrap(),
             "down must drop the table on this backend too"
         );
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        Migration.up(&manager).await.unwrap();
         assert!(manager.has_table(TABLE).await.unwrap());
     }
 }

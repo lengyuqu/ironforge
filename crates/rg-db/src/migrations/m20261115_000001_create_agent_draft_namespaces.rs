@@ -406,16 +406,14 @@ mod tests {
             "the table must exist before the rollback"
         );
 
-        // This migration is registered last, so one step down is this one.
-        crate::migrations::Migrator::down(&db, Some(1))
-            .await
-            .unwrap();
+        // Exercise this migration regardless of later registrations.
+        Migration.down(&manager).await.unwrap();
         assert!(
             !manager.has_table(TABLE).await.unwrap(),
             "down must drop the table on this backend too"
         );
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        Migration.up(&manager).await.unwrap();
         assert!(
             manager.has_table(TABLE).await.unwrap(),
             "up must recreate the table after the rollback"
