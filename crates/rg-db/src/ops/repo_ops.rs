@@ -646,13 +646,16 @@ pub async fn list_forks(
 /// Server-side filters for repository listings. Applied in SQL before
 /// counting and pagination so a filtered list can never be a truncated
 /// page of unfiltered rows.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct RepoListFilter {
     /// `Some(true)` = private only, `Some(false)` = public only.
     pub is_private: Option<bool>,
     pub archived: Option<bool>,
     /// `Some(true)` = forks only, `Some(false)` = non-forks only.
     pub fork: Option<bool>,
+    /// Exact topic to match (case-insensitive), applied after the SQL filters
+    /// and before counting/pagination.
+    pub topic: Option<String>,
 }
 
 fn filtered_repo_query(
@@ -692,14 +695,42 @@ async fn paginate_filtered_repos(
     offset: u64,
     limit: u64,
     context: &'static str,
+    topic: Option<String>,
 ) -> Result<(Vec<Repo>, i64)> {
-    let total = base.clone().count(db).await.context(context)? as i64;
-    let repos = base
-        .offset(offset)
-        .limit(limit)
+    let Some(topic) = topic else {
+        let total = base.clone().count(db).await.context(context)? as i64;
+        let repos = base
+            .offset(offset)
+            .limit(limit)
+            .all(db)
+            .await
+            .context(context)?;
+        return Ok((repos, total));
+    };
+    // Topics are a JSON array in one text column shared by SQLite/PostgreSQL/
+    // MySQL, so exact matching is done on the parsed list. Other filters have
+    // already run in SQL; pagination and the total then follow the matched set.
+    let needle = topic.trim().to_ascii_lowercase();
+    let matching: Vec<Repo> = base
         .all(db)
         .await
-        .context(context)?;
+        .context(context)?
+        .into_iter()
+        .filter(|repo| {
+            repo.topics
+                .as_deref()
+                .map(repository::topic_list)
+                .unwrap_or_default()
+                .iter()
+                .any(|value| value.trim().to_ascii_lowercase() == needle)
+        })
+        .collect();
+    let total = matching.len() as i64;
+    let repos = matching
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .collect();
     Ok((repos, total))
 }
 
@@ -716,12 +747,14 @@ pub async fn list_by_owner_filtered_paginated(
         .filter(repository::Column::OrgId.is_null())
         .filter(repository::Column::DeletedAt.is_null())
         .order_by_asc(repository::Column::Name);
+    let topic = filter.topic.clone();
     paginate_filtered_repos(
         filtered_repo_query(base, filter),
         db,
         offset,
         limit,
         "db: list filtered repos by owner",
+        topic,
     )
     .await
 }
@@ -740,12 +773,14 @@ pub async fn list_public_by_owner_filtered_paginated(
         .filter(repository::Column::IsPrivate.eq(false))
         .filter(repository::Column::DeletedAt.is_null())
         .order_by_asc(repository::Column::Name);
+    let topic = filter.topic.clone();
     paginate_filtered_repos(
         filtered_repo_query(base, filter),
         db,
         offset,
         limit,
         "db: list filtered public repos by owner",
+        topic,
     )
     .await
 }
@@ -762,12 +797,14 @@ pub async fn list_by_org_filtered_paginated(
         .filter(repository::Column::OrgId.eq(org_id))
         .filter(repository::Column::DeletedAt.is_null())
         .order_by_asc(repository::Column::Name);
+    let topic = filter.topic.clone();
     paginate_filtered_repos(
         filtered_repo_query(base, filter),
         db,
         offset,
         limit,
         "db: list filtered repos by org",
+        topic,
     )
     .await
 }
@@ -785,12 +822,14 @@ pub async fn list_public_by_org_filtered_paginated(
         .filter(repository::Column::IsPrivate.eq(false))
         .filter(repository::Column::DeletedAt.is_null())
         .order_by_asc(repository::Column::Name);
+    let topic = filter.topic.clone();
     paginate_filtered_repos(
         filtered_repo_query(base, filter),
         db,
         offset,
         limit,
         "db: list filtered public repos by org",
+        topic,
     )
     .await
 }

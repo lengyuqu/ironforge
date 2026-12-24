@@ -1641,6 +1641,18 @@ fn build_routes(
             "/repos/{owner}/{name}/refs/tags/delete",
             post(api::repo_refs::delete_tag),
         )
+        // Repository autolinks: map a short prefix to an external URL template.
+        .route(
+            "/repos/{owner}/{name}/autolinks",
+            get(api::repo_autolinks::list_autolinks)
+                .post(api::repo_autolinks::create_autolink),
+        )
+        .route(
+            "/repos/{owner}/{name}/autolinks/{id}",
+            get(api::repo_autolinks::get_autolink)
+                .patch(api::repo_autolinks::update_autolink)
+                .delete(api::repo_autolinks::delete_autolink),
+        )
         // GPG Signatures
         .route(
             "/repos/{owner}/{name}/commits/{sha}/signature",
@@ -1887,7 +1899,10 @@ fn build_routes(
                 .delete(api::remote_credentials::delete_user_credential),
         )
         // Star/Watch
-        .route("/repos/{owner}/{name}/star", put(api::repos::star_repo))
+        .route(
+            "/repos/{owner}/{name}/star",
+            put(api::repos::star_repo).delete(api::repos::unstar_repo),
+        )
         .route(
             "/repos/{owner}/{name}/starred",
             get(api::repos::get_starred_status),

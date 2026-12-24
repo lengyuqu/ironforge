@@ -511,6 +511,8 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/user/notification-preferences"),
     user("/user/remote-credentials"),
     user("/user/remote-credentials/{id}"),
+    repo("/repos/{owner}/{name}/autolinks"),
+    repo("/repos/{owner}/{name}/autolinks/{id}"),
     repo("/repos/{owner}/{name}/star"),
     repo("/repos/{owner}/{name}/starred"),
     repo("/repos/{owner}/{name}/stargazers"),
