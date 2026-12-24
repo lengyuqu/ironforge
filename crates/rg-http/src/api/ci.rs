@@ -219,6 +219,9 @@ fn trimmed(value: &Option<String>) -> Option<String> {
         ("ref" = Option<String>, Query, description = "Branch name or full Git ref"),
         ("commit" = Option<String>, Query, description = "Exact commit SHA (no branch resolution)"),
         ("workflow" = Option<String>, Query, description = "Exact workflow definition id (repository-relative path)"),
+        ("user" = Option<String>, Query, description = "Triggering username (login)"),
+        ("created_after" = Option<String>, Query, description = "Inclusive lower bound on created_at (RFC 3339)"),
+        ("created_before" = Option<String>, Query, description = "Exclusive upper bound on created_at (RFC 3339)"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),

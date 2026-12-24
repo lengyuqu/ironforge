@@ -703,6 +703,44 @@ async fn retention_preview_lists_expired_only_without_deleting_and_requires_admi
         .is_some());
 }
 
+#[test]
+fn openapi_documents_new_ci_routes_and_query_parameters() {
+    let spec: Value = serde_json::from_str(&rg_http::openapi::openapi_spec()).unwrap();
+    for (method, path) in [
+        ("get", "/repos/{owner}/{name}/pipelines"),
+        ("delete", "/repos/{owner}/{name}/pipelines/{id}"),
+        ("get", "/repos/{owner}/{name}/pipelines/{id}"),
+        ("get", "/repos/{owner}/{name}/actions/retention/expired"),
+        ("delete", "/repos/{owner}/{name}/actions/retention/expired"),
+    ] {
+        assert!(
+            spec["paths"][path][method].is_object(),
+            "missing {method} {path}"
+        );
+    }
+    let list_params: Vec<&str> = spec["paths"]["/repos/{owner}/{name}/pipelines"]["get"]
+        ["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    for name in ["user", "created_after", "created_before"] {
+        assert!(
+            list_params.contains(&name),
+            "missing {name}: {list_params:?}"
+        );
+    }
+    let detail_params: Vec<&str> = spec["paths"]["/repos/{owner}/{name}/pipelines/{id}"]["get"]
+        ["parameters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|param| param["name"].as_str())
+        .collect();
+    assert!(detail_params.contains(&"attempt"), "{detail_params:?}");
+}
+
 #[tokio::test]
 async fn events_report_cursor_expiry_and_cancel_records_pipeline_completed() {
     let (base, db) = spawn_test_app_on_env_db().await;
