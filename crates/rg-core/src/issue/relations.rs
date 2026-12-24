@@ -59,6 +59,28 @@ pub(super) async fn lock_repository(tx: &DatabaseTransaction, repo: i64) -> Core
     }
 }
 
+/// Acquire the graph lock before any reads, database changes or attachment
+/// copies. A deferred SQLite transaction can return BUSY even with a busy
+/// timeout. Start a fresh transaction after contention so we see the winner.
+pub(super) async fn begin_graph_write(
+    db: &DatabaseConnection,
+    repo: i64,
+) -> CoreResult<DatabaseTransaction> {
+    let mut retries = 0;
+    loop {
+        let tx = db.begin().await?;
+        match lock_repository(&tx, repo).await {
+            Ok(()) => return Ok(tx),
+            Err(error) if retries < 50 && super::collab::is_sqlite_busy_core(&error) => {
+                tx.rollback().await?;
+                retries += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+            Err(error) => return Err(error),
+        }
+    }
+}
+
 async fn by_number<C: ConnectionTrait>(db: &C, repo: i64, number: i64) -> CoreResult<issue::Model> {
     rg_db::ops::issue_ops::find_by_repo_and_number(db, repo, number)
         .await?
@@ -859,8 +881,7 @@ pub async fn mutate(
     change: Change,
     expected: Option<DateTime<Utc>>,
 ) -> CoreResult<Relations> {
-    let tx = db.begin().await?;
-    lock_repository(&tx, repo).await?;
+    let tx = begin_graph_write(db, repo).await?;
     let mut item = by_number(&tx, repo, number).await?;
     let conflict = || CoreError::coded(409, "VERSION_CONFLICT", "issue changed; reload and retry");
     if expected.is_some_and(|v| v != item.updated_at) {

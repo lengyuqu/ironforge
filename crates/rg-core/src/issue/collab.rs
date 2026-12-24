@@ -726,7 +726,7 @@ fn is_sqlite_busy_anyhow(error: &anyhow::Error) -> bool {
     })
 }
 
-fn is_sqlite_busy_core(error: &CoreError) -> bool {
+pub(super) fn is_sqlite_busy_core(error: &CoreError) -> bool {
     match error {
         CoreError::Internal(error) => is_sqlite_busy_anyhow(error),
         _ => false,
