@@ -133,6 +133,7 @@ async fn patch_release(
     (status, value)
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn upload_asset(
     client: &Client,
     base: &str,
