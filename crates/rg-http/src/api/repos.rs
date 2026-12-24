@@ -365,6 +365,7 @@ fn filtered_repo_page(
         ("visibility" = Option<String>, Query, description = "Visibility filter: public, private or all"),
         ("archived" = Option<bool>, Query, description = "true for archived repositories only, false for active only"),
         ("fork" = Option<bool>, Query, description = "true for forks only, false for non-forks only"),
+        ("topic" = Option<String>, Query, description = "Only repositories with this topic (case-insensitive)"),
     ),
     responses(
         (status = 200, description = "List of repositories", body = PaginatedRepoResponse),
