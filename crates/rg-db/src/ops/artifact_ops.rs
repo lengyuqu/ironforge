@@ -73,6 +73,32 @@ pub async fn list_by_pipeline(db: &DatabaseConnection, pipeline_id: i64) -> Resu
         .context("db: list artifacts by pipeline")
 }
 
+/// List every artifact row of a pipeline, including already-expired ones.
+/// Used by attempt snapshots and whole-pipeline deletion so nothing is left
+/// behind or hidden from history.
+pub async fn list_all_by_pipeline(
+    db: &DatabaseConnection,
+    pipeline_id: i64,
+) -> Result<Vec<Artifact>> {
+    let stages = crate::ops::pipeline_ops::list_stages_by_pipeline(db, pipeline_id).await?;
+    let mut job_ids = Vec::new();
+    for stage in &stages {
+        let jobs = crate::ops::pipeline_ops::list_jobs_by_stage(db, stage.id).await?;
+        for job in &jobs {
+            job_ids.push(job.id);
+        }
+    }
+    if job_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    ArtifactEntity::find()
+        .filter(Column::JobId.is_in(job_ids))
+        .order_by_asc(Column::Id)
+        .all(db)
+        .await
+        .context("db: list all artifacts by pipeline")
+}
+
 /// Get a single artifact by ID.
 pub async fn get_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<Artifact>> {
     ArtifactEntity::find_by_id(id)

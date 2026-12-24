@@ -26,6 +26,8 @@ pub struct ArtifactResponse {
     size: i64,
     created_at: String,
     expires_at: Option<String>,
+    /// Pipeline attempt that produced this artifact (1-based).
+    attempt: i64,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -139,15 +141,22 @@ pub async fn list_pipeline_artifacts(
     headers: HeaderMap,
     Path((owner, name, pipeline_id)): Path<(String, String, i64)>,
 ) -> impl IntoResponse {
-    if let Err(e) = require_pipeline_read(&state, &headers, &owner, &name, pipeline_id).await {
-        return e.into_response();
-    }
+    let pipeline = match require_pipeline_read(&state, &headers, &owner, &name, pipeline_id).await {
+        Ok(pipeline) => pipeline,
+        Err(e) => return e.into_response(),
+    };
+    let attempt_map = crate::api::ci_attempts::artifact_attempt_map(&pipeline);
 
     match rg_db::ops::artifact_ops::list_by_pipeline(&state.db, pipeline_id).await {
         Ok(artifacts) => {
             let resp: Vec<ArtifactResponse> = artifacts
                 .into_iter()
                 .map(|a| ArtifactResponse {
+                    attempt: crate::api::ci_attempts::artifact_attempt(
+                        &attempt_map,
+                        &pipeline,
+                        a.id,
+                    ),
                     id: a.id,
                     job_id: a.job_id,
                     name: a.name,
@@ -186,10 +195,18 @@ pub async fn get_artifact(
         Ok(artifact) => artifact,
         Err(e) => return e.into_response(),
     };
+    let attempt = pipeline_for_artifact(&state, &artifact)
+        .await
+        .map(|pipeline| {
+            let map = crate::api::ci_attempts::artifact_attempt_map(&pipeline);
+            crate::api::ci_attempts::artifact_attempt(&map, &pipeline, artifact.id)
+        })
+        .unwrap_or(1);
 
     (
         StatusCode::OK,
         Json(ArtifactResponse {
+            attempt,
             id: artifact.id,
             job_id: artifact.job_id,
             name: artifact.name,
@@ -481,6 +498,21 @@ fn is_path_under(path: &FsPath, root: &FsPath) -> bool {
         (Ok(path), Ok(root)) => path.starts_with(root),
         _ => false,
     }
+}
+
+async fn pipeline_for_artifact(
+    state: &AppState,
+    artifact: &rg_db::entities::artifact::Model,
+) -> Option<rg_db::entities::pipeline::Model> {
+    let job = rg_db::ops::pipeline_ops::get_job(&state.db, artifact.job_id)
+        .await
+        .ok()??;
+    let stage = rg_db::ops::pipeline_ops::get_stage_by_id(&state.db, job.stage_id)
+        .await
+        .ok()??;
+    rg_db::ops::pipeline_ops::get_pipeline(&state.db, stage.pipeline_id)
+        .await
+        .ok()?
 }
 
 async fn require_pipeline_read(

@@ -115,6 +115,16 @@ pub async fn latest_id(db: &DatabaseConnection, repo_id: i64) -> Result<i64, DbE
         .unwrap_or(0))
 }
 
+/// The oldest retained event id of a repository, if any.
+pub async fn oldest_id(db: &DatabaseConnection, repo_id: i64) -> Result<Option<i64>, DbErr> {
+    Ok(Entity::find()
+        .filter(repo_event::Column::RepoId.eq(repo_id))
+        .order_by_asc(repo_event::Column::Id)
+        .one(db)
+        .await?
+        .map(|row| row.id))
+}
+
 /// When the oldest retained event of a repository was recorded, if it has any.
 pub async fn oldest_created_at(
     db: &DatabaseConnection,

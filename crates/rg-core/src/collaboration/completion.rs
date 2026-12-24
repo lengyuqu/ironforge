@@ -261,6 +261,8 @@ mod tests {
             started_at: None,
             finished_at: None,
             created_at: Utc::now().naive_utc(),
+            attempt_history_json: None,
+            attempt_source_json: None,
         }
     }
 
