@@ -187,6 +187,7 @@ async fn insert_pr(
         auto_merge_strategy: Set(None),
         auto_merge_enabled_by_id: Set(None),
         auto_merge_enabled_at: Set(None),
+        auto_merge_expected_head_sha: Set(None),
         author_id: Set(author_id),
         reviewer_id: Set(None),
         head_branch: Set(format!("topic-{number}")),
@@ -230,6 +231,23 @@ async fn issue_list_resolves_at_me_and_rejects_anonymous_or_unknown_users() {
     .await;
     assert_eq!(assigned["assignees"], json!([reader]));
 
+    let second = post_issue(
+        &base,
+        &owner_token,
+        &owner,
+        &repo_name,
+        json!({"title":"secondary assignee", "assignees":[owner,reader]}),
+    )
+    .await;
+    let hits = search(
+        &base,
+        Some(&reader_token),
+        &format!("type=issues&assignee=@me&repo={owner}/{repo_name}&per_page=1"),
+    )
+    .await;
+    assert_eq!(hits["total"], 2, "{hits}");
+    assert_eq!(hits["results"].as_array().unwrap().len(), 1);
+
     // Authored by the reader.
     let authored = post_issue(
         &base,
@@ -255,7 +273,9 @@ async fn issue_list_resolves_at_me_and_rejects_anonymous_or_unknown_users() {
         .iter()
         .map(|row| row["number"].as_i64().unwrap())
         .collect();
-    assert_eq!(numbers, vec![assigned["number"].as_i64().unwrap()]);
+    assert_eq!(numbers.len(), 2);
+    assert!(numbers.contains(&assigned["number"].as_i64().unwrap()));
+    assert!(numbers.contains(&second["number"].as_i64().unwrap()));
 
     let by_author = json_response(
         Client::new()
@@ -640,6 +660,32 @@ async fn search_pr_conditions_use_real_pr_data() {
         Some("[\"bug\"]"),
     )
     .await;
+    // A PR assignee need not have reviewed, commented on, or authored it.
+    let assignee = format!("assigned-{suffix}");
+    let (assignee_token, _) =
+        register_full(&base, &assignee, &format!("{assignee}@example.test")).await;
+    let update = Client::new()
+        .post(format!(
+            "{base}/api/v1/repos/{owner}/{repo_name}/pulls/1/assignees"
+        ))
+        .bearer_auth(&owner_token)
+        .json(&json!({"assignees":[assignee]}))
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        update.status().is_success(),
+        "{}",
+        update.text().await.unwrap()
+    );
+    let hits = search(
+        &base,
+        Some(&assignee_token),
+        &format!("type=prs&participant=@me&repo={owner}/{repo_name}"),
+    )
+    .await;
+    assert_eq!(hits["total"], 1, "{hits}");
+    assert_eq!(hits["results"][0]["number"], 1);
     let _ = pr_body_mention;
     let pr_plain = insert_pr(
         &db,

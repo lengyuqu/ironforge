@@ -594,25 +594,21 @@ fn push_participant_issue(where_: &mut Where, user: &str) {
     );
 }
 
-/// `participant:` matches a PR author, assigned reviewer, requested reviewer,
+/// `participant:` matches a PR author, assignee, assigned reviewer, requested reviewer,
 /// review author or inline review comment author.
 fn push_participant_pull(where_: &mut Where, user: &str) {
     where_.bind_many(
         "(EXISTS (SELECT 1 FROM users u_qa WHERE u_qa.id = p.author_id AND u_qa.username = ?) \
           OR EXISTS (SELECT 1 FROM users u_qb WHERE u_qb.id = p.reviewer_id AND u_qb.username = ?) \
+          OR EXISTS (SELECT 1 FROM pull_request_assignees pa JOIN users u_qf ON u_qf.id = pa.user_id \
+             WHERE pa.pr_id = p.id AND u_qf.username = ?) \
           OR EXISTS (SELECT 1 FROM pr_reviewer_requests rq_p JOIN users u_qc ON u_qc.id = rq_p.reviewer_id \
              WHERE rq_p.pr_id = p.id AND u_qc.username = ?) \
           OR EXISTS (SELECT 1 FROM pr_reviews rv_p JOIN users u_qd ON u_qd.id = rv_p.reviewer_id \
              WHERE rv_p.pr_id = p.id AND u_qd.username = ?) \
           OR EXISTS (SELECT 1 FROM review_comments rc_p JOIN users u_qe ON u_qe.id = rc_p.author_id \
              WHERE rc_p.pr_id = p.id AND u_qe.username = ?))",
-        vec![
-            Value::from(user.to_string()),
-            Value::from(user.to_string()),
-            Value::from(user.to_string()),
-            Value::from(user.to_string()),
-            Value::from(user.to_string()),
-        ],
+        vec![Value::from(user.to_string()); 6],
     );
 }
 
@@ -645,9 +641,11 @@ async fn search_issues(
     }
     push_author(&mut where_, filters, "i.author_id");
     if let Some(assignee) = &filters.assignee {
-        where_.bind(
-            "EXISTS (SELECT 1 FROM users u_assignee WHERE u_assignee.id = i.assignee_id AND u_assignee.username = ?)",
-            Value::from(assignee.clone()),
+        where_.bind_many(
+            "(EXISTS (SELECT 1 FROM users u_assignee WHERE u_assignee.id = i.assignee_id AND u_assignee.username = ?) \
+             OR EXISTS (SELECT 1 FROM issue_assignees ia JOIN users u ON u.id = ia.user_id \
+                 WHERE ia.issue_id = i.id AND u.username = ?))",
+            vec![Value::from(assignee.clone()); 2],
         );
     }
     if filters.no_assignee {

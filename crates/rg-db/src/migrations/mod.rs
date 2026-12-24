@@ -120,8 +120,8 @@ pub mod m20261221_000001_create_ci_workflow_states;
 pub mod m20261222_000001_add_pipeline_workflow_id;
 pub mod m20261222_000002_issue_relations;
 pub mod m20261224_000001_release_asset_keys;
-mod m20261224_000002_pr_workflow;
 pub mod m20261224_000002_add_pipeline_attempt_history;
+mod m20261224_000002_pr_workflow;
 
 use sea_orm_migration::prelude::*;
 
