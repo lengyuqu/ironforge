@@ -20,6 +20,12 @@ pub struct Model {
     pub started_at: Option<DateTime>,
     pub finished_at: Option<DateTime>,
     pub created_at: DateTime,
+    /// JSON array of frozen previous attempts (`attempt`, `source`, `detail`,
+    /// `artifacts`). `None` for pipelines that predate attempt history.
+    pub attempt_history_json: Option<String>,
+    /// JSON object describing how the current attempt came to be. `None`
+    /// means the source is unknown.
+    pub attempt_source_json: Option<String>,
 }
 
 #[derive(Copy, Clone, Debug, EnumIter, DeriveRelation)]

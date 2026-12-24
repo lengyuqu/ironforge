@@ -26,20 +26,19 @@ struct PipelineResponse {
     /// clients can tell an unfiltered old server from a null attribution.
     workflow_id: Option<String>,
     triggered_by: Option<i64>,
+    /// Triggering account login when the server can resolve it. Always
+    /// serialized (possibly null) so clients can verify `?user=` filtering.
+    triggered_by_username: Option<String>,
     started_at: Option<String>,
     finished_at: Option<String>,
     created_at: String,
-}
-
-#[derive(Serialize)]
-struct StageResponse {
-    id: i64,
-    pipeline_id: i64,
-    name: String,
-    stage_order: i32,
-    status: String,
-    started_at: Option<String>,
-    finished_at: Option<String>,
+    /// Current attempt number of this pipeline timeline (1-based).
+    attempt: i64,
+    /// How the current attempt was produced (`initial`, `pipeline_retry`,
+    /// `job_rerun`); null when the pipeline predates attempt history.
+    attempt_source: serde_json::Value,
+    /// Total attempts recorded for this timeline.
+    attempt_count: i64,
 }
 
 #[derive(Serialize)]
@@ -64,18 +63,6 @@ struct JobResponse {
     failure_summary: Option<ci_feedback::FailureSummary>,
     started_at: Option<String>,
     finished_at: Option<String>,
-}
-
-#[derive(Serialize)]
-struct PipelineDetailResponse {
-    pipeline: PipelineResponse,
-    stages: Vec<StageWithJobsResponse>,
-}
-
-#[derive(Serialize)]
-struct StageWithJobsResponse {
-    stage: StageResponse,
-    jobs: Vec<JobResponse>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -103,6 +90,18 @@ pub struct ListPipelinesQuery {
     commit: Option<String>,
     /// Exact workflow definition id (repository-stable path).
     workflow: Option<String>,
+    /// Triggering username (login).
+    user: Option<String>,
+    /// Inclusive lower bound on created_at (RFC 3339).
+    created_after: Option<String>,
+    /// Exclusive upper bound on created_at (RFC 3339).
+    created_before: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+pub struct GetPipelineQuery {
+    /// 1-based attempt number; omitted means the current attempt.
+    attempt: Option<i64>,
 }
 
 #[derive(Serialize, utoipa::ToSchema)]
@@ -199,6 +198,13 @@ async fn runs_for_commit(
 
 // ── Handlers ─────────────────────────────────────────────────────
 
+fn trimmed(value: &Option<String>) -> Option<String> {
+    value
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
 /// GET /api/v1/repos/:owner/:name/pipelines
 /// List pipelines for a repository with optional filters.
 #[utoipa::path(
@@ -234,32 +240,87 @@ pub async fn list_pipelines(
         Err(e) => return e.into_response(),
     };
 
+    let status = trimmed(&params.status);
+    let trigger = trimmed(&params.trigger);
+    let reference = trimmed(&params.reference);
+    let commit = trimmed(&params.commit);
+    let workflow = trimmed(&params.workflow);
+    let user = trimmed(&params.user);
+    let created_after_raw = trimmed(&params.created_after);
+    let created_before_raw = trimmed(&params.created_before);
+    let created_after = match created_after_raw.as_deref() {
+        Some(raw) => match chrono::DateTime::parse_from_rfc3339(raw) {
+            Ok(value) => Some(value.with_timezone(&chrono::Utc)),
+            Err(_) => {
+                return AppError::bad_request("created_after must be an RFC 3339 timestamp")
+                    .into_response()
+            }
+        },
+        None => None,
+    };
+    let created_before = match created_before_raw.as_deref() {
+        Some(raw) => match chrono::DateTime::parse_from_rfc3339(raw) {
+            Ok(value) => Some(value.with_timezone(&chrono::Utc)),
+            Err(_) => {
+                return AppError::bad_request("created_before must be an RFC 3339 timestamp")
+                    .into_response()
+            }
+        },
+        None => None,
+    };
+
+    let mut applied: Vec<&str> = Vec::new();
+    if status.is_some() {
+        applied.push("status");
+    }
+    if trigger.is_some() {
+        applied.push("trigger");
+    }
+    if reference.is_some() {
+        applied.push("ref");
+    }
+    if commit.is_some() {
+        applied.push("commit");
+    }
+    if workflow.is_some() {
+        applied.push("workflow");
+    }
+    if user.is_some() {
+        applied.push("user");
+    }
+    if created_after.is_some() {
+        applied.push("created_after");
+    }
+    if created_before.is_some() {
+        applied.push("created_before");
+    }
+
+    // An unknown username matches no run; do not silently drop the filter.
+    let triggered_by = match user.as_deref() {
+        Some(username) => match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
+            Ok(Some(found)) => Some(found.id),
+            Ok(None) => {
+                let body = serde_json::json!({
+                    "data": Vec::<serde_json::Value>::new(),
+                    "pagination": crate::pagination::PaginationMeta::from_params(&pagination, 0),
+                    "applied_filters": applied,
+                });
+                return (StatusCode::OK, Json(body)).into_response();
+            }
+            Err(error) => return AppError::from(error).into_response(),
+        },
+        None => None,
+    };
+
     let filters = rg_db::ops::pipeline_ops::PipelineListFilters {
-        status: params
-            .status
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        trigger: params
-            .trigger
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        reference: params
-            .reference
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        commit: params
-            .commit
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
-        workflow: params
-            .workflow
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty()),
+        status: status.as_deref(),
+        trigger: trigger.as_deref(),
+        reference: reference.as_deref(),
+        commit: commit.as_deref(),
+        workflow: workflow.as_deref(),
+        triggered_by,
+        created_after,
+        created_before,
     };
     match rg_db::ops::pipeline_ops::list_pipelines_by_repo_paginated(
         &state.db, repo.id, filters, offset, limit,
@@ -267,23 +328,25 @@ pub async fn list_pipelines(
     .await
     {
         Ok((pipelines, total)) => {
-            let resp: Vec<PipelineResponse> = pipelines
-                .into_iter()
-                .map(|p| PipelineResponse {
-                    id: p.id,
-                    repo_id: p.repo_id,
-                    commit_sha: p.commit_sha,
-                    ref_name: p.ref_name,
-                    status: p.status,
-                    trigger_type: p.trigger_type,
-                    workflow_id: p.workflow_id,
-                    triggered_by: p.triggered_by,
-                    started_at: p.started_at.map(|t| t.to_string()),
-                    finished_at: p.finished_at.map(|t| t.to_string()),
-                    created_at: p.created_at.to_string(),
-                })
+            let ids: Vec<i64> = pipelines
+                .iter()
+                .filter_map(|pipeline| pipeline.triggered_by)
                 .collect();
-            Json(PaginatedResponse::new(resp, &pagination, total)).into_response()
+            let usernames = lookup_usernames(&state, ids).await;
+            let resp: Vec<PipelineResponse> = pipelines
+                .iter()
+                .map(|p| pipeline_response(p, usernames.get(&p.triggered_by.unwrap_or(0)).cloned()))
+                .collect();
+            if applied.is_empty() {
+                Json(PaginatedResponse::new(resp, &pagination, total)).into_response()
+            } else {
+                Json(serde_json::json!({
+                    "data": resp,
+                    "pagination": crate::pagination::PaginationMeta::from_params(&pagination, total),
+                    "applied_filters": applied,
+                }))
+                .into_response()
+            }
         }
         Err(e) => {
             tracing::error!(%e, "handler error");
@@ -292,8 +355,53 @@ pub async fn list_pipelines(
     }
 }
 
+/// Resolve distinct triggering account ids to usernames for list/detail
+/// responses. Lookup failures leave the login null; they never hide rows.
+async fn lookup_usernames(
+    state: &AppState,
+    ids: Vec<i64>,
+) -> std::collections::HashMap<i64, String> {
+    let mut map = std::collections::HashMap::new();
+    for id in ids {
+        if map.contains_key(&id) {
+            continue;
+        }
+        if let Ok(Some(user)) = rg_db::ops::user_ops::find_by_id(&state.db, id).await {
+            map.insert(id, user.username);
+        }
+    }
+    map
+}
+
+/// Map a pipeline row to the list/detail wire shape, including attempt
+/// metadata and the resolved triggering username when known.
+fn pipeline_response(
+    pipeline: &rg_db::entities::pipeline::Model,
+    triggered_by_username: Option<String>,
+) -> PipelineResponse {
+    let attempt = crate::api::ci_attempts::current_attempt(pipeline);
+    PipelineResponse {
+        id: pipeline.id,
+        repo_id: pipeline.repo_id,
+        commit_sha: pipeline.commit_sha.clone(),
+        ref_name: pipeline.ref_name.clone(),
+        status: pipeline.status.clone(),
+        trigger_type: pipeline.trigger_type.clone(),
+        workflow_id: pipeline.workflow_id.clone(),
+        triggered_by: pipeline.triggered_by,
+        triggered_by_username,
+        started_at: pipeline.started_at.map(|t| t.to_string()),
+        finished_at: pipeline.finished_at.map(|t| t.to_string()),
+        created_at: pipeline.created_at.to_string(),
+        attempt,
+        attempt_source: crate::api::ci_attempts::current_source(pipeline),
+        attempt_count: attempt,
+    }
+}
+
 /// GET /api/v1/repos/:owner/:name/pipelines/:id
-/// Get pipeline detail with stages and jobs.
+/// Get pipeline detail with stages and jobs. An explicit `?attempt=N` returns
+/// the frozen snapshot of that attempt instead of the current row.
 #[utoipa::path(
     get,
     path = "/repos/{owner}/{name}/pipelines/{id}",
@@ -302,16 +410,19 @@ pub async fn list_pipelines(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
         ("id" = i64, Path, description = "id"),
+        ("attempt" = Option<i64>, Query, description = "1-based attempt number; omit for the current attempt"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 404, description = "Pipeline or attempt not found", body = serde_json::Value),
     ),
 )]
 pub async fn get_pipeline(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((owner, name, id)): Path<(String, String, i64)>,
+    Query(query): Query<GetPipelineQuery>,
 ) -> impl IntoResponse {
     let repo = match repo_access::require_read(&state, &headers, &owner, &name).await {
         Ok(repo) => repo,
@@ -322,96 +433,24 @@ pub async fn get_pipeline(
         Ok(Some(p)) => p,
         Ok(None) => return AppError::not_found("pipeline not found").into_response(),
         Err(e) => {
-            return {
-                tracing::error!(%e, "handler error");
-                AppError::from(e).into_response()
-            };
+            tracing::error!(%e, "handler error");
+            return AppError::from(e).into_response();
         }
     };
     if pipeline.repo_id != repo.id {
         return AppError::not_found("pipeline not found").into_response();
     }
 
-    let stages = match rg_db::ops::pipeline_ops::list_stages_by_pipeline(&state.db, id).await {
-        Ok(s) => s,
-        Err(e) => {
-            return {
-                tracing::error!(%e, "handler error");
-                AppError::from(e).into_response()
-            };
+    let result = match query.attempt {
+        Some(attempt) => {
+            crate::api::ci_attempts::detail_for_attempt(&state, &pipeline, attempt).await
         }
+        None => crate::api::ci_attempts::current_detail(&state, &pipeline, false).await,
     };
-
-    let mut stages_with_jobs: Vec<StageWithJobsResponse> = Vec::new();
-
-    for stage in stages {
-        let jobs = match rg_db::ops::pipeline_ops::list_jobs_by_stage(&state.db, stage.id).await {
-            Ok(j) => j,
-            Err(e) => {
-                return {
-                    tracing::error!(%e, "handler error");
-                    AppError::from(e).into_response()
-                };
-            }
-        };
-
-        stages_with_jobs.push(StageWithJobsResponse {
-            stage: StageResponse {
-                id: stage.id,
-                pipeline_id: stage.pipeline_id,
-                name: stage.name,
-                stage_order: stage.stage_order,
-                status: stage.status,
-                started_at: stage.started_at.map(|t| t.to_string()),
-                finished_at: stage.finished_at.map(|t| t.to_string()),
-            },
-            jobs: jobs
-                .into_iter()
-                .map(|j| JobResponse {
-                    id: j.id,
-                    stage_id: j.stage_id,
-                    name: j.name,
-                    image: j.image,
-                    script: j.script,
-                    when_condition: j.when_condition,
-                    if_condition: j.if_condition,
-                    allow_failure: j.allow_failure,
-                    timeout_seconds: j.timeout_seconds,
-                    environment_id: j.environment_id,
-                    environment_name: j.environment_name,
-                    failure_summary: ci_feedback::summary_for_job(
-                        &j.status,
-                        j.exit_code,
-                        j.log.as_deref(),
-                    ),
-                    status: j.status,
-                    exit_code: j.exit_code,
-                    log: j.log,
-                    started_at: j.started_at.map(|t| t.to_string()),
-                    finished_at: j.finished_at.map(|t| t.to_string()),
-                })
-                .collect(),
-        });
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(error) => error.into_response(),
     }
-
-    let resp = PipelineDetailResponse {
-        pipeline: PipelineResponse {
-            id: pipeline.id,
-            repo_id: pipeline.repo_id,
-            commit_sha: pipeline.commit_sha,
-            ref_name: pipeline.ref_name,
-            status: pipeline.status,
-            trigger_type: pipeline.trigger_type,
-            workflow_id: pipeline.workflow_id,
-            triggered_by: pipeline.triggered_by,
-            started_at: pipeline.started_at.map(|t| t.to_string()),
-            finished_at: pipeline.finished_at.map(|t| t.to_string()),
-            created_at: pipeline.created_at.to_string(),
-        },
-        stages: stages_with_jobs,
-    };
-
-    Json(resp).into_response()
 }
 
 /// GET /api/v1/repos/:owner/:name/pipelines/:id/jobs/:job_id
@@ -739,6 +778,11 @@ pub async fn retry_pipeline(
         return missing_repo_storage(&repo).into_response();
     }
 
+    let (attempt_history, frozen_attempt) =
+        match crate::api::ci_attempts::history_with_current_snapshot(&state, &pipeline).await {
+            Ok(value) => value,
+            Err(error) => return error.into_response(),
+        };
     match state
         .ci_engine
         .trigger_pipeline(rg_core::ci::TriggerPipelineParams {
@@ -758,6 +802,23 @@ pub async fn retry_pipeline(
         .await
     {
         Ok(new_id) => {
+            let attempt_source = serde_json::json!({
+                "kind": "pipeline_retry",
+                "from_pipeline_id": id,
+                "from_attempt": frozen_attempt,
+            })
+            .to_string();
+            if let Err(error) = rg_db::ops::pipeline_ops::set_pipeline_attempt_metadata(
+                &state.db,
+                new_id,
+                &attempt_history,
+                &attempt_source,
+            )
+            .await
+            {
+                tracing::error!(%error, new_id, "failed to record attempt history on retried pipeline");
+                return AppError::from(error).into_response();
+            }
             if let Some(workflow_id) = pipeline.workflow_id.as_deref() {
                 if let Err(error) = rg_db::ops::pipeline_ops::set_pipeline_workflow_id(
                     &state.db,
@@ -826,7 +887,14 @@ pub async fn cancel_pipeline(
     }
 
     match rg_db::ops::pipeline_ops::cancel_pipeline_chain(&state.db, id).await {
-        Ok(true) => Json(serde_json::json!({"id": id, "status": "canceled"})).into_response(),
+        Ok(true) => {
+            if let Err(error) =
+                rg_core::ci::record_pipeline_completed(&state.db, id, "canceled").await
+            {
+                tracing::warn!(%error, pipeline_id = id, "failed to record pipeline.completed event");
+            }
+            Json(serde_json::json!({"id": id, "status": "canceled"})).into_response()
+        }
         Ok(false) => AppError::bad_request("pipeline is not active").into_response(),
         Err(error) => {
             tracing::error!(%error, "failed to cancel pipeline");
@@ -910,8 +978,31 @@ pub async fn rerun_job(
         Some(path)
     };
 
+    // Freeze the attempt that is about to be replaced before mutating the
+    // job. The metadata travels in the rerun transaction, so a refused rerun
+    // leaves the history untouched.
+    let (attempt_history, _frozen_attempt) =
+        match crate::api::ci_attempts::history_with_current_snapshot(&state, &pipeline).await {
+            Ok(value) => value,
+            Err(error) => return error.into_response(),
+        };
+    let attempt_source = serde_json::json!({
+        "kind": "job_rerun",
+        "job_id": job.id,
+        "job_name": job.name,
+        "pipeline_id": pipeline_id,
+    })
+    .to_string();
+
     // Attempt to rerun the failed job
-    match rg_db::ops::pipeline_ops::rerun_failed_job(&state.db, job_id).await {
+    match rg_db::ops::pipeline_ops::rerun_failed_job_recorded(
+        &state.db,
+        job_id,
+        Some(&attempt_history),
+        Some(&attempt_source),
+    )
+    .await
+    {
         Ok(()) => {
             if let Some(repo_path) = repo_path.as_deref() {
                 if let Err(error) = state
@@ -952,6 +1043,97 @@ pub async fn rerun_job(
         Err(e) => {
             tracing::error!(%e, job_id, "failed to rerun job");
             AppError::from(e).into_response()
+        }
+    }
+}
+
+/// DELETE /api/v1/repos/:owner/:name/pipelines/:id
+/// Delete a finished pipeline together with its stages, jobs, approvals and
+/// artifacts. Active pipelines are refused until canceled; repository write
+/// access is required. This differs from `ci artifact delete`, which removes
+/// one artifact and keeps the run and its history.
+#[utoipa::path(
+    delete,
+    path = "/repos/{owner}/{name}/pipelines/{id}",
+    tag = "CI/CD",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+        ("id" = i64, Path, description = "Pipeline id"),
+    ),
+    responses(
+        (status = 200, description = "Pipeline deleted", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Write access denied", body = crate::error::ErrorResponse),
+        (status = 404, description = "Pipeline not found", body = crate::error::ErrorResponse),
+        (status = 409, description = "Pipeline is still active", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn delete_pipeline(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name, id)): Path<(String, String, i64)>,
+) -> impl IntoResponse {
+    let (repo, actor_id) = match repo_access::require_write(&state, &headers, &owner, &name).await {
+        Ok(access) => access,
+        Err(error) => return error.into_response(),
+    };
+    let pipeline = match rg_db::ops::pipeline_ops::get_pipeline(&state.db, id).await {
+        Ok(Some(pipeline)) if pipeline.repo_id == repo.id => pipeline,
+        Ok(Some(_)) | Ok(None) => return AppError::not_found("pipeline not found").into_response(),
+        Err(error) => return AppError::from(error).into_response(),
+    };
+    if matches!(
+        pipeline.status.as_str(),
+        "pending" | "running" | "manual" | "waiting_approval"
+    ) {
+        return AppError::conflict(format!(
+            "pipeline {id} is still active (status: {}); cancel it before deleting",
+            pipeline.status
+        ))
+        .into_response();
+    }
+    let artifacts = match rg_db::ops::artifact_ops::list_all_by_pipeline(&state.db, id).await {
+        Ok(artifacts) => artifacts,
+        Err(error) => return AppError::from(error).into_response(),
+    };
+    for artifact in &artifacts {
+        if let Err(error) =
+            crate::api::artifacts::delete_artifact_blob(&state, &artifact.file_path).await
+        {
+            tracing::error!(artifact_id = artifact.id, pipeline_id = id, %error, "failed to delete artifact blob for pipeline delete");
+            return AppError::internal(error).into_response();
+        }
+    }
+    match rg_db::ops::pipeline_ops::delete_pipeline_cascade(&state.db, id).await {
+        Ok(artifacts_deleted) => {
+            crate::api::audit::record_write(
+                &state.db,
+                actor_id,
+                "ci.pipeline.delete",
+                "pipeline",
+                Some(id),
+                &format!("{owner}/{name}#{id}"),
+                &headers,
+                serde_json::json!({
+                    "pipeline_id": id,
+                    "status": pipeline.status,
+                    "commit_sha": pipeline.commit_sha,
+                    "ref_name": pipeline.ref_name,
+                    "artifacts_deleted": artifacts_deleted,
+                }),
+            )
+            .await;
+            Json(serde_json::json!({
+                "id": id,
+                "deleted": true,
+                "artifacts_deleted": artifacts_deleted,
+            }))
+            .into_response()
+        }
+        Err(error) => {
+            tracing::error!(%error, pipeline_id = id, "failed to delete pipeline rows");
+            AppError::from(error).into_response()
         }
     }
 }

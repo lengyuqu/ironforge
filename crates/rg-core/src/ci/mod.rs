@@ -135,3 +135,34 @@ pub fn has_ci_config(repo_path: &Path, commit_sha: &str) -> bool {
     let revspec = format!("{}:.ironforge-ci.yml", commit_sha);
     repo.rev_parse_single(revspec.as_str()).is_ok()
 }
+
+/// Record a repository event once a pipeline reaches a terminal status.
+///
+/// `events wait --run` subscribes to `pipeline.completed` and re-reads the
+/// pipeline before deciding, so the event payload is only a wake-up hint and
+/// carries the identity fields needed to narrow the re-check.
+pub async fn record_pipeline_completed(
+    db: &DatabaseConnection,
+    pipeline_id: i64,
+    status: &str,
+) -> Result<()> {
+    let Some(pipeline) = rg_db::ops::pipeline_ops::get_pipeline(db, pipeline_id).await? else {
+        return Ok(());
+    };
+    let payload = serde_json::json!({
+        "event": "pipeline.completed",
+        "pipeline": {
+            "id": pipeline.id,
+            "repo_id": pipeline.repo_id,
+            "status": status,
+            "commit_sha": pipeline.commit_sha,
+            "ref_name": pipeline.ref_name,
+            "trigger_type": pipeline.trigger_type,
+            "workflow_id": pipeline.workflow_id,
+            "triggered_by": pipeline.triggered_by,
+            "finished_at": pipeline.finished_at.map(|t| t.to_string()),
+        }
+    });
+    crate::webhook::service::trigger_event(db, pipeline.repo_id, "pipeline.completed", &payload)
+        .await
+}

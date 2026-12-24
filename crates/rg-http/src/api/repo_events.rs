@@ -161,6 +161,10 @@ pub async fn list_events(
             Ok(at) => at,
             Err(e) => return AppError::from(e).into_response(),
         };
+    let oldest_retained_id = match rg_db::ops::repo_event_ops::oldest_id(&state.db, repo.id).await {
+        Ok(id) => id,
+        Err(e) => return AppError::from(e).into_response(),
+    };
 
     // No cursor: report where the log ends now, so the client can start there.
     let Some(since) = params.since else {
@@ -176,6 +180,8 @@ pub async fn list_events(
                 "timed_out": false,
                 "retention_days": RETENTION.num_days(),
                 "oldest_retained_at": oldest_retained_at,
+                "oldest_retained_id": oldest_retained_id,
+                "cursor_expired": false,
             })),
         )
             .into_response();
@@ -195,6 +201,10 @@ pub async fn list_events(
         if !rows.is_empty() || remaining.is_zero() {
             let timed_out = rows.is_empty();
             let next_cursor = rows.last().map(|row| row.id).unwrap_or(since);
+            // Conservative expiry signal: if the oldest retained event id is
+            // already newer than the cursor, events in that gap may have been
+            // removed by retention. Clients re-check resource state on it.
+            let cursor_expired = oldest_retained_id.is_some_and(|oldest| since < oldest);
             let events: Vec<serde_json::Value> = rows
                 .into_iter()
                 .map(|row| {
@@ -221,6 +231,8 @@ pub async fn list_events(
                     "timed_out": timed_out,
                     "retention_days": RETENTION.num_days(),
                     "oldest_retained_at": oldest_retained_at,
+                    "oldest_retained_id": oldest_retained_id,
+                    "cursor_expired": cursor_expired,
                 })),
             )
                 .into_response();

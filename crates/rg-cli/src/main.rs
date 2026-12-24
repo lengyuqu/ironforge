@@ -3332,6 +3332,8 @@ mod backup_verify_tests {
                 started_at: Set(Some(naive)),
                 finished_at: Set(None),
                 created_at: Set(naive),
+                attempt_history_json: Set(None),
+                attempt_source_json: Set(None),
             }
             .insert(&db)
             .await

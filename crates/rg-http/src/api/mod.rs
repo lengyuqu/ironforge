@@ -11,6 +11,7 @@ pub mod auth;
 pub mod boards;
 pub mod branch_protection;
 pub mod ci;
+pub mod ci_attempts;
 pub mod ci_caches;
 pub mod ci_environments;
 pub mod ci_feedback;

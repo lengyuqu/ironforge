@@ -1203,7 +1203,7 @@ fn build_routes(
         )
         .route(
             "/repos/{owner}/{name}/pipelines/{id}",
-            get(api::ci::get_pipeline),
+            get(api::ci::get_pipeline).delete(api::ci::delete_pipeline),
         )
         .route(
             "/repos/{owner}/{name}/pipelines/{id}/retry",
@@ -1521,7 +1521,7 @@ fn build_routes(
         )
         .route(
             "/repos/{owner}/{name}/actions/retention/expired",
-            axum::routing::delete(api::ci_retention::cleanup),
+            get(api::ci_retention::preview_expired).delete(api::ci_retention::cleanup),
         )
         .route(
             "/repos/{owner}/{name}/actions/secrets",

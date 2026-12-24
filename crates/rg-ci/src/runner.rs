@@ -417,6 +417,12 @@ impl PipelineRunner {
                 status = pipeline_status,
                 "Pipeline completed"
             );
+            if let Err(error) =
+                rg_core::ci::record_pipeline_completed(&self.db, self.pipeline_id, pipeline_status)
+                    .await
+            {
+                tracing::warn!(pipeline_id = self.pipeline_id, %error, "failed to record pipeline.completed event");
+            }
         }
 
         Ok(())

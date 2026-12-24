@@ -228,6 +228,7 @@ pub async fn update_release(
     is_prerelease: Option<bool>,
 ) -> CoreResult<Release> {
     let existing = release_in_repo(db, repo_id, id).await?;
+    let published = existing.is_draft && is_draft == Some(false);
 
     let mut model: ReleaseActiveModel = existing.into();
     if let Some(t) = title {
@@ -243,8 +244,33 @@ pub async fn update_release(
         model.is_prerelease = Set(p);
     }
     model.updated_at = Set(Utc::now());
-
-    Ok(rg_db::ops::release_ops::update(db, model).await?)
+    let updated = rg_db::ops::release_ops::update(db, model).await?;
+    if published {
+        let payload = serde_json::json!({
+            "id": updated.id,
+            "repo_id": updated.repo_id,
+            "tag_name": updated.tag_name,
+            "title": updated.title,
+            "is_draft": updated.is_draft,
+            "is_prerelease": updated.is_prerelease,
+            "author_id": updated.author_id,
+        });
+        let event_payload = serde_json::json!({
+            "event": "release.published",
+            "release": payload,
+        });
+        if let Err(e) = crate::webhook::service::trigger_event(
+            db,
+            updated.repo_id,
+            "release.published",
+            &event_payload,
+        )
+        .await
+        {
+            tracing::warn!("Failed to record release.published event: {e}");
+        }
+    }
+    Ok(updated)
 }
 
 /// Delete a release of `repo_id`.

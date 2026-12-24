@@ -7,7 +7,7 @@ use sea_orm::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
-use crate::entities::{pipeline, pipeline_job, pipeline_stage};
+use crate::entities::{artifact, ci_environment_approval, pipeline, pipeline_job, pipeline_stage};
 
 pub use rg_ci_isolation::condition::OUTPUT_ENV_PREFIX;
 
@@ -54,7 +54,7 @@ fn workflow_job(job: &pipeline_job::Model) -> Option<WorkflowJob> {
 // Earlier PostgreSQL migrations created these columns as INTEGER, while the
 // public model uses i64. Explicit casts let both INTEGER and BIGINT installations
 // decode the same way without changing an already-applied migration.
-const PG_PIPELINE_COLUMNS: &str = "id::bigint AS id, repo_id::bigint AS repo_id, commit_sha, ref_name, status, trigger_type, workflow_id, triggered_by::bigint AS triggered_by, started_at, finished_at, created_at";
+const PG_PIPELINE_COLUMNS: &str = "id::bigint AS id, repo_id::bigint AS repo_id, commit_sha, ref_name, status, trigger_type, workflow_id, triggered_by::bigint AS triggered_by, started_at, finished_at, created_at, attempt_history_json, attempt_source_json";
 
 // Project integer-backed identifiers as bigint before SeaORM decodes i64 fields.
 fn stage_query<C: ConnectionTrait>(db: &C) -> Select<pipeline_stage::Entity> {
@@ -153,8 +153,9 @@ pub async fn create_pipeline<C: ConnectionTrait>(
     triggered_by: Option<i64>,
 ) -> Result<pipeline::Model> {
     let now = chrono::Utc::now().naive_utc();
+    let initial_source = Some(serde_json::json!({"kind": "initial"}).to_string());
     if db.get_database_backend() == DatabaseBackend::Postgres {
-        let sql = format!("INSERT INTO pipelines (repo_id, commit_sha, ref_name, status, trigger_type, triggered_by, created_at) VALUES ($1, $2, $3, 'pending', $4, $5, $6) RETURNING {PG_PIPELINE_COLUMNS}");
+        let sql = format!("INSERT INTO pipelines (repo_id, commit_sha, ref_name, status, trigger_type, triggered_by, created_at, attempt_source_json) VALUES ($1, $2, $3, 'pending', $4, $5, $6, $7) RETURNING {PG_PIPELINE_COLUMNS}");
         return pipeline::Model::find_by_statement(Statement::from_sql_and_values(
             DatabaseBackend::Postgres,
             sql,
@@ -165,6 +166,7 @@ pub async fn create_pipeline<C: ConnectionTrait>(
                 trigger_type.into(),
                 triggered_by.into(),
                 now.into(),
+                initial_source.into(),
             ],
         ))
         .one(db)
@@ -183,6 +185,8 @@ pub async fn create_pipeline<C: ConnectionTrait>(
         started_at: Set(None),
         finished_at: Set(None),
         created_at: Set(now),
+        attempt_history_json: Set(None),
+        attempt_source_json: Set(initial_source),
         ..Default::default()
     };
     let result = model.insert(db).await.context("db: create pipeline")?;
@@ -207,6 +211,90 @@ pub async fn set_pipeline_workflow_id<C: ConnectionTrait>(
         .await
         .context("db: set pipeline workflow id")?;
     Ok(())
+}
+
+/// Persist the attempt timeline metadata. Called after a whole-run retry
+/// creates a new pipeline row (seeded with the old attempt history) and by
+/// the single-job rerun path inside its transaction.
+pub async fn set_pipeline_attempt_metadata<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    history_json: &str,
+    source_json: &str,
+) -> Result<()> {
+    pipeline::Entity::update_many()
+        .filter(pipeline::Column::Id.eq(id))
+        .col_expr(
+            pipeline::Column::AttemptHistoryJson,
+            Expr::value(Some(history_json.to_string())),
+        )
+        .col_expr(
+            pipeline::Column::AttemptSourceJson,
+            Expr::value(Some(source_json.to_string())),
+        )
+        .exec(db)
+        .await
+        .context("db: set pipeline attempt metadata")?;
+    Ok(())
+}
+
+/// Delete a pipeline together with its stages, jobs, environment approvals
+/// and artifact rows. The caller removes artifact blobs first. Runs in one
+/// transaction; returns the number of artifact rows removed.
+pub async fn delete_pipeline_cascade(db: &DatabaseConnection, pipeline_id: i64) -> Result<u64> {
+    let txn = db.begin().await.context("db: begin pipeline delete")?;
+    lock_sqlite_ci_writer(&txn).await?;
+    let stages = stage_query(db)
+        .filter(pipeline_stage::Column::PipelineId.eq(pipeline_id))
+        .all(&txn)
+        .await
+        .context("db: list stages for pipeline delete")?;
+    let stage_ids: Vec<i64> = stages.iter().map(|stage| stage.id).collect();
+    let job_ids: Vec<i64> = if stage_ids.is_empty() {
+        Vec::new()
+    } else {
+        job_query(db)
+            .filter(pipeline_job::Column::StageId.is_in(stage_ids.clone()))
+            .all(&txn)
+            .await
+            .context("db: list jobs for pipeline delete")?
+            .into_iter()
+            .map(|job| job.id)
+            .collect()
+    };
+    let mut artifacts_deleted = 0u64;
+    if !job_ids.is_empty() {
+        artifacts_deleted = artifact::Entity::delete_many()
+            .filter(artifact::Column::JobId.is_in(job_ids.clone()))
+            .exec(&txn)
+            .await
+            .context("db: delete pipeline artifact rows")?
+            .rows_affected;
+        ci_environment_approval::Entity::delete_many()
+            .filter(ci_environment_approval::Column::JobId.is_in(job_ids))
+            .exec(&txn)
+            .await
+            .context("db: delete pipeline environment approvals")?;
+    }
+    if !stage_ids.is_empty() {
+        pipeline_job::Entity::delete_many()
+            .filter(pipeline_job::Column::StageId.is_in(stage_ids))
+            .exec(&txn)
+            .await
+            .context("db: delete pipeline jobs")?;
+        pipeline_stage::Entity::delete_many()
+            .filter(pipeline_stage::Column::PipelineId.eq(pipeline_id))
+            .exec(&txn)
+            .await
+            .context("db: delete pipeline stages")?;
+    }
+    pipeline::Entity::delete_many()
+        .filter(pipeline::Column::Id.eq(pipeline_id))
+        .exec(&txn)
+        .await
+        .context("db: delete pipeline row")?;
+    txn.commit().await.context("db: commit pipeline delete")?;
+    Ok(artifacts_deleted)
 }
 
 /// Get a pipeline by ID.
@@ -282,6 +370,12 @@ pub struct PipelineListFilters<'a> {
     pub commit: Option<&'a str>,
     /// Exact workflow definition id (repository-relative path).
     pub workflow: Option<&'a str>,
+    /// Exact triggering account id (resolved from a username by the handler).
+    pub triggered_by: Option<i64>,
+    /// Inclusive lower bound on `created_at`.
+    pub created_after: Option<chrono::DateTime<chrono::Utc>>,
+    /// Exclusive upper bound on `created_at`.
+    pub created_before: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// Paginated list of pipelines for a repo. The total counts the filtered rows.
@@ -334,6 +428,15 @@ pub async fn list_pipelines_by_repo_paginated<C: ConnectionTrait>(
             Expr::col(Column::WorkflowId)
         };
         query = query.filter(Expr::expr(column).eq(workflow));
+    }
+    if let Some(triggered_by) = filters.triggered_by {
+        query = query.filter(Column::TriggeredBy.eq(triggered_by));
+    }
+    if let Some(after) = filters.created_after {
+        query = query.filter(Column::CreatedAt.gte(after.naive_utc()));
+    }
+    if let Some(before) = filters.created_before {
+        query = query.filter(Column::CreatedAt.lt(before.naive_utc()));
     }
 
     let total = query
@@ -1652,6 +1755,18 @@ impl std::error::Error for RerunRefused {}
 ///
 /// Everything happens in one transaction.
 pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()> {
+    rerun_failed_job_recorded(db, job_id, None, None).await
+}
+
+/// Like [`rerun_failed_job`], also recording the frozen previous attempt
+/// (`history_json` and `source_json`) on the pipeline in the same transaction.
+/// A refused rerun rolls the metadata back with the rest of the transaction.
+pub async fn rerun_failed_job_recorded(
+    db: &DatabaseConnection,
+    job_id: i64,
+    attempt_history_json: Option<&str>,
+    attempt_source_json: Option<&str>,
+) -> Result<()> {
     let now = chrono::Utc::now().naive_utc();
     let txn = db.begin().await.context("db: begin rerun transaction")?;
     lock_sqlite_ci_writer(&txn).await?;
@@ -1725,6 +1840,29 @@ pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()
             ))
             .into());
         }
+    }
+
+    // Freeze the previous attempt before mutating anything. Validations above
+    // have passed, so a refusal earlier left the pipeline untouched.
+    if attempt_history_json.is_some() || attempt_source_json.is_some() {
+        let mut update =
+            pipeline::Entity::update_many().filter(pipeline::Column::Id.eq(pipeline_id));
+        if let Some(history) = attempt_history_json {
+            update = update.col_expr(
+                pipeline::Column::AttemptHistoryJson,
+                Expr::value(Some(history.to_string())),
+            );
+        }
+        if let Some(source) = attempt_source_json {
+            update = update.col_expr(
+                pipeline::Column::AttemptSourceJson,
+                Expr::value(Some(source.to_string())),
+            );
+        }
+        update
+            .exec(&txn)
+            .await
+            .context("db: record attempt history before rerun")?;
     }
 
     // 1. Reset the job itself.
