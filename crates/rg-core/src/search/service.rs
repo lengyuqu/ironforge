@@ -40,7 +40,9 @@ use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, Value};
 use serde::Serialize;
 
 use crate::search::dialect::{fts_match, ISSUES_FTS_COLS, REPOS_FTS_COLS, WIKI_FTS_COLS};
-use crate::search::filters::{Kind, Order, SearchFilters, SortKey, StateFilter, Visibility};
+use crate::search::filters::{
+    Kind, MilestoneFilter, Order, SearchFilters, SortKey, StateFilter, Visibility,
+};
 
 /// Most rows one result type may contribute to a single request.
 ///
@@ -195,6 +197,14 @@ impl Where {
         self.params.push(param);
     }
 
+    fn bind_many(&mut self, clause: impl Into<String>, params: Vec<Value>) {
+        if params.is_empty() {
+            return;
+        }
+        self.clauses.push(clause.into());
+        self.params.extend(params);
+    }
+
     fn sql(&self) -> String {
         if self.clauses.is_empty() {
             "1=1".to_string()
@@ -219,11 +229,37 @@ fn common_filters(
             "JOIN repositories r_filt ON r_filt.id = {repo_id_col}"
         ));
         where_.bind("r_filt.name = ?", Value::from(repo.name.clone()));
-        where_.bind(
-            "EXISTS (SELECT 1 FROM users u_filt WHERE u_filt.id = r_filt.owner_id AND u_filt.username = ?)",
-            Value::from(repo.owner.clone()),
+        // The namespace is the organization when the repository belongs to
+        // one, otherwise the owning user. Checking only users made every
+        // organization repository unsearchable by `repo:org/name` and reported
+        // the creating user as the owner.
+        where_.bind_many(
+            "( (r_filt.org_id IS NULL AND EXISTS (SELECT 1 FROM users u_filt \
+               WHERE u_filt.id = r_filt.owner_id AND u_filt.username = ?)) \
+               OR (r_filt.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM organizations o_filt \
+               WHERE o_filt.id = r_filt.org_id AND o_filt.name = ?)) )",
+            vec![Value::from(repo.owner.clone()), Value::from(repo.owner.clone())],
         );
         where_.push("r_filt.deleted_at IS NULL");
+    }
+    if !filters.owners.is_empty() {
+        let mut arms = Vec::with_capacity(filters.owners.len());
+        let mut params = Vec::with_capacity(filters.owners.len() * 2);
+        for owner in &filters.owners {
+            arms.push(
+                "( (r.org_id IS NULL AND EXISTS (SELECT 1 FROM users u_scope \
+                  WHERE u_scope.id = r.owner_id AND u_scope.username = ?)) \
+                  OR (r.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM organizations o_scope \
+                  WHERE o_scope.id = r.org_id AND o_scope.name = ?)) )"
+                    .to_string(),
+            );
+            params.push(Value::from(owner.clone()));
+            params.push(Value::from(owner.clone()));
+        }
+        where_.bind_many(format!("({})", arms.join(" OR ")), params);
+    }
+    if let Some(archived) = filters.archived {
+        where_.push(if archived { "r.archived" } else { "NOT r.archived" });
     }
     if let Some(range) = &filters.created {
         push_date_range(where_, backend, created_col, range);
@@ -339,13 +375,6 @@ async fn search_repos(
             Visibility::Private => where_.push("r.is_private"),
         }
     }
-    if let Some(archived) = filters.archived {
-        where_.push(if archived {
-            "r.archived"
-        } else {
-            "NOT r.archived"
-        });
-    }
     // On a repository, `author:` is its owner: the original behaviour, kept so
     // an existing query keeps meaning what it meant.
     push_author(&mut where_, filters, "r.owner_id");
@@ -377,10 +406,12 @@ async fn search_repos(
     };
     let sql = format!(
         r#"
-        SELECT r.id, r.name as title, r.description as excerpt, u.username as owner_name
+        SELECT r.id, r.name as title, r.description as excerpt,
+               COALESCE(o.name, u.username) as owner_name
         FROM repos_fts
         JOIN repositories r ON r.id = repos_fts.rowid
         LEFT JOIN users u ON u.id = r.owner_id
+        LEFT JOIN organizations o ON o.id = r.org_id
         {joins}
         WHERE {}
         {order}
@@ -477,6 +508,107 @@ fn push_state_pull(where_: &mut Where, filters: &SearchFilters) {
     }
 }
 
+/// Issues/PRs milestone filter, joined through the repository's milestones so
+/// a title from another repository can never match.
+fn push_milestone(
+    where_: &mut Where,
+    filters: &SearchFilters,
+    milestone_col: &str,
+    repo_col: &str,
+) {
+    let Some(milestone) = &filters.milestone else {
+        return;
+    };
+    match milestone {
+        MilestoneFilter::Any => where_.push(format!("{milestone_col} IS NOT NULL")),
+        MilestoneFilter::None => where_.push(format!("{milestone_col} IS NULL")),
+        MilestoneFilter::Title(title) => where_.bind(
+            format!(
+                "EXISTS (SELECT 1 FROM milestones m_filt WHERE m_filt.id = {milestone_col} \
+                 AND m_filt.repo_id = {repo_col} AND LOWER(m_filt.title) = LOWER(?))"
+            ),
+            Value::from(title.clone()),
+        ),
+    }
+}
+
+/// `mentions:` matches an `@username` mention in the issue/PR title or body or
+/// in any stored comment body. Matching is a case-insensitive substring over
+/// the real stored text; there is no separate mentions table.
+fn push_mentions_issue(where_: &mut Where, user: &str) {
+    let pattern = format!("%@{}%", escape_like(&user.to_lowercase()));
+    where_.bind_many(
+        "(LOWER(i.title) LIKE ? ESCAPE '!' \
+          OR LOWER(COALESCE(i.body, '')) LIKE ? ESCAPE '!' \
+          OR EXISTS (SELECT 1 FROM issue_comments ic_m WHERE ic_m.issue_id = i.id \
+             AND LOWER(ic_m.body) LIKE ? ESCAPE '!'))",
+        vec![
+            Value::from(pattern.clone()),
+            Value::from(pattern.clone()),
+            Value::from(pattern),
+        ],
+    );
+}
+
+fn push_mentions_pull(where_: &mut Where, user: &str) {
+    let pattern = format!("%@{}%", escape_like(&user.to_lowercase()));
+    where_.bind_many(
+        "(LOWER(p.title) LIKE ? ESCAPE '!' \
+          OR LOWER(COALESCE(p.body, '')) LIKE ? ESCAPE '!' \
+          OR EXISTS (SELECT 1 FROM pr_reviews rv_m WHERE rv_m.pr_id = p.id \
+             AND LOWER(COALESCE(rv_m.body, '')) LIKE ? ESCAPE '!') \
+          OR EXISTS (SELECT 1 FROM review_comments rc_m WHERE rc_m.pr_id = p.id \
+             AND LOWER(rc_m.body) LIKE ? ESCAPE '!'))",
+        vec![
+            Value::from(pattern.clone()),
+            Value::from(pattern.clone()),
+            Value::from(pattern.clone()),
+            Value::from(pattern),
+        ],
+    );
+}
+
+/// `participant:` matches anyone who took part in the issue: its author, its
+/// primary or additional assignee, or the author of one of its comments.
+fn push_participant_issue(where_: &mut Where, user: &str) {
+    where_.bind_many(
+        "(EXISTS (SELECT 1 FROM users u_pa WHERE u_pa.id = i.author_id AND u_pa.username = ?) \
+          OR EXISTS (SELECT 1 FROM users u_pb WHERE u_pb.id = i.assignee_id AND u_pb.username = ?) \
+          OR EXISTS (SELECT 1 FROM issue_assignees ia_p JOIN users u_pc ON u_pc.id = ia_p.user_id \
+             WHERE ia_p.issue_id = i.id AND u_pc.username = ?) \
+          OR EXISTS (SELECT 1 FROM issue_comments ic_p JOIN users u_pd ON u_pd.id = ic_p.author_id \
+             WHERE ic_p.issue_id = i.id AND u_pd.username = ?))",
+        vec![
+            Value::from(user.to_string()),
+            Value::from(user.to_string()),
+            Value::from(user.to_string()),
+            Value::from(user.to_string()),
+        ],
+    );
+}
+
+/// `participant:` matches a PR author, assigned reviewer, requested reviewer,
+/// review author or inline review comment author.
+fn push_participant_pull(where_: &mut Where, user: &str) {
+    where_.bind_many(
+        "(EXISTS (SELECT 1 FROM users u_qa WHERE u_qa.id = p.author_id AND u_qa.username = ?) \
+          OR EXISTS (SELECT 1 FROM users u_qb WHERE u_qb.id = p.reviewer_id AND u_qb.username = ?) \
+          OR EXISTS (SELECT 1 FROM pr_reviewer_requests rq_p JOIN users u_qc ON u_qc.id = rq_p.reviewer_id \
+             WHERE rq_p.pr_id = p.id AND u_qc.username = ?) \
+          OR EXISTS (SELECT 1 FROM pr_reviews rv_p JOIN users u_qd ON u_qd.id = rv_p.reviewer_id \
+             WHERE rv_p.pr_id = p.id AND u_qd.username = ?) \
+          OR EXISTS (SELECT 1 FROM review_comments rc_p JOIN users u_qe ON u_qe.id = rc_p.author_id \
+             WHERE rc_p.pr_id = p.id AND u_qe.username = ?))",
+        vec![
+            Value::from(user.to_string()),
+            Value::from(user.to_string()),
+            Value::from(user.to_string()),
+            Value::from(user.to_string()),
+            Value::from(user.to_string()),
+        ],
+    );
+}
+
 async fn search_issues(
     db: &DatabaseConnection,
     filters: &SearchFilters,
@@ -497,6 +629,13 @@ async fn search_issues(
     );
     push_state_issue(&mut where_, filters);
     push_label_issue(&mut where_, filters);
+    push_milestone(&mut where_, filters, "i.milestone_id", "i.repo_id");
+    if let Some(user) = &filters.mentions {
+        push_mentions_issue(&mut where_, user);
+    }
+    if let Some(user) = &filters.participant {
+        push_participant_issue(&mut where_, user);
+    }
     push_author(&mut where_, filters, "i.author_id");
     if let Some(assignee) = &filters.assignee {
         where_.bind(
@@ -541,11 +680,13 @@ async fn search_issues(
     };
     let sql = format!(
         r#"
-        SELECT i.id, i.title, i.body as excerpt, r.name as repo_name, u.username as owner_name, i.state, i.number
+        SELECT i.id, i.title, i.body as excerpt, r.name as repo_name,
+               COALESCE(o.name, u.username) as owner_name, i.state, i.number
         FROM issues_fts
         JOIN issues i ON i.id = issues_fts.rowid
         JOIN repositories r ON r.id = i.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
+        LEFT JOIN organizations o ON o.id = r.org_id
         {joins}
         WHERE {}
         {order}
@@ -666,6 +807,13 @@ async fn search_pulls(
     );
     push_state_pull(&mut where_, filters);
     push_label_pull(&mut where_, filters);
+    push_milestone(&mut where_, filters, "p.milestone_id", "p.repo_id");
+    if let Some(user) = &filters.mentions {
+        push_mentions_pull(&mut where_, user);
+    }
+    if let Some(user) = &filters.participant {
+        push_participant_pull(&mut where_, user);
+    }
     if filters.no_label {
         where_.push(
             "(p.labels IS NULL OR TRIM(p.labels) = '' OR TRIM(p.labels) = '[]' OR TRIM(p.labels) = 'null')",
@@ -735,11 +883,13 @@ async fn search_pulls(
     };
     let sql = format!(
         r#"
-        SELECT p.id, p.title, p.body as excerpt, r.name as repo_name, u.username as owner_name,
+        SELECT p.id, p.title, p.body as excerpt, r.name as repo_name,
+               COALESCE(o.name, u.username) as owner_name,
                CASE WHEN p.merged_at IS NOT NULL THEN 'merged' ELSE p.state END as state, p.number
         FROM pull_requests p
         JOIN repositories r ON r.id = p.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
+        LEFT JOIN organizations o ON o.id = r.org_id
         {joins}
         WHERE {}
         {order}
@@ -854,11 +1004,13 @@ async fn search_wiki(
     };
     let sql = format!(
         r#"
-        SELECT w.id, w.title, SUBSTR(w.content, 1, 200) as excerpt, r.name as repo_name, u.username as owner_name
+        SELECT w.id, w.title, SUBSTR(w.content, 1, 200) as excerpt, r.name as repo_name,
+               COALESCE(o.name, u.username) as owner_name
         FROM wiki_pages_fts
         JOIN wiki_pages w ON w.id = wiki_pages_fts.rowid
         JOIN repositories r ON r.id = w.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
+        LEFT JOIN organizations o ON o.id = r.org_id
         {joins}
         WHERE {}
         {order}

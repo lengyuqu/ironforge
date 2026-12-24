@@ -136,6 +136,28 @@ impl ChecksFilter {
     }
 }
 
+/// Issue/PR milestone filter: `milestone:TITLE`, `milestone:none` or `milestone:*`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MilestoneFilter {
+    Any,
+    None,
+    Title(String),
+}
+
+impl MilestoneFilter {
+    fn parse(value: &str) -> Result<Self, SearchError> {
+        let value = value.trim();
+        if value.is_empty() {
+            return Err(invalid("empty milestone filter"));
+        }
+        match value.to_ascii_lowercase().as_str() {
+            "*" | "any" => Ok(MilestoneFilter::Any),
+            "none" => Ok(MilestoneFilter::None),
+            _ => Ok(MilestoneFilter::Title(value.to_string())),
+        }
+    }
+}
+
 /// Repository visibility filter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Visibility {
@@ -338,6 +360,14 @@ pub struct SearchFilters {
     pub assignee: Option<String>,
     pub no_assignee: bool,
     pub no_label: bool,
+    /// Issues/PRs: milestone title, `none` or `*`.
+    pub milestone: Option<MilestoneFilter>,
+    /// Issues/PRs: a user mentioned as `@username` in the title, body or comments.
+    pub mentions: Option<String>,
+    /// Issues/PRs: a participant (author, assignee/reviewer or commenter).
+    pub participant: Option<String>,
+    /// Repository namespace scope (user or organization names); several are ORed.
+    pub owners: Vec<String>,
     /// Pull requests: a user (or `@me`) with a pending review request.
     pub review_requested: Option<String>,
     /// Pull requests: combined CI check state of the head commit.
@@ -410,6 +440,26 @@ impl SearchFilters {
             "no-label" | "no_label" if kind.has_labels() => {
                 self.no_label = parse_bool(value, "no-label")?;
             }
+            "milestone" if kind.has_state() => {
+                set_once(&mut self.milestone, MilestoneFilter::parse(value)?, "milestone")?;
+            }
+            "mentions" | "mention" if kind.has_state() => {
+                set_once(&mut self.mentions, value.to_string(), "mentions")?;
+            }
+            "participant" | "involves" if kind.has_state() => {
+                set_once(&mut self.participant, value.to_string(), "participant")?;
+            }
+            "owner" | "org" => {
+                let owner = value.trim();
+                if owner.is_empty()
+                    || owner.chars().any(|c| c.is_whitespace() || c.is_control())
+                {
+                    return Err(invalid("owner filter must be a single user or organization name"));
+                }
+                if !self.owners.iter().any(|existing| existing == owner) {
+                    self.owners.push(owner.to_string());
+                }
+            }
             "review-requested" | "review_requested" if kind == Kind::Pulls => {
                 set_once(
                     &mut self.review_requested,
@@ -460,7 +510,7 @@ impl SearchFilters {
                 let parsed = Visibility::parse(value)?;
                 set_once(&mut self.visibility, parsed, "visibility")?;
             }
-            "archived" if kind == Kind::Repos => {
+            "archived" if kind == Kind::Repos || kind.has_state() => {
                 set_once(
                     &mut self.archived,
                     parse_bool(value, "archived")?,
@@ -540,6 +590,10 @@ impl SearchFilters {
             || self.assignee.is_some()
             || self.no_assignee
             || self.no_label
+            || self.milestone.is_some()
+            || self.mentions.is_some()
+            || self.participant.is_some()
+            || !self.owners.is_empty()
             || self.review_requested.is_some()
             || self.checks.is_some()
             || self.state.is_some()
@@ -570,6 +624,13 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
         "no_assignee",
         "no-label",
         "no_label",
+        "milestone",
+        "mentions",
+        "mention",
+        "participant",
+        "involves",
+        "owner",
+        "org",
         "review-requested",
         "review_requested",
         "checks",
@@ -595,15 +656,17 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
     // Each arm answers "is this qualifier owned by a *different* kind?".
     ALL.contains(&key)
         && match key {
-            "repo" | "repository" | "created" | "updated" | "sort" | "order" => false,
+            "repo" | "repository" | "created" | "updated" | "sort" | "order" | "owner" | "org" => false,
             "author" | "user" => !kind.has_author(),
             "assignee" | "no-assignee" | "no_assignee" => kind != Kind::Issues,
             "no-label" | "no_label" => !kind.has_labels(),
+            "milestone" | "mentions" | "mention" | "participant" | "involves" => !kind.has_state(),
             "review-requested" | "review_requested" | "checks" | "check" => kind != Kind::Pulls,
             "state" | "is" => !kind.has_state(),
             "label" => !kind.has_labels(),
             "draft" | "base" | "head" | "merged" | "merged-at" => kind != Kind::Pulls,
-            "visibility" | "archived" => kind != Kind::Repos,
+            "visibility" => kind != Kind::Repos,
+            "archived" => kind != Kind::Repos && !kind.has_state(),
             "language" | "filename" => kind != Kind::Code,
             "path" => !matches!(kind, Kind::Code | Kind::Commits),
             _ => false,
