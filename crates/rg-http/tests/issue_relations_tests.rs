@@ -294,3 +294,31 @@ async fn a_link_and_a_transfer_cannot_both_commit() {
         _ => panic!("unexpected relationship / transfer outcomes {status:?}"),
     }
 }
+
+#[tokio::test]
+async fn link_and_transfer_resume_after_sqlite_writer_releases_the_graph() {
+    use sea_orm::{ConnectionTrait, DatabaseBackend, TransactionTrait};
+    let f = fixture("locked").await;
+    if f.db.get_database_backend() != DatabaseBackend::Sqlite {
+        return;
+    }
+    create_repo(f.api.trim_end_matches("/api/v1"), &f.token, "destination").await;
+    let lock = f.db.begin().await.unwrap();
+    lock.execute_unprepared("UPDATE issues SET id = id WHERE 0")
+        .await
+        .unwrap();
+    let transfer = f
+        .client
+        .post(f.url(4, "transfer"))
+        .bearer_auth(&f.token)
+        .json(&json!({"new_owner":f.owner,"repo_name":"destination"}));
+    let unlock = async {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        lock.rollback().await.unwrap();
+    };
+    let (edge, moved, _) = tokio::join!(f.add(1, 2).send(), transfer.send(), unlock);
+    assert_eq!(edge.unwrap().status(), 200);
+    assert_eq!(moved.unwrap().status(), 200);
+    let linked = check(f.get(1), 200).await;
+    assert_eq!(linked["blocked_by"][0]["number"], 2);
+}

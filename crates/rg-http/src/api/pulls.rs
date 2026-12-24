@@ -1,6 +1,6 @@
 //! REST API handlers for Pull Requests.
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, RawQuery, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
@@ -108,6 +108,7 @@ pub struct UpdatedPrResponse {
     pub auto_merge_strategy: Option<String>,
     pub auto_merge_enabled_by_id: Option<i64>,
     pub auto_merge_enabled_at: Option<chrono::DateTime<chrono::Utc>>,
+    pub auto_merge_expected_head_sha: Option<String>,
     pub author_id: i64,
     pub reviewer_id: Option<i64>,
     pub head_branch: String,
@@ -138,6 +139,7 @@ impl From<rg_db::entities::pull_request::Model> for UpdatedPrResponse {
             auto_merge_strategy: pr.auto_merge_strategy,
             auto_merge_enabled_by_id: pr.auto_merge_enabled_by_id,
             auto_merge_enabled_at: pr.auto_merge_enabled_at,
+            auto_merge_expected_head_sha: pr.auto_merge_expected_head_sha,
             author_id: pr.author_id,
             reviewer_id: pr.reviewer_id,
             head_branch: pr.head_branch,
@@ -169,6 +171,9 @@ pub struct UpdatePrRequest {
     /// Tri-state: absent = untouched, JSON null = clear, integer = set (A4).
     #[serde(default, deserialize_with = "de_clearable_i64")]
     pub milestone_id: Option<Option<i64>>,
+    /// New base branch of an open pull request; absent leaves it unchanged.
+    #[serde(default)]
+    pub base_branch: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -191,6 +196,10 @@ pub struct MergePrRequest {
 pub struct EnableAutoMergeRequest {
     /// merge / squash / rebase
     pub strategy: String,
+    /// Bind auto-merge / the queue entry to this head commit (full SHA). A
+    /// later push that moves the head cancels it instead of merging new work.
+    #[serde(default)]
+    pub expected_head_sha: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -202,6 +211,7 @@ pub struct MergeQueueEntryResponse {
     pub title: String,
     pub strategy: String,
     pub status: String,
+    pub expected_head_sha: Option<String>,
     pub enqueued_by_id: i64,
     pub created_at: chrono::DateTime<chrono::Utc>,
 }
@@ -209,8 +219,79 @@ pub struct MergeQueueEntryResponse {
 #[derive(Deserialize)]
 pub struct ListQuery {
     pub state: Option<String>,
+    /// Author username (or `@me`).
+    #[serde(default)]
+    pub author: Option<String>,
+    /// Exact base branch name.
+    #[serde(default)]
+    pub base: Option<String>,
+    /// Exact head branch name.
+    #[serde(default)]
+    pub head: Option<String>,
+    /// `true` for drafts only, `false` for non-drafts only.
+    #[serde(default)]
+    pub draft: Option<String>,
+    /// Case-insensitive literal substring of the title or body.
+    #[serde(default)]
+    pub q: Option<String>,
+    /// Alias of `q` kept for clients that spell it `search`.
+    #[serde(default)]
+    pub search: Option<String>,
+    /// Assignee username (or `@me`).
+    #[serde(default)]
+    pub assignee: Option<String>,
     #[serde(flatten)]
     pub pagination: PaginationParams,
+}
+
+fn percent_decode_component(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        match bytes[index] {
+            b'+' => {
+                out.push(b' ');
+                index += 1;
+            }
+            b'%' if index + 2 < bytes.len() => {
+                let hex = std::str::from_utf8(&bytes[index + 1..index + 3]).ok();
+                if let Some(byte) = hex.and_then(|hex| u8::from_str_radix(hex, 16).ok()) {
+                    out.push(byte);
+                    index += 3;
+                } else {
+                    out.push(bytes[index]);
+                    index += 1;
+                }
+            }
+            byte => {
+                out.push(byte);
+                index += 1;
+            }
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn parse_filter_bool(value: &str, name: &str) -> Result<bool, AppError> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "true" | "1" | "yes" => Ok(true),
+        "false" | "0" | "no" => Ok(false),
+        _ => Err(AppError::bad_request(format!(
+            "invalid {name} value; expected true or false"
+        ))),
+    }
+}
+
+async fn filter_user_id(state: &AppState, headers: &axum::http::HeaderMap, raw: &str) -> i64 {
+    let name = raw.trim();
+    if name == "@me" {
+        return super::auth::extract_user_id(headers, &state.jwt_secret).unwrap_or(-1);
+    }
+    match rg_db::ops::user_ops::find_by_username(&state.db, name).await {
+        Ok(Some(user)) => user.id,
+        _ => -1,
+    }
 }
 
 // ── PR handlers ─────────────────────────────────────────────────────────
@@ -233,18 +314,105 @@ pub async fn list_prs(
     Path((owner, repo)): Path<(String, String)>,
     headers: axum::http::HeaderMap,
     Query(params): Query<ListQuery>,
+    RawQuery(raw_query): RawQuery,
 ) -> impl IntoResponse {
     if let Err(e) = require_read(&state, &headers, &owner, &repo).await {
         return e.into_response();
     }
 
+    // Repeated `label=` parameters cannot be deserialized by the query
+    // extractor into a Vec; collect them from the raw query string so every
+    // occurrence is kept.
+    let labels: Vec<String> = raw_query
+        .as_deref()
+        .map(|raw| {
+            raw.split('&')
+                .filter_map(|pair| {
+                    let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+                    (percent_decode_component(key) == "label")
+                        .then(|| percent_decode_component(value))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let state_filter = params.state.as_deref();
     let pagination = params.pagination.clamp();
-    match rg_core::pull_request::list_prs_paginated(
+    let mut filter = rg_db::ops::pull_request_ops::PullListFilter::default();
+    let mut applied: Vec<&'static str> = Vec::new();
+    if let Some(author) = params.author.as_deref() {
+        if author.trim().is_empty() {
+            return AppError::bad_request("author must not be empty").into_response();
+        }
+        filter.author_id = Some(filter_user_id(&state, &headers, author).await);
+        applied.push("author");
+    }
+    if let Some(assignee) = params.assignee.as_deref() {
+        if assignee.trim().is_empty() {
+            return AppError::bad_request("assignee must not be empty").into_response();
+        }
+        filter.assignee_id = Some(filter_user_id(&state, &headers, assignee).await);
+        applied.push("assignee");
+    }
+    if let Some(base) = params.base.as_deref() {
+        if base.trim().is_empty() {
+            return AppError::bad_request("base must not be empty").into_response();
+        }
+        filter.base = Some(base.trim().to_string());
+        applied.push("base");
+    }
+    if let Some(head) = params.head.as_deref() {
+        if head.trim().is_empty() {
+            return AppError::bad_request("head must not be empty").into_response();
+        }
+        filter.head = Some(head.trim().to_string());
+        applied.push("head");
+    }
+    if let Some(draft) = params.draft.as_deref() {
+        match parse_filter_bool(draft, "draft") {
+            Ok(value) => {
+                filter.draft = Some(value);
+                applied.push("draft");
+            }
+            Err(error) => return error.into_response(),
+        }
+    }
+    if !labels.is_empty() {
+        for label in &labels {
+            if label.trim().is_empty() {
+                return AppError::bad_request("label must not be empty").into_response();
+            }
+        }
+        filter.labels = labels
+            .iter()
+            .map(|label| label.trim().to_string())
+            .collect();
+        applied.push("label");
+    }
+    let mut search_applied = false;
+    if let Some(q) = params.q.as_deref() {
+        if q.is_empty() {
+            return AppError::bad_request("q must not be empty").into_response();
+        }
+        filter.search = Some(q.to_string());
+        applied.push("q");
+        search_applied = true;
+    }
+    if let Some(search) = params.search.as_deref() {
+        if search.is_empty() {
+            return AppError::bad_request("search must not be empty").into_response();
+        }
+        if search_applied {
+            return AppError::bad_request("use either q or search, not both").into_response();
+        }
+        filter.search = Some(search.to_string());
+        applied.push("search");
+    }
+    match rg_core::pull_request::list_prs_paginated_filtered(
         &state.db,
         &owner,
         &repo,
         state_filter,
+        &filter,
         pagination.offset(),
         pagination.limit(),
     )
@@ -254,11 +422,39 @@ pub async fn list_prs(
             // T26: one batch lookup for the whole page; `author_id` is unchanged.
             let data =
                 super::actor_ref::annotate(&state, data, "author_ref", |pr| pr.author_id).await;
-            (
-                StatusCode::OK,
-                Json(PaginatedResponse::new(data, &pagination, total as u64)),
-            )
-                .into_response()
+            let mut items = Vec::with_capacity(data.len());
+            for row in data {
+                let head_repo_id = row.row.head_repo_id;
+                let mut value = match serde_json::to_value(&row) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        return AppError::internal(format!(
+                            "could not encode pull request: {error}"
+                        ))
+                        .into_response()
+                    }
+                };
+                if let Some(head_repo_id) = head_repo_id {
+                    if let Ok(Some((head_owner, head_name))) =
+                        rg_core::repo::service::repo_owner_and_name_by_id(&state.db, head_repo_id)
+                            .await
+                    {
+                        value["head_repo_owner"] = serde_json::json!(head_owner);
+                        value["head_repo_name"] = serde_json::json!(head_name);
+                    }
+                }
+                items.push(value);
+            }
+            let mut body =
+                serde_json::to_value(PaginatedResponse::new(items, &pagination, total as u64))
+                    .unwrap_or_else(|_| serde_json::json!({"data": [], "pagination": {}}));
+            if !applied.is_empty() {
+                // Tells clients these filters ran on the server before
+                // pagination; an older server ignores unknown query keys and
+                // omits this marker.
+                body["applied_filters"] = serde_json::json!(applied);
+            }
+            (StatusCode::OK, Json(body)).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
     }
@@ -292,6 +488,9 @@ pub async fn get_pr(
             // Enrich fork PRs with the head repository's namespace/name so
             // clients can build the clone URL (the row only stores an id).
             let mut body = serde_json::json!(pr);
+            // Without an explicit capability, a client must not send a
+            // pinned request to a server that would ignore its SHA.
+            body["supports_expected_head_binding"] = serde_json::json!(true);
             if let Some(head_repo_id) = pr.head_repo_id {
                 match rg_core::repo::service::repo_owner_and_name_by_id(&state.db, head_repo_id)
                     .await
@@ -552,6 +751,7 @@ pub async fn update_pr(
 
     match rg_core::pull_request::update_pr(
         &state.db,
+        Some(&state.repo_root),
         &owner,
         &repo,
         number,
@@ -560,6 +760,7 @@ pub async fn update_pr(
         req.state,
         req.draft,
         req.milestone_id,
+        req.base_branch,
         actor_id,
     )
     .await
@@ -785,8 +986,50 @@ pub async fn enable_auto_merge(
         Ok(strategy) => strategy,
         Err(error) => return AppError::from(error).into_response(),
     };
-    if let Err(error) = rg_core::pull_request::enable_auto_merge(
-        &state.db, &owner, &repo, number, strategy, actor_id,
+    let expected = match req.expected_head_sha.as_deref() {
+        Some(raw) => match rg_core::pull_request::normalize_expected_head(raw) {
+            Ok(sha) => Some(sha),
+            Err(error) => return AppError::from(error).into_response(),
+        },
+        None => None,
+    };
+    if let Some(expected) = expected.as_deref() {
+        let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
+            Ok(pr) => pr,
+            Err(error) => return AppError::from(error).into_response(),
+        };
+        let live = match rg_core::pull_request::live_head_sha(
+            &state.db,
+            &state.repo_root,
+            &owner,
+            &repo,
+            &pr,
+        )
+        .await
+        {
+            Ok(live) => live,
+            Err(error) => return AppError::from(error).into_response(),
+        };
+        if live.as_deref() != Some(expected) {
+            return AppError::conflict_because(
+                "REF_ADVANCED",
+                true,
+                "the pull request's head branch moved; it is no longer at the expected commit",
+                serde_json::json!({ "current_sha": live, "expected_sha": expected }),
+                "re-read the pull request, review the new commits, and retry with expected_head_sha set to current_sha",
+            )
+            .into_response();
+        }
+    }
+    if let Err(error) = rg_core::pull_request::enable_auto_merge_with_expected_head(
+        &state.db,
+        Some(&state.repo_root),
+        &owner,
+        &repo,
+        number,
+        strategy,
+        actor_id,
+        expected.as_deref(),
     )
     .await
     {
@@ -866,6 +1109,7 @@ pub async fn list_merge_queue(
             title: pr.title,
             strategy: entry.strategy,
             status: entry.status,
+            expected_head_sha: entry.expected_head_sha,
             enqueued_by_id: entry.enqueued_by_id,
             created_at: entry.created_at,
         });
@@ -899,12 +1143,45 @@ pub async fn enqueue_merge_queue(
         Ok(strategy) => strategy,
         Err(error) => return AppError::from(error).into_response(),
     };
-    let entry = match rg_core::pull_request::merge_queue::enqueue(
+    let expected = match req.expected_head_sha.as_deref() {
+        Some(raw) => match rg_core::pull_request::normalize_expected_head(raw) {
+            Ok(sha) => Some(sha),
+            Err(error) => return AppError::from(error).into_response(),
+        },
+        None => None,
+    };
+    if let Some(expected) = expected.as_deref() {
+        let live = match rg_core::pull_request::live_head_sha(
+            &state.db,
+            &state.repo_root,
+            &owner,
+            &repo,
+            &pr,
+        )
+        .await
+        {
+            Ok(live) => live,
+            Err(error) => return AppError::from(error).into_response(),
+        };
+        if live.as_deref() != Some(expected) {
+            return AppError::conflict_because(
+                "REF_ADVANCED",
+                true,
+                "the pull request's head branch moved; it is no longer at the expected commit",
+                serde_json::json!({ "current_sha": live, "expected_sha": expected }),
+                "re-read the pull request, review the new commits, and retry with expected_head_sha set to current_sha",
+            )
+            .into_response();
+        }
+    }
+    let entry = match rg_core::pull_request::merge_queue::enqueue_with_expected_head(
         &state.db,
+        &state.repo_root,
         &repository,
         &pr,
         actor_id,
         strategy,
+        expected.as_deref(),
     )
     .await
     {

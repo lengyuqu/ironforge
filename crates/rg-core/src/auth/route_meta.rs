@@ -344,6 +344,12 @@ pub const ROUTES: &[RouteMeta] = &[
         .open()
         .idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/timeline").idem(),
+    // Metadata writes: they move no ref, but a branch-limited token is
+    // refused (matching the pre-registry behaviour for these paths).
+    repo("/repos/{owner}/{name}/pulls/{number}/labels").idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/labels/{label}").idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/assignees").idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/assignees/{username}").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/comments/{id}/resolution")
         .open()
         .idem(),
@@ -511,6 +517,8 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/user/notification-preferences"),
     user("/user/remote-credentials"),
     user("/user/remote-credentials/{id}"),
+    repo("/repos/{owner}/{name}/autolinks"),
+    repo("/repos/{owner}/{name}/autolinks/{id}"),
     repo("/repos/{owner}/{name}/star"),
     repo("/repos/{owner}/{name}/starred"),
     repo("/repos/{owner}/{name}/stargazers"),

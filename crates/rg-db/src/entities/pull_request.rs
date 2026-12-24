@@ -23,6 +23,9 @@ pub struct Model {
     pub auto_merge_strategy: Option<String>,
     pub auto_merge_enabled_by_id: Option<i64>,
     pub auto_merge_enabled_at: Option<DateTimeUtc>,
+    /// When set, auto-merge is bound to this head commit and cancels if the
+    /// branch moves instead of merging a newer commit.
+    pub auto_merge_expected_head_sha: Option<String>,
     /// User who opened the PR
     pub author_id: i64,
     /// Assigned reviewer (nullable)

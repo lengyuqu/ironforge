@@ -52,7 +52,7 @@ where
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct CreateIssueRequest {
     pub title: String,
     #[serde(default)]
@@ -64,18 +64,32 @@ pub struct CreateIssueRequest {
     /// Usernames to assign (ISSUE-105). Requires write access.
     #[serde(default)]
     pub assignees: Option<Vec<String>>,
+    /// Parent issue number in the same repository.
+    #[serde(default)]
+    pub parent: Option<i64>,
+    /// Issues whose parent becomes the new issue.
+    #[serde(default)]
+    pub children: Option<Vec<i64>>,
+    /// Issues blocked by the new issue.
+    #[serde(default)]
+    pub blocks: Option<Vec<i64>>,
+    /// Issues that block the new issue.
+    #[serde(default)]
+    pub blocked_by: Option<Vec<i64>>,
+    #[schema(ignore)]
     issue_form: Option<IssueFormSubmission>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 struct IssueFormSubmission {
     file_name: String,
     version: String,
     #[serde(default)]
+    #[schema(value_type = Object)]
     answers: BTreeMap<String, rg_core::issue_template::FormAnswer>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateIssueRequest {
     #[serde(default)]
     pub title: Option<String>,
@@ -109,6 +123,27 @@ pub struct UpdateIssueRequest {
     /// response. A mismatch returns 409 VERSION_CONFLICT.
     #[serde(default)]
     pub expected_updated_at: Option<String>,
+    /// Set/replace (`number`) or clear (`null`) the parent; absent leaves it unchanged.
+    #[serde(default, deserialize_with = "de_clearable_i64")]
+    pub parent: Option<Option<i64>>,
+    /// Add child issues (their parent becomes this issue).
+    #[serde(default)]
+    pub add_children: Option<Vec<i64>>,
+    /// Remove child issues whose parent is this issue.
+    #[serde(default)]
+    pub remove_children: Option<Vec<i64>>,
+    /// Add issues that block this issue.
+    #[serde(default)]
+    pub add_blocked_by: Option<Vec<i64>>,
+    /// Remove blockers of this issue.
+    #[serde(default)]
+    pub remove_blocked_by: Option<Vec<i64>>,
+    /// Add issues blocked by this issue.
+    #[serde(default)]
+    pub add_blocks: Option<Vec<i64>>,
+    /// Remove issues blocked by this issue.
+    #[serde(default)]
+    pub remove_blocks: Option<Vec<i64>>,
 }
 
 #[derive(Deserialize)]
@@ -177,6 +212,25 @@ pub struct SetAssigneesRequest {
     /// Assignee usernames; empty list clears all assignees.
     #[serde(default)]
     pub assignees: Vec<String>,
+}
+
+/// Resolve the `@me` list filter to the authenticated actor. Anonymous
+/// callers and missing actors are refused explicitly instead of treating `@me`
+/// as a username or dropping the filter.
+async fn resolve_me_filter_user(
+    state: &AppState,
+    actor_id: Option<i64>,
+    field: &str,
+) -> Result<i64, AppError> {
+    let Some(actor_id) = actor_id else {
+        return Err(AppError::bad_request("@me needs an authenticated caller"));
+    };
+    let user = rg_db::ops::user_ops::find_by_id(&state.db, actor_id)
+        .await
+        .map_err(AppError::internal)?
+        .ok_or_else(|| AppError::bad_request("the acting account no longer exists"))?;
+    let _ = field;
+    Ok(user.id)
 }
 
 /// List valid Markdown and YAML issue templates from the repository default branch.
@@ -342,6 +396,11 @@ pub struct CommentResponse {
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("state" = Option<String>, Query, description = "open, closed or all"),
+        ("labels" = Option<String>, Query, description = "Comma-separated label names"),
+        ("assignee" = Option<String>, Query, description = "Assignee username, or @me for the authenticated caller"),
+        ("author" = Option<String>, Query, description = "Author username, or @me for the authenticated caller"),
+        ("milestone" = Option<String>, Query, description = "Milestone id, none or *"),
         ("q" = Option<String>, Query, description = "Search issue titles and bodies"),
         ("sort" = Option<String>, Query, description = "newest (default), oldest, recently_updated, least_recently_updated"),
     ),
@@ -369,31 +428,41 @@ pub async fn list_issues(
         return AppError::bad_request("issue search must be at most 200 characters")
             .into_response();
     }
+    let actor_id = super::auth::extract_user_id(&headers, &state.jwt_secret);
     let assignee = match params.assignee.as_deref().map(str::trim) {
-        Some(username) if !username.is_empty() => {
-            match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
-                Ok(Some(user)) => Some(user.id),
-                Ok(None) => {
-                    return AppError::not_found(format!("unknown assignee: {username}"))
-                        .into_response();
-                }
-                Err(e) => return AppError::from(e).into_response(),
-            }
+        Some("") => {
+            return AppError::bad_request("assignee filter cannot be empty").into_response();
         }
-        _ => None,
+        Some("@me") => match resolve_me_filter_user(&state, actor_id, "assignee").await {
+            Ok(id) => Some(id),
+            Err(error) => return error.into_response(),
+        },
+        Some(username) => match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
+            Ok(Some(user)) => Some(user.id),
+            Ok(None) => {
+                return AppError::not_found(format!("unknown assignee: {username}"))
+                    .into_response();
+            }
+            Err(e) => return AppError::from(e).into_response(),
+        },
+        None => None,
     };
     let author = match params.author.as_deref().map(str::trim) {
-        Some(username) if !username.is_empty() => {
-            match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
-                Ok(Some(user)) => Some(user.id),
-                Ok(None) => {
-                    return AppError::not_found(format!("unknown author: {username}"))
-                        .into_response();
-                }
-                Err(e) => return AppError::from(e).into_response(),
-            }
+        Some("") => {
+            return AppError::bad_request("author filter cannot be empty").into_response();
         }
-        _ => None,
+        Some("@me") => match resolve_me_filter_user(&state, actor_id, "author").await {
+            Ok(id) => Some(id),
+            Err(error) => return error.into_response(),
+        },
+        Some(username) => match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
+            Ok(Some(user)) => Some(user.id),
+            Ok(None) => {
+                return AppError::not_found(format!("unknown author: {username}")).into_response();
+            }
+            Err(e) => return AppError::from(e).into_response(),
+        },
+        None => None,
     };
     let milestone = match params.milestone.as_deref().map(str::trim) {
         None | Some("") => None,
@@ -541,7 +610,7 @@ async fn transferred_issue_location(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
     ),
-    request_body(content = serde_json::Value),
+    request_body(content = CreateIssueRequest),
     responses(
         (status = 201, description = "Created", body = serde_json::Value),
         (status = 400, description = "Bad request", body = serde_json::Value),
@@ -577,9 +646,16 @@ pub async fn create_issue(
 
     // Assigning users or attaching labels/milestones are management fields:
     // they require write access (same rule as PATCH).
+    let relation_input = rg_core::issue::relations::IssueRelationInput {
+        parent: req.parent,
+        children: req.children.clone().unwrap_or_default(),
+        blocks: req.blocks.clone().unwrap_or_default(),
+        blocked_by: req.blocked_by.clone().unwrap_or_default(),
+    };
     let touches_management = req.assignees.as_ref().is_some_and(|l| !l.is_empty())
         || req.labels.as_ref().is_some_and(|l| !l.is_empty())
-        || req.milestone_id.is_some();
+        || req.milestone_id.is_some()
+        || !relation_input.is_empty();
     if touches_management {
         let can_write =
             rg_core::repo::service::can_write_repo(&state.db, &repo_model, Some(user_id))
@@ -635,7 +711,7 @@ pub async fn create_issue(
         return e.into_response();
     }
 
-    match rg_core::issue::create_issue_with_assignees(
+    match rg_core::issue::create_issue_with_relations(
         &state.db,
         repo_model.id,
         user_id,
@@ -644,6 +720,7 @@ pub async fn create_issue(
         req.labels,
         req.milestone_id,
         req.assignees.filter(|l| !l.is_empty()),
+        relation_input,
     )
     .await
     {
@@ -700,7 +777,7 @@ async fn render_issue_form(
         ("name" = String, Path, description = "name"),
         ("number" = i64, Path, description = "number"),
     ),
-    request_body(content = serde_json::Value),
+    request_body(content = UpdateIssueRequest),
     responses(
         (status = 200, description = "Updated", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
@@ -748,6 +825,15 @@ pub async fn update_issue(
                 return AppError::internal("permission check failed").into_response();
             }
         };
+    let relations = rg_core::issue::relations::RelationPatch {
+        parent: req.parent,
+        add_children: req.add_children.clone().unwrap_or_default(),
+        remove_children: req.remove_children.clone().unwrap_or_default(),
+        add_blocked_by: req.add_blocked_by.clone().unwrap_or_default(),
+        remove_blocked_by: req.remove_blocked_by.clone().unwrap_or_default(),
+        add_blocks: req.add_blocks.clone().unwrap_or_default(),
+        remove_blocks: req.remove_blocks.clone().unwrap_or_default(),
+    };
     let touches_management_fields = req.labels.is_some()
         || req.add_labels.is_some()
         || req.remove_labels.is_some()
@@ -755,7 +841,8 @@ pub async fn update_issue(
         || req.add_assignees.is_some()
         || req.remove_assignees.is_some()
         || req.assignee_id.is_some()
-        || req.milestone_id.is_some();
+        || req.milestone_id.is_some()
+        || !relations.is_empty();
 
     if !can_read {
         return AppError::forbidden("access denied").into_response();
@@ -799,6 +886,7 @@ pub async fn update_issue(
         assignee_id: req.assignee_id,
         milestone_id: req.milestone_id,
         expected_updated_at: req.expected_updated_at,
+        relations,
     };
     match rg_core::issue::patch_issue(&state.db, &owner, &repo, number, &patch, user_id).await {
         Ok(issue) => {

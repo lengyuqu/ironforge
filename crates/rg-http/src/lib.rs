@@ -1091,7 +1091,9 @@ fn build_routes(
         )
         .route(
             "/repos/{owner}/{name}/pulls/{number}/reviews/{id}",
-            get(api::reviews::get_review),
+            get(api::reviews::get_review)
+                .patch(api::reviews::update_pr_comment)
+                .delete(api::reviews::delete_pr_comment),
         )
         .route(
             "/repos/{owner}/{name}/pulls/{number}/reviews/{id}/dismiss",
@@ -1104,6 +1106,22 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/pulls/{number}/timeline",
             get(api::reviews::get_review_timeline),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/labels",
+            get(api::pr_collab::list_pr_labels).post(api::pr_collab::add_pr_labels),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/labels/{label}",
+            delete(api::pr_collab::remove_pr_label),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/assignees",
+            get(api::pr_collab::list_pr_assignees).post(api::pr_collab::add_pr_assignees),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/assignees/{username}",
+            delete(api::pr_collab::remove_pr_assignee),
         )
         .route(
             "/repos/{owner}/{name}/pulls/{number}/comments/{id}/resolution",
@@ -1203,7 +1221,7 @@ fn build_routes(
         )
         .route(
             "/repos/{owner}/{name}/pipelines/{id}",
-            get(api::ci::get_pipeline),
+            get(api::ci::get_pipeline).delete(api::ci::delete_pipeline),
         )
         .route(
             "/repos/{owner}/{name}/pipelines/{id}/retry",
@@ -1521,7 +1539,7 @@ fn build_routes(
         )
         .route(
             "/repos/{owner}/{name}/actions/retention/expired",
-            axum::routing::delete(api::ci_retention::cleanup),
+            get(api::ci_retention::preview_expired).delete(api::ci_retention::cleanup),
         )
         .route(
             "/repos/{owner}/{name}/actions/secrets",
@@ -1640,6 +1658,18 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/refs/tags/delete",
             post(api::repo_refs::delete_tag),
+        )
+        // Repository autolinks: map a short prefix to an external URL template.
+        .route(
+            "/repos/{owner}/{name}/autolinks",
+            get(api::repo_autolinks::list_autolinks)
+                .post(api::repo_autolinks::create_autolink),
+        )
+        .route(
+            "/repos/{owner}/{name}/autolinks/{id}",
+            get(api::repo_autolinks::get_autolink)
+                .patch(api::repo_autolinks::update_autolink)
+                .delete(api::repo_autolinks::delete_autolink),
         )
         // GPG Signatures
         .route(
@@ -1887,7 +1917,10 @@ fn build_routes(
                 .delete(api::remote_credentials::delete_user_credential),
         )
         // Star/Watch
-        .route("/repos/{owner}/{name}/star", put(api::repos::star_repo))
+        .route(
+            "/repos/{owner}/{name}/star",
+            put(api::repos::star_repo).delete(api::repos::unstar_repo),
+        )
         .route(
             "/repos/{owner}/{name}/starred",
             get(api::repos::get_starred_status),

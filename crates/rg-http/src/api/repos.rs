@@ -134,6 +134,10 @@ pub struct RepoResponse {
     /// The current viewer's repository write grant. Branch rules are evaluated on each write.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub viewer_can_write: Option<bool>,
+    /// Set on repository detail responses that support targeted organization forks.
+    pub supports_org_fork: Option<bool>,
+    /// Issue creation and updates accept relationship changes atomically.
+    pub supports_issue_relation_writes: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -282,6 +286,9 @@ pub struct ListReposQuery {
     /// `true` for forks only, `false` for non-forks only.
     #[serde(default)]
     pub fork: Option<String>,
+    /// Only repositories carrying this topic (case-insensitive).
+    #[serde(default)]
+    pub topic: Option<String>,
 }
 
 fn parse_bool_query(value: &str, name: &str) -> Result<bool, AppError> {
@@ -320,6 +327,17 @@ fn parse_repo_list_filters(
         filter.fork = Some(parse_bool_query(fork, "fork")?);
         applied.push("fork");
     }
+    if let Some(topic) = params.topic.as_deref() {
+        let topic = topic.trim();
+        if topic.is_empty()
+            || topic.len() > 50
+            || topic.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return Err(AppError::bad_request("invalid topic filter"));
+        }
+        filter.topic = Some(topic.to_ascii_lowercase());
+        applied.push("topic");
+    }
     Ok((filter, applied))
 }
 
@@ -351,6 +369,7 @@ fn filtered_repo_page(
         ("visibility" = Option<String>, Query, description = "Visibility filter: public, private or all"),
         ("archived" = Option<bool>, Query, description = "true for archived repositories only, false for active only"),
         ("fork" = Option<bool>, Query, description = "true for forks only, false for non-forks only"),
+        ("topic" = Option<String>, Query, description = "Only repositories with this topic (case-insensitive)"),
     ),
     responses(
         (status = 200, description = "List of repositories", body = PaginatedRepoResponse),
@@ -472,6 +491,8 @@ pub async fn get_repo(
                 });
             let mut response = repo_with_settings_version(&repo);
             response["viewer_can_write"] = serde_json::json!(can_write);
+            response["supports_org_fork"] = serde_json::json!(true);
+            response["supports_issue_relation_writes"] = serde_json::json!(true);
             (
                 [(header::CACHE_CONTROL, "private, no-store")],
                 Json(response),
@@ -505,6 +526,9 @@ pub struct UpdateRepoSettingsRequest {
     pub is_private: Option<bool>,
     /// Existing Git branch to use as the default.
     pub default_branch: Option<String>,
+    /// Replace the repository topics (normalized to lowercase, deduplicated).
+    #[serde(default)]
+    pub topics: Option<Vec<String>>,
 }
 
 /// Change the bare repository's symbolic HEAD with a compare-and-swap.
@@ -675,6 +699,35 @@ pub async fn update_repo_settings(
     }
 }
 
+/// Validate and normalize a replacement topic list for storage.
+fn normalize_topics(input: &[String]) -> Result<String, AppError> {
+    if input.len() > 20 {
+        return Err(AppError::bad_request(
+            "a repository may have at most 20 topics",
+        ));
+    }
+    let mut topics: Vec<String> = Vec::new();
+    for raw in input {
+        let topic = raw.trim().to_ascii_lowercase();
+        if topic.is_empty() || topic.len() > 50 {
+            return Err(AppError::bad_request("topics must be 1-50 characters long"));
+        }
+        if !topic
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        {
+            return Err(AppError::bad_request(
+                "topics may contain only ASCII letters, digits, '-', '_' or '.'",
+            ));
+        }
+        if !topics.contains(&topic) {
+            topics.push(topic);
+        }
+    }
+    serde_json::to_string(&topics)
+        .map_err(|error| AppError::internal(format!("failed to encode topics: {error}")))
+}
+
 async fn update_repo_settings_inner(
     state: &AppState,
     headers: &HeaderMap,
@@ -705,6 +758,7 @@ async fn update_repo_settings_inner(
             return Err(AppError::bad_request("invalid default branch"));
         }
     }
+    let topics = body.topics.as_deref().map(normalize_topics).transpose()?;
     let storage_owner = super::ci::resolve_repo_storage_owner(state, &repo, owner).await?;
     rg_core::platform::validate_repo_path(&storage_owner)
         .map_err(|e| AppError::bad_request(e.to_string()))?;
@@ -776,6 +830,9 @@ async fn update_repo_settings_inner(
     if let Some(private) = body.is_private {
         active.is_private = sea_orm::Set(private);
     }
+    if let Some(topics) = topics {
+        active.topics = sea_orm::Set(Some(topics));
+    }
     active.default_branch = sea_orm::Set(new_branch.clone());
     active.updated_at = sea_orm::Set(chrono::Utc::now());
     let updated = active.update(&txn).await.map_err(AppError::from)?;
@@ -817,6 +874,12 @@ pub struct WatchRequest {
     pub state: String,
 }
 
+#[derive(Deserialize)]
+pub struct StarQuery {
+    /// Omission keeps the toggle semantics used by the existing web client.
+    pub starred: Option<bool>,
+}
+
 /// PUT /api/v1/repos/:owner/:name/star
 #[utoipa::path(
     put,
@@ -825,6 +888,7 @@ pub struct WatchRequest {
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("starred" = Option<bool>, Query, description = "Set a specific state. Omit to toggle."),
     ),
     responses(
         (status = 200, description = "Updated", body = serde_json::Value),
@@ -834,6 +898,7 @@ pub struct WatchRequest {
 pub async fn star_repo(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<StarQuery>,
     Path((owner, name)): Path<(String, String)>,
 ) -> impl IntoResponse {
     let (repo, user_id) = match require_authenticated_read(&state, &headers, &owner, &name).await {
@@ -841,7 +906,50 @@ pub async fn star_repo(
         Err(e) => return e.into_response(),
     };
 
-    match rg_core::repo::service::toggle_star(&state.db, user_id, repo.id).await {
+    let result = match query.starred {
+        Some(desired) => {
+            rg_core::repo::service::set_star(&state.db, user_id, repo.id, desired).await
+        }
+        None => rg_core::repo::service::toggle_star(&state.db, user_id, repo.id).await,
+    };
+    match result {
+        Ok(starred) => (
+            StatusCode::OK,
+            Json(serde_json::json!({ "starred": starred })),
+        )
+            .into_response(),
+        Err(e) => AppError::internal(e.to_string()).into_response(),
+    }
+}
+
+/// DELETE /api/v1/repos/:owner/:name/star
+///
+/// Remove the caller's star (idempotent: an unstarred repository stays
+/// unstarred). The older `PUT` route toggles the star for the web UI.
+#[utoipa::path(
+    delete,
+    path = "/repos/{owner}/{name}/star",
+    tag = "Repositories",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+    ),
+    responses(
+        (status = 200, description = "Star removed", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+    ),
+)]
+pub async fn unstar_repo(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name)): Path<(String, String)>,
+) -> impl IntoResponse {
+    let (repo, user_id) = match require_authenticated_read(&state, &headers, &owner, &name).await {
+        Ok(pair) => pair,
+        Err(e) => return e.into_response(),
+    };
+
+    match rg_core::repo::service::set_star(&state.db, user_id, repo.id, false).await {
         Ok(starred) => (
             StatusCode::OK,
             Json(serde_json::json!({ "starred": starred })),
@@ -1448,17 +1556,37 @@ pub struct ForkRequest {
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
     ),
+    request_body = ForkRequest,
     responses(
-        (status = 201, description = "Created", body = serde_json::Value),
+        (status = 202, description = "Fork created", body = serde_json::Value),
         (status = 400, description = "Bad request", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Forbidden", body = serde_json::Value),
+        (status = 409, description = "Repository already exists at destination", body = serde_json::Value),
     ),
 )]
 pub async fn fork_repo_handler(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((owner, name)): Path<(String, String)>,
+    body: axum::body::Bytes,
 ) -> impl IntoResponse {
+    let request: ForkRequest = if body.is_empty() {
+        // Older clients call the route without a body.
+        ForkRequest { org: None }
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(request) => request,
+            Err(_) => {
+                return AppError::bad_request("invalid fork request body").into_response();
+            }
+        }
+    };
+    if let Some(org) = request.org.as_deref() {
+        if org.trim().is_empty() || org.trim() != org {
+            return AppError::bad_request("invalid target organization").into_response();
+        }
+    }
     let (_repo, user_id) = match require_authenticated_read(&state, &headers, &owner, &name).await {
         Ok(pair) => pair,
         Err(e) => return e.into_response(),
@@ -1471,17 +1599,28 @@ pub async fn fork_repo_handler(
         }
     };
 
-    match rg_core::repo::service::fork_repo(&state.db, user_id, &owner, &name, &state.repo_root)
-        .await
+    match rg_core::repo::service::fork_repo(
+        &state.db,
+        user_id,
+        &owner,
+        &name,
+        request.org.as_deref(),
+        &state.repo_root,
+    )
+    .await
     {
         Ok(repo) => {
             // Record audit log
             let details = serde_json::json!({
                 "source_owner": owner,
                 "source_name": name,
-                "fork_owner": claims.username
+                "fork_owner": claims.username,
+                "target_org": request.org
             });
-            let resource_name = format!("{}/{}", claims.username, name);
+            let resource_name = match request.org.as_deref() {
+                Some(org) => format!("{org}/{name}"),
+                None => format!("{}/{}", claims.username, name),
+            };
             record_audit(
                 &state.db,
                 user_id,

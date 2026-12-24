@@ -638,14 +638,12 @@ mod tests {
         assert!(manager.has_table(SYMBOL_COMMITS).await.unwrap());
         assert!(manager.has_table(SYMBOL_DEFINITIONS).await.unwrap());
 
-        // This migration is registered last, so one step down is this one.
-        crate::migrations::Migrator::down(&db, Some(1))
-            .await
-            .unwrap();
+        // Exercise this migration regardless of later registrations.
+        Migration.down(&manager).await.unwrap();
         assert!(!manager.has_table(SYMBOL_DEFINITIONS).await.unwrap());
         assert!(!manager.has_table(SYMBOL_COMMITS).await.unwrap());
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        Migration.up(&manager).await.unwrap();
         assert!(manager.has_table(SYMBOL_COMMITS).await.unwrap());
         assert!(manager.has_table(SYMBOL_DEFINITIONS).await.unwrap());
     }

@@ -294,6 +294,7 @@ async fn pull_request_detail_and_review_comments() {
             auto_merge_strategy: Set(None),
             auto_merge_enabled_by_id: Set(None),
             auto_merge_enabled_at: Set(None),
+            auto_merge_expected_head_sha: Set(None),
             author_id: Set(author_id),
             reviewer_id: Set(None),
             head_branch: Set("feature".to_string()),

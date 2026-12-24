@@ -26,6 +26,36 @@ pub struct CleanupResponse {
     pub failures: u64,
 }
 
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ExpiredArtifactPreview {
+    pub id: i64,
+    pub job_id: i64,
+    pub name: String,
+    pub size: i64,
+    pub expires_at: Option<String>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct ExpiredCachePreview {
+    pub id: i64,
+    pub key_hash: String,
+    pub size: i64,
+    pub expires_at: String,
+}
+
+/// Read-only preview of what retention cleanup would delete for one repo.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct RetentionPreviewResponse {
+    pub artifact_retention_days: i32,
+    pub cache_retention_days: i32,
+    pub artifacts: Vec<ExpiredArtifactPreview>,
+    pub caches: Vec<ExpiredCachePreview>,
+    pub artifact_count: usize,
+    pub cache_count: usize,
+    pub artifact_bytes: i64,
+    pub cache_bytes: i64,
+}
+
 #[utoipa::path(get, path = "/repos/{owner}/{name}/actions/retention", tag = "CI/CD", responses((status = 200, body = RetentionPolicyResponse)))]
 pub async fn get_policy(
     State(state): State<AppState>,
@@ -77,6 +107,82 @@ pub async fn update_policy(
         .into_response(),
         Err(error) => AppError::internal(error).into_response(),
     }
+}
+
+/// GET /api/v1/repos/:owner/:name/actions/retention/expired
+/// Preview expired artifacts and caches without deleting anything.
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/actions/retention/expired",
+    tag = "CI/CD",
+    params(
+        ("owner" = String, Path, description = "Repository owner"),
+        ("name" = String, Path, description = "Repository name"),
+    ),
+    responses(
+        (status = 200, body = RetentionPreviewResponse),
+        (status = 403, body = serde_json::Value),
+        (status = 404, body = serde_json::Value),
+    ),
+)]
+pub async fn preview_expired(
+    State(state): State<AppState>,
+    Path((owner, name)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let (repo, _) = match require_admin(&state, &headers, &owner, &name).await {
+        Ok(value) => value,
+        Err(error) => return error.into_response(),
+    };
+    let policy = match rg_db::ops::ci_retention_ops::get_policy(&state.db, repo.id).await {
+        Ok(policy) => policy,
+        Err(error) => return AppError::internal(error).into_response(),
+    };
+    let expired_artifacts = match rg_db::ops::artifact_ops::list_expired(&state.db).await {
+        Ok(items) => items,
+        Err(error) => return AppError::internal(error).into_response(),
+    };
+    let mut artifacts = Vec::new();
+    for artifact in expired_artifacts {
+        match artifact_repo_id(&state, artifact.job_id).await {
+            Ok(Some(repo_id)) if repo_id == repo.id => artifacts.push(ExpiredArtifactPreview {
+                id: artifact.id,
+                job_id: artifact.job_id,
+                name: artifact.name,
+                size: artifact.size,
+                expires_at: artifact.expires_at.map(|t| t.to_string()),
+            }),
+            Ok(_) => {}
+            Err(error) => return AppError::internal(error).into_response(),
+        }
+    }
+    let expired_caches = match rg_db::ops::ci_retention_ops::list_expired_cache(&state.db).await {
+        Ok(items) => items,
+        Err(error) => return AppError::internal(error).into_response(),
+    };
+    let caches: Vec<ExpiredCachePreview> = expired_caches
+        .into_iter()
+        .filter(|cache| cache.repo_id == repo.id)
+        .map(|cache| ExpiredCachePreview {
+            id: cache.id,
+            key_hash: cache.key_hash,
+            size: cache.size,
+            expires_at: cache.expires_at.to_string(),
+        })
+        .collect();
+    let artifact_bytes = artifacts.iter().map(|artifact| artifact.size).sum();
+    let cache_bytes = caches.iter().map(|cache| cache.size).sum();
+    Json(RetentionPreviewResponse {
+        artifact_retention_days: policy.artifact_retention_days,
+        cache_retention_days: policy.cache_retention_days,
+        artifact_count: artifacts.len(),
+        cache_count: caches.len(),
+        artifact_bytes,
+        cache_bytes,
+        artifacts,
+        caches,
+    })
+    .into_response()
 }
 
 #[utoipa::path(delete, path = "/repos/{owner}/{name}/actions/retention/expired", tag = "CI/CD", responses((status = 200, body = CleanupResponse)))]

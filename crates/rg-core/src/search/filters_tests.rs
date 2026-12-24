@@ -256,3 +256,38 @@ fn review_requested_checks_and_missing_filters_parse_for_their_kinds() {
     assert!(SearchFilters::parse("no-assignee:true assignee:alice", Kind::Issues).is_err());
     assert!(SearchFilters::parse("no-label:true label:bug", Kind::Issues).is_err());
 }
+
+#[test]
+fn milestone_mentions_participant_owner_and_archived_parse_for_issue_and_pr_searches() {
+    use crate::search::filters::MilestoneFilter;
+    let issues = parse(
+        "milestone:v1 mentions:@me participant:alice owner:acme org:beta archived:true",
+        Kind::Issues,
+    );
+    assert_eq!(issues.milestone, Some(MilestoneFilter::Title("v1".into())));
+    assert_eq!(issues.mentions.as_deref(), Some("@me"));
+    assert_eq!(issues.participant.as_deref(), Some("alice"));
+    assert_eq!(issues.owners, vec!["acme".to_string(), "beta".to_string()]);
+    assert_eq!(issues.archived, Some(true));
+    assert!(issues.has_filters());
+
+    let none = parse("milestone:none", Kind::Issues);
+    assert_eq!(none.milestone, Some(MilestoneFilter::None));
+    let any = parse("milestone:*", Kind::Pulls);
+    assert_eq!(any.milestone, Some(MilestoneFilter::Any));
+    let alias = parse("involves:bob involves:bob", Kind::Pulls);
+    assert_eq!(alias.participant.as_deref(), Some("bob"));
+    assert_eq!(alias.owners.len(), 0);
+
+    // Issue-only filters are still rejected for repository search.
+    for raw in ["mentions:alice", "participant:alice", "milestone:v1"] {
+        assert!(
+            SearchFilters::parse(raw, Kind::Repos).is_err(),
+            "'{raw}' must be rejected for repo search"
+        );
+    }
+    // A conflicting milestone or mentions repeat is rejected rather than last-wins.
+    assert!(SearchFilters::parse("milestone:a milestone:b", Kind::Issues).is_err());
+    assert!(SearchFilters::parse("mentions:a mentions:b", Kind::Issues).is_err());
+    assert!(SearchFilters::parse("archived:maybe", Kind::Issues).is_err());
+}

@@ -37,6 +37,44 @@ pub async fn toggle_star(db: &DatabaseConnection, user_id: i64, repo_id: i64) ->
     }
 }
 
+/// Set a star to the requested state and return that state.
+///
+/// Unlike [`toggle_star`] this is idempotent: starring an already-starred
+/// repository and unstarring an unstarred one both succeed without changing
+/// any row other than keeping the count correct.
+pub async fn set_star(
+    db: &DatabaseConnection,
+    user_id: i64,
+    repo_id: i64,
+    starred: bool,
+) -> Result<bool> {
+    if starred {
+        // Rely on the unique (user_id, repo_id) index rather than racing
+        // between a read and an insert. Only accept an actual duplicate.
+        let model = ActiveModel {
+            user_id: Set(user_id),
+            repo_id: Set(repo_id),
+            created_at: Set(chrono::Utc::now()),
+            ..Default::default()
+        };
+        if let Err(error) = model.insert(db).await {
+            if !matches!(error.sql_err(), Some(SqlErr::UniqueConstraintViolation(_)))
+                || !is_starred(db, user_id, repo_id).await?
+            {
+                return Err(error).context("db: insert star");
+            }
+        }
+    } else {
+        RepoStarEntity::delete_many()
+            .filter(repo_star::Column::UserId.eq(user_id))
+            .filter(repo_star::Column::RepoId.eq(repo_id))
+            .exec(db)
+            .await
+            .context("db: delete star")?;
+    }
+    Ok(starred)
+}
+
 /// Check if a user has starred a repository.
 pub async fn is_starred(db: &DatabaseConnection, user_id: i64, repo_id: i64) -> Result<bool> {
     let result = RepoStarEntity::find()

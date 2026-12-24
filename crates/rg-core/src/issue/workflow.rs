@@ -4,9 +4,7 @@
 use std::collections::BTreeSet;
 
 use chrono::{DateTime, Utc};
-use sea_orm::{
-    ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder, TransactionTrait,
-};
+use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use crate::blob_storage::{BlobKey, BlobStorage};
 use crate::error::{CoreContext, CoreError, CoreResult};
@@ -220,13 +218,7 @@ pub async fn transfer_issue(
         ));
     }
 
-    let txn = db
-        .begin()
-        .await
-        .context("db: begin issue transfer transaction")?;
-
-    // Serialize transfers with edge creation before taking the first snapshot.
-    super::relations::lock_repository(&txn, source.id).await?;
+    let txn = super::relations::begin_graph_write(db, source.id).await?;
     let existing = issue::Entity::find()
         .filter(issue::Column::RepoId.eq(source.id))
         .filter(issue::Column::Number.eq(number))

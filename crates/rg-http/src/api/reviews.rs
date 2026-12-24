@@ -1,6 +1,6 @@
 //! REST API handlers for PR code reviews.
 
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
@@ -64,6 +64,25 @@ pub struct RequestedReviewerResponse {
 #[derive(Deserialize)]
 pub struct SetThreadResolutionRequest {
     pub resolved: bool,
+}
+
+#[derive(Deserialize, Default)]
+pub struct TimelineQuery {
+    /// Return a page object (`{events,total,offset,limit,next_offset}`)
+    /// instead of the legacy flat array.
+    #[serde(default)]
+    pub paginated: Option<bool>,
+    /// Page size for paginated mode (default 30, max 100).
+    #[serde(default)]
+    pub limit: Option<u64>,
+    /// Zero-based offset for paginated mode.
+    #[serde(default)]
+    pub offset: Option<u64>,
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct UpdatePrCommentRequest {
+    pub body: String,
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -578,6 +597,7 @@ pub async fn get_review_timeline(
     State(state): State<AppState>,
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: axum::http::HeaderMap,
+    Query(query): Query<TimelineQuery>,
 ) -> impl IntoResponse {
     if let Err(error) = require_read(&state, &headers, &owner, &repo).await {
         return error.into_response();
@@ -585,6 +605,15 @@ pub async fn get_review_timeline(
     let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
         Ok(pr) => pr,
         Err(error) => return AppError::from(error).into_response(),
+    };
+    let head_repo = match pr.head_repo_id {
+        Some(head_repo_id) => {
+            rg_core::repo::service::repo_owner_and_name_by_id(&state.db, head_repo_id)
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
     };
     let persisted_events = match rg_db::ops::pr_event_ops::list_by_pr(&state.db, pr.id).await {
         Ok(events) => events,
@@ -833,11 +862,65 @@ pub async fn get_review_timeline(
             metadata,
         });
     }
+    // Fork provenance is attached to the opening entry (both synthesized and
+    // persisted forms) so a timeline reader sees where the head lives.
+    for event in timeline.iter_mut() {
+        if event.kind == "pull_request_opened" {
+            if let Some(metadata) = event.metadata.as_object_mut() {
+                metadata
+                    .entry("is_fork".to_string())
+                    .or_insert_with(|| serde_json::json!(pr.head_repo_id.is_some()));
+                metadata
+                    .entry("head_repo_owner".to_string())
+                    .or_insert_with(|| {
+                        serde_json::json!(head_repo.as_ref().map(|(owner, _)| owner.clone()))
+                    });
+                metadata
+                    .entry("head_repo_name".to_string())
+                    .or_insert_with(|| {
+                        serde_json::json!(head_repo.as_ref().map(|(_, name)| name.clone()))
+                    });
+            }
+        }
+    }
     timeline.sort_by(|left, right| {
         left.created_at
             .cmp(&right.created_at)
             .then_with(|| left.id.cmp(&right.id))
     });
+    if query.paginated == Some(true) {
+        let total = timeline.len();
+        let limit = query.limit.unwrap_or(30).clamp(1, 100);
+        let offset = query.offset.unwrap_or(0);
+        let events: Vec<ReviewTimelineEvent> = timeline
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
+        let consumed = offset.saturating_add(events.len() as u64);
+        let next_offset = ((consumed as usize) < total).then_some(consumed);
+        return (
+            StatusCode::OK,
+            Json(serde_json::json!({
+                "events": events,
+                "total": total,
+                "offset": offset,
+                "limit": limit,
+                "next_offset": next_offset,
+            })),
+        )
+            .into_response();
+    }
+    if query.limit.is_some() || query.offset.is_some() {
+        let offset = query.offset.unwrap_or(0);
+        let limit = query.limit.unwrap_or(u64::MAX);
+        let events: Vec<ReviewTimelineEvent> = timeline
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit.min(usize::MAX as u64) as usize)
+            .collect();
+        return (StatusCode::OK, Json(events)).into_response();
+    }
     (StatusCode::OK, Json(timeline)).into_response()
 }
 
@@ -1100,6 +1183,95 @@ fn suggestion_dry_run_body(
         }],
         "not_evaluated": ["webhook", "ci_trigger", "notification", "merge_queue"],
     })
+}
+
+// ── General PR comments (author-only edit/delete) ────────────────────
+
+async fn require_general_comment_writer(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    owner: &str,
+    repo: &str,
+) -> Result<i64, AppError> {
+    let (repo_model, actor_id) = require_authenticated_read(state, headers, owner, repo).await?;
+    if repo_model.archived {
+        return Err(AppError::forbidden("repository is archived"));
+    }
+    Ok(actor_id)
+}
+
+#[utoipa::path(
+    patch,
+    path = "/repos/{owner}/{name}/pulls/{number}/reviews/{id}",
+    tag = "Reviews",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+        ("id" = i64, Path, description = "review/comment id"),
+    ),
+    request_body = UpdatePrCommentRequest,
+    responses(
+        (status = 200, description = "Updated general comment", body = serde_json::Value),
+        (status = 403, description = "Only the author may edit", body = serde_json::Value),
+        (status = 404, description = "Comment not found", body = serde_json::Value),
+        (status = 409, description = "Not a general comment", body = serde_json::Value),
+    )
+)]
+pub async fn update_pr_comment(
+    State(state): State<AppState>,
+    Path((owner, repo, number, id)): Path<(String, String, i64, i64)>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<UpdatePrCommentRequest>,
+) -> impl IntoResponse {
+    let actor_id = match require_general_comment_writer(&state, &headers, &owner, &repo).await {
+        Ok(actor_id) => actor_id,
+        Err(error) => return error.into_response(),
+    };
+    match rg_core::pull_request::update_general_comment(
+        &state.db, &owner, &repo, number, id, actor_id, req.body,
+    )
+    .await
+    {
+        Ok(review) => (StatusCode::OK, Json(review)).into_response(),
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+#[utoipa::path(
+    delete,
+    path = "/repos/{owner}/{name}/pulls/{number}/reviews/{id}",
+    tag = "Reviews",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("number" = i64, Path, description = "number"),
+        ("id" = i64, Path, description = "review/comment id"),
+    ),
+    responses(
+        (status = 204, description = "Deleted general comment"),
+        (status = 403, description = "Only the author may delete", body = serde_json::Value),
+        (status = 404, description = "Comment not found", body = serde_json::Value),
+        (status = 409, description = "Not a general comment", body = serde_json::Value),
+    )
+)]
+pub async fn delete_pr_comment(
+    State(state): State<AppState>,
+    Path((owner, repo, number, id)): Path<(String, String, i64, i64)>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    let actor_id = match require_general_comment_writer(&state, &headers, &owner, &repo).await {
+        Ok(actor_id) => actor_id,
+        Err(error) => return error.into_response(),
+    };
+    match rg_core::pull_request::delete_general_comment(
+        &state.db, &owner, &repo, number, id, actor_id,
+    )
+    .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => AppError::from(error).into_response(),
+    }
 }
 
 // ── Requested reviewers ──────────────────────────────────────────────

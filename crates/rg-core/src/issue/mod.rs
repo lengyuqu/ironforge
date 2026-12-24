@@ -7,7 +7,10 @@ pub mod service;
 pub mod workflow;
 
 pub use assignees::*;
-pub use collab::{create_issue_with_assignees, patch_issue, validate_patch_conflicts, IssuePatch};
+pub use collab::{
+    create_issue_with_assignees, create_issue_with_relations, patch_issue,
+    validate_patch_conflicts, IssuePatch,
+};
 pub use reactions::*;
 pub use service::*;
 pub use workflow::*;

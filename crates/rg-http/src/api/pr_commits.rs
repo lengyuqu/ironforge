@@ -29,6 +29,11 @@ pub struct PullCommitsPage {
     head_sha: String,
     commits: Vec<CommitEntry>,
     next_offset: Option<usize>,
+    /// Fork provenance: where the PR head branch lives (null for same-repo).
+    head_repo_id: Option<i64>,
+    head_repo_owner: Option<String>,
+    head_repo_name: Option<String>,
+    is_fork: bool,
 }
 
 #[utoipa::path(
@@ -68,8 +73,19 @@ pub async fn get_pr_commits(
         .repo_root
         .join(namespace)
         .join(format!("{}.git", repository.name));
-    let page =
+    let head_repo_id = pr.head_repo_id;
+    let mut page =
         run_blocking(move || list_commits(&repo_path, &pr, opening_base.as_deref(), query)).await?;
+    page.head_repo_id = head_repo_id;
+    page.is_fork = head_repo_id.is_some();
+    if let Some(head_repo_id) = head_repo_id {
+        if let Ok(Some((head_owner, head_name))) =
+            rg_core::repo::service::repo_owner_and_name_by_id(&state.db, head_repo_id).await
+        {
+            page.head_repo_owner = Some(head_owner);
+            page.head_repo_name = Some(head_name);
+        }
+    }
     Ok(Json(page))
 }
 
@@ -152,6 +168,10 @@ fn list_commits(
         head_sha,
         commits,
         next_offset,
+        head_repo_id: pr.head_repo_id,
+        head_repo_owner: None,
+        head_repo_name: None,
+        is_fork: pr.head_repo_id.is_some(),
     })
 }
 
