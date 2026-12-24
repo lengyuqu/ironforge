@@ -65,6 +65,7 @@ pub mod notification_prefs;
 pub mod notifications;
 pub mod orgs;
 pub mod packages;
+pub mod pr_collab;
 pub mod pr_commits;
 pub mod pr_export;
 pub mod protection_check;
