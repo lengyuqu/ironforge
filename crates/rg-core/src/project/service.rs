@@ -22,7 +22,10 @@ use rg_db::entities::project::{ActiveModel as ProjectAM, Model as Project};
 use rg_db::entities::project_item::ActiveModel as ItemAM;
 use rg_db::entities::{issue, pull_request};
 use rg_db::ops::{issue_ops, org_ops, project_ops, pull_request_ops, repo_ops, user_ops};
-use sea_orm::{ActiveValue::Set, ColumnTrait, DatabaseConnection, EntityTrait, QueryFilter};
+use sea_orm::{
+    ActiveValue::Set, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
+    QueryFilter, TransactionTrait,
+};
 
 use super::{
     ItemFilter, ItemPage, ProjectError, ProjectResult, RepoRef, StatusCounts, VisibleItem,
@@ -131,10 +134,23 @@ fn validate_note(note: Option<&str>) -> ProjectResult<Option<String>> {
     }
 }
 
-/// A project the acting account owns. Other accounts get `Forbidden` for an
-/// existing id so the project's existence is not disclosed to strangers via a
-/// different status than a missing one? — both non-owners and missing ids are
-/// reported as `Forbidden`/`NotFound` respectively, matching repository access.
+// The preliminary read may be stale after resolving the source and checking
+// visibility. Serialize the final state check and item write with close/reopen.
+async fn begin_item_write(
+    db: &DatabaseConnection,
+    project: &Project,
+) -> ProjectResult<DatabaseTransaction> {
+    let tx = db.begin().await?;
+    let current = project_ops::lock_project_for_item_write(&tx, project.id)
+        .await?
+        .filter(|row| row.owner_id == project.owner_id)
+        .ok_or_else(|| ProjectError::NotFound("project not found".into()))?;
+    if current.state != PROJECT_OPEN {
+        return Err(ProjectError::ProjectClosed);
+    }
+    Ok(tx)
+}
+
 async fn require_owned_project(
     db: &DatabaseConnection,
     actor_id: i64,
@@ -600,9 +616,11 @@ pub async fn add_item(
         updated_at: Set(now),
         ..Default::default()
     };
-    let item = match project_ops::create_item(db, model).await {
+    let tx = begin_item_write(db, &project).await?;
+    let item = match project_ops::create_item(&tx, model).await {
         Ok(item) => item,
         Err(error) => {
+            tx.rollback().await?;
             // The unique index is the arbiter under concurrency: a losing
             // insert finds the winner's row and reports the duplicate.
             if project_ops::find_item_by_source(db, project_id, repo.id, &object_type, object_id)
@@ -615,6 +633,7 @@ pub async fn add_item(
         }
     };
 
+    tx.commit().await?;
     Ok(VisibleItem {
         item,
         repo: reference,
@@ -665,8 +684,9 @@ pub async fn update_item(
         return Err(ProjectError::NotFound("project item not found".into()));
     }
 
+    let tx = begin_item_write(db, &project).await?;
     match project_ops::update_item_if_version(
-        db,
+        &tx,
         item_id,
         expected_version,
         status,
@@ -676,6 +696,7 @@ pub async fn update_item(
     .await?
     {
         Some(updated) => {
+            tx.commit().await?;
             let entry = visible
                 .into_iter()
                 .find(|entry| entry.item.id == item_id)
@@ -685,7 +706,7 @@ pub async fn update_item(
                 ..entry
             })
         }
-        None => match project_ops::find_item_by_id(db, item_id).await? {
+        None => match project_ops::find_item_by_id(&tx, item_id).await? {
             Some(current) if current.project_id == project_id => {
                 Err(ProjectError::VersionConflict {
                     current_version: current.version,
@@ -713,14 +734,60 @@ pub async fn remove_item(
     if !visible.iter().any(|entry| entry.item.id == item_id) {
         return Err(ProjectError::NotFound("project item not found".into()));
     }
-    let removed = project_ops::delete_item_if_version(db, item_id, expected_version).await?;
+    let tx = begin_item_write(db, &project).await?;
+    let removed = project_ops::delete_item_if_version(&tx, item_id, expected_version).await?;
     if removed > 0 {
+        tx.commit().await?;
         return Ok(());
     }
-    match project_ops::find_item_by_id(db, item_id).await? {
+    match project_ops::find_item_by_id(&tx, item_id).await? {
         Some(current) if current.project_id == project_id => Err(ProjectError::VersionConflict {
             current_version: current.version,
         }),
         _ => Err(ProjectError::NotFound("project item not found".into())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sea_orm::{ConnectionTrait, Database};
+
+    #[tokio::test]
+    async fn an_item_write_that_observed_open_before_close_rechecks_under_lock() {
+        let db = Database::connect("sqlite::memory:").await.unwrap();
+        db.execute_unprepared("CREATE TABLE projects (id INTEGER PRIMARY KEY, owner_id INTEGER, name TEXT, description TEXT, state TEXT, version INTEGER, created_at TEXT, updated_at TEXT)").await.unwrap();
+        let now = Utc::now();
+        let stale = project_ops::create_project(
+            &db,
+            ProjectAM {
+                id: Set(1),
+                owner_id: Set(7),
+                name: Set("test".into()),
+                state: Set(PROJECT_OPEN.into()),
+                version: Set(1),
+                created_at: Set(now),
+                updated_at: Set(now),
+                ..Default::default()
+            },
+        )
+        .await
+        .unwrap();
+        db.execute_unprepared("UPDATE projects SET state='closed', version=2 WHERE id=1")
+            .await
+            .unwrap();
+        assert!(matches!(
+            begin_item_write(&db, &stale).await,
+            Err(ProjectError::ProjectClosed)
+        ));
+        db.execute_unprepared("UPDATE projects SET state='open', version=3 WHERE id=1")
+            .await
+            .unwrap();
+        begin_item_write(&db, &stale)
+            .await
+            .unwrap()
+            .commit()
+            .await
+            .unwrap();
     }
 }

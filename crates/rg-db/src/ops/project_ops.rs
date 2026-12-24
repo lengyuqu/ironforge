@@ -86,6 +86,22 @@ pub async fn update_project_if_version(
 
 // ── Items ────────────────────────────────────────────────────────────────
 
+/// Acquire the same project row that close/reopen updates, before any item
+/// mutation. The no-op write also acquires SQLite's writer lock before a read.
+/// Do not rely on rows_affected for no-op updates on MySQL.
+pub async fn lock_project_for_item_write(
+    tx: &DatabaseTransaction,
+    id: i64,
+) -> Result<Option<Project>> {
+    ProjectEntity::update_many()
+        .col_expr(project::Column::Id, Expr::col(project::Column::Id))
+        .filter(project::Column::Id.eq(id))
+        .exec(tx)
+        .await
+        .context("db: lock project for item write")?;
+    find_project_by_id(tx, id).await
+}
+
 pub async fn create_item<C: ConnectionTrait>(db: &C, model: ItemAM) -> Result<ProjectItem> {
     model.insert(db).await.context("db: create project item")
 }
@@ -131,8 +147,8 @@ pub async fn find_item_by_source<C: ConnectionTrait>(
 
 /// Update an item only when its version still equals `expected_version`.
 /// Returns the updated row or `None` when nothing matched.
-pub async fn update_item_if_version(
-    db: &DatabaseConnection,
+pub async fn update_item_if_version<C: ConnectionTrait>(
+    db: &C,
     id: i64,
     expected_version: i64,
     status: Option<String>,
@@ -168,8 +184,8 @@ pub async fn update_item_if_version(
 
 /// Delete an item only when its version still equals `expected_version`.
 /// Returns how many rows were removed (0 or 1).
-pub async fn delete_item_if_version(
-    db: &DatabaseConnection,
+pub async fn delete_item_if_version<C: ConnectionTrait>(
+    db: &C,
     id: i64,
     expected_version: i64,
 ) -> Result<u64> {
