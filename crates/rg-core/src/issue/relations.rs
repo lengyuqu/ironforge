@@ -311,7 +311,6 @@ async fn change_edge(
     }
 }
 
-
 /// Relationship shortcuts accepted when creating an issue, expressed in issue
 /// numbers local to one repository and using the same directions as the
 /// relationship view (`blocks` = issues this one blocks, `blocked_by` = issues

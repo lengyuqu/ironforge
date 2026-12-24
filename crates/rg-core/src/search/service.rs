@@ -238,7 +238,10 @@ fn common_filters(
                WHERE u_filt.id = r_filt.owner_id AND u_filt.username = ?)) \
                OR (r_filt.org_id IS NOT NULL AND EXISTS (SELECT 1 FROM organizations o_filt \
                WHERE o_filt.id = r_filt.org_id AND o_filt.name = ?)) )",
-            vec![Value::from(repo.owner.clone()), Value::from(repo.owner.clone())],
+            vec![
+                Value::from(repo.owner.clone()),
+                Value::from(repo.owner.clone()),
+            ],
         );
         where_.push("r_filt.deleted_at IS NULL");
     }
@@ -259,7 +262,11 @@ fn common_filters(
         where_.bind_many(format!("({})", arms.join(" OR ")), params);
     }
     if let Some(archived) = filters.archived {
-        where_.push(if archived { "r.archived" } else { "NOT r.archived" });
+        where_.push(if archived {
+            "r.archived"
+        } else {
+            "NOT r.archived"
+        });
     }
     if let Some(range) = &filters.created {
         push_date_range(where_, backend, created_col, range);

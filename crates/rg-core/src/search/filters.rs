@@ -441,7 +441,11 @@ impl SearchFilters {
                 self.no_label = parse_bool(value, "no-label")?;
             }
             "milestone" if kind.has_state() => {
-                set_once(&mut self.milestone, MilestoneFilter::parse(value)?, "milestone")?;
+                set_once(
+                    &mut self.milestone,
+                    MilestoneFilter::parse(value)?,
+                    "milestone",
+                )?;
             }
             "mentions" | "mention" if kind.has_state() => {
                 set_once(&mut self.mentions, value.to_string(), "mentions")?;
@@ -451,10 +455,10 @@ impl SearchFilters {
             }
             "owner" | "org" => {
                 let owner = value.trim();
-                if owner.is_empty()
-                    || owner.chars().any(|c| c.is_whitespace() || c.is_control())
-                {
-                    return Err(invalid("owner filter must be a single user or organization name"));
+                if owner.is_empty() || owner.chars().any(|c| c.is_whitespace() || c.is_control()) {
+                    return Err(invalid(
+                        "owner filter must be a single user or organization name",
+                    ));
                 }
                 if !self.owners.iter().any(|existing| existing == owner) {
                     self.owners.push(owner.to_string());
@@ -656,7 +660,9 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
     // Each arm answers "is this qualifier owned by a *different* kind?".
     ALL.contains(&key)
         && match key {
-            "repo" | "repository" | "created" | "updated" | "sort" | "order" | "owner" | "org" => false,
+            "repo" | "repository" | "created" | "updated" | "sort" | "order" | "owner" | "org" => {
+                false
+            }
             "author" | "user" => !kind.has_author(),
             "assignee" | "no-assignee" | "no_assignee" => kind != Kind::Issues,
             "no-label" | "no_label" => !kind.has_labels(),

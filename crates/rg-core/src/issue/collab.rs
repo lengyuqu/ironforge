@@ -282,51 +282,51 @@ pub async fn create_issue_with_relations(
             }
         }
         let created = async {
-        let number = next_issue_number(&txn, repo_id).await?;
-        let model = issue::ActiveModel {
-            id: sea_orm::NotSet,
-            repo_id: Set(repo_id),
-            number: Set(number),
-            title: Set(title.clone()),
-            body: Set(body.clone()),
-            state: Set("open".to_string()),
-            author_id: Set(author_id),
-            assignee_id: Set(primary_assignee),
-            milestone_id: Set(milestone_id),
-            labels: Set(labels_json.clone()),
-            created_at: Set(now),
-            updated_at: Set(now),
-            closed_at: Set(None),
-            deleted_at: Set(None),
-            is_pinned: Set(false),
-            is_locked: Set(false),
-            original_repo_id: Set(None),
-            original_number: Set(None),
-        };
-        let issue = model.insert(&txn).await?;
-        if labels.is_some() && !label_ids.is_empty() {
-            issue_label_ops::set_labels_in(&txn, issue.id, &label_ids).await?;
-        }
-        if !assignee_ids.is_empty() {
-            issue_assignee_ops::set_assignees(&txn, issue.id, &assignee_ids).await?;
-        }
-        let affected =
-            relations::apply_new_issue_relations(&txn, repo_id, &issue, author_id, &relations)
+            let number = next_issue_number(&txn, repo_id).await?;
+            let model = issue::ActiveModel {
+                id: sea_orm::NotSet,
+                repo_id: Set(repo_id),
+                number: Set(number),
+                title: Set(title.clone()),
+                body: Set(body.clone()),
+                state: Set("open".to_string()),
+                author_id: Set(author_id),
+                assignee_id: Set(primary_assignee),
+                milestone_id: Set(milestone_id),
+                labels: Set(labels_json.clone()),
+                created_at: Set(now),
+                updated_at: Set(now),
+                closed_at: Set(None),
+                deleted_at: Set(None),
+                is_pinned: Set(false),
+                is_locked: Set(false),
+                original_repo_id: Set(None),
+                original_number: Set(None),
+            };
+            let issue = model.insert(&txn).await?;
+            if labels.is_some() && !label_ids.is_empty() {
+                issue_label_ops::set_labels_in(&txn, issue.id, &label_ids).await?;
+            }
+            if !assignee_ids.is_empty() {
+                issue_assignee_ops::set_assignees(&txn, issue.id, &assignee_ids).await?;
+            }
+            let affected =
+                relations::apply_new_issue_relations(&txn, repo_id, &issue, author_id, &relations)
+                    .await?;
+            touch_issue_versions(&txn, backend, &affected, now).await?;
+            let payload = serde_json::json!({
+                "event": "issue.opened",
+                "issue": {
+                    "id": issue.id,
+                    "repo_id": issue.repo_id,
+                    "number": issue.number,
+                    "title": issue.title,
+                    "state": issue.state,
+                    "author_id": issue.author_id,
+                },
+            });
+            crate::webhook::service::record_event_in_txn(&txn, repo_id, "issue.opened", &payload)
                 .await?;
-        touch_issue_versions(&txn, backend, &affected, now).await?;
-        let payload = serde_json::json!({
-            "event": "issue.opened",
-            "issue": {
-                "id": issue.id,
-                "repo_id": issue.repo_id,
-                "number": issue.number,
-                "title": issue.title,
-                "state": issue.state,
-                "author_id": issue.author_id,
-            },
-        });
-        crate::webhook::service::record_event_in_txn(&txn, repo_id, "issue.opened", &payload)
-            .await?;
             Ok::<_, CoreError>((issue, payload))
         }
         .await;
@@ -574,8 +574,7 @@ pub async fn patch_issue(
                     return Err(error);
                 }
             }
-            match relations::apply_relation_patch(&txn, &existing, actor_id, &patch.relations)
-                .await
+            match relations::apply_relation_patch(&txn, &existing, actor_id, &patch.relations).await
             {
                 Ok(outcome) => relation_outcome = outcome,
                 Err(error) if attempts < 50 && is_sqlite_busy_core(&error) => {
