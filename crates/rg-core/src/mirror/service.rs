@@ -27,7 +27,7 @@ use rg_db::entities::remote_credential::DEFAULT_BASIC_USERNAME;
 use rg_db::entities::repository;
 use rg_git::cli_gateway::global_gateway;
 use sea_orm::ActiveValue::Set;
-use sea_orm::{DatabaseConnection, EntityTrait};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait};
 use std::path::Path;
 
 /// Create a new mirror for a repository.
@@ -261,6 +261,168 @@ fn looks_like_ciphertext(value: &str) -> bool {
     }
 }
 
+/// Copy the mirror working clone's branches and tags into the served bare
+/// repository and point its HEAD at the upstream default branch.
+///
+/// The mirror work directory is only a staging copy; without this step the
+/// repository that users clone and browse would never see the fetched refs.
+/// Only `refs/heads/*` and `refs/tags/*` are mirrored; refs this instance owns
+/// (`refs/pull/*`, etc.) are left untouched. Returns the upstream default
+/// branch short name when its HEAD names one of the mirrored branches.
+fn sync_repository_refs(mirror_path: &Path, target_path: &Path) -> anyhow::Result<Option<String>> {
+    use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
+    use gix::refs::Target;
+
+    let mirror = gix::open(mirror_path)
+        .map_err(|error| anyhow::anyhow!("failed to open mirror clone: {error}"))?;
+    let target = gix::open(target_path)
+        .map_err(|error| anyhow::anyhow!("failed to open target repository: {error}"))?;
+
+    fn mirror_namespace(name: &str) -> bool {
+        name.starts_with("refs/heads/") || name.starts_with("refs/tags/")
+    }
+
+    let mut desired: std::collections::BTreeMap<String, gix::ObjectId> =
+        std::collections::BTreeMap::new();
+    for reference in mirror
+        .references()
+        .map_err(|error| anyhow::anyhow!("failed to list mirror refs: {error}"))?
+        .all()
+        .map_err(|error| anyhow::anyhow!("failed to iterate mirror refs: {error}"))?
+    {
+        let reference =
+            reference.map_err(|error| anyhow::anyhow!("failed to read mirror ref: {error}"))?;
+        let name = reference.name().as_bstr().to_string();
+        if !mirror_namespace(&name) {
+            continue;
+        }
+        let target = reference.target();
+        let Some(id) = target.try_id() else {
+            continue;
+        };
+        desired.insert(name, gix::ObjectId::from(id));
+    }
+
+    // Transfer every object reachable from the mirrored refs before moving any
+    // ref, so a failed pack never leaves refs pointing at missing objects.
+    let pack = rg_git::ops::pack_universe(mirror_path)?;
+    if !pack.is_empty() {
+        rg_git::ops::index_pack_bytes(target_path, &pack)?;
+    }
+
+    let mut existing: std::collections::BTreeMap<String, gix::ObjectId> =
+        std::collections::BTreeMap::new();
+    for reference in target
+        .references()
+        .map_err(|error| anyhow::anyhow!("failed to list target refs: {error}"))?
+        .all()
+        .map_err(|error| anyhow::anyhow!("failed to iterate target refs: {error}"))?
+    {
+        let reference =
+            reference.map_err(|error| anyhow::anyhow!("failed to read target ref: {error}"))?;
+        let name = reference.name().as_bstr().to_string();
+        if !mirror_namespace(&name) {
+            continue;
+        }
+        let target = reference.target();
+        if let Some(id) = target.try_id() {
+            existing.insert(name, gix::ObjectId::from(id));
+        }
+    }
+
+    let deletes: Vec<RefEdit> = existing
+        .iter()
+        .filter(|(name, _)| !desired.contains_key(*name))
+        .map(|(name, id)| {
+            Ok(RefEdit {
+                name: gix::refs::FullName::try_from(name.clone())
+                    .map_err(|error| anyhow::anyhow!("invalid ref name: {error}"))?,
+                deref: false,
+                change: Change::Delete {
+                    expected: PreviousValue::MustExistAndMatch(Target::Object(*id)),
+                    log: RefLog::AndReference,
+                },
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    if !deletes.is_empty() {
+        target
+            .edit_references(deletes)
+            .map_err(|error| anyhow::anyhow!("failed to prune target refs: {error}"))?;
+    }
+
+    let updates: Vec<RefEdit> = desired
+        .iter()
+        .filter(|(name, id)| existing.get(*name) != Some(*id))
+        .map(|(name, id)| {
+            Ok(RefEdit {
+                name: gix::refs::FullName::try_from(name.clone())
+                    .map_err(|error| anyhow::anyhow!("invalid ref name: {error}"))?,
+                deref: false,
+                change: Change::Update {
+                    expected: match existing.get(name) {
+                        Some(current) => PreviousValue::MustExistAndMatch(Target::Object(*current)),
+                        None => PreviousValue::MustNotExist,
+                    },
+                    new: Target::Object(*id),
+                    log: LogChange {
+                        mode: RefLog::AndReference,
+                        force_create_reflog: false,
+                        message: "mirror sync".into(),
+                    },
+                },
+            })
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    if !updates.is_empty() {
+        target
+            .edit_references(updates)
+            .map_err(|error| anyhow::anyhow!("failed to update target refs: {error}"))?;
+    }
+
+    let head_name = mirror
+        .head_name()
+        .ok()
+        .flatten()
+        .map(|name| name.as_bstr().to_string())
+        .filter(|name| desired.contains_key(name));
+    if let Some(head_name) = &head_name {
+        let current = target
+            .head_name()
+            .ok()
+            .flatten()
+            .map(|name| name.as_bstr().to_string());
+        if current.as_deref() != Some(head_name.as_str()) {
+            let head: gix::refs::FullName =
+                "HEAD".try_into().map_err(|error: gix::refs::name::Error| {
+                    anyhow::anyhow!("invalid HEAD: {error}")
+                })?;
+            let symbolic = gix::refs::FullName::try_from(head_name.clone())
+                .map_err(|error| anyhow::anyhow!("invalid HEAD ref: {error}"))?;
+            target
+                .edit_reference(RefEdit {
+                    name: head,
+                    deref: false,
+                    change: Change::Update {
+                        expected: PreviousValue::Any,
+                        new: Target::Symbolic(symbolic),
+                        log: LogChange {
+                            mode: RefLog::AndReference,
+                            force_create_reflog: false,
+                            message: "mirror sync HEAD".into(),
+                        },
+                    },
+                })
+                .map_err(|error| anyhow::anyhow!("failed to update target HEAD: {error}"))?;
+        }
+    }
+    Ok(head_name.map(|name| {
+        name.strip_prefix("refs/heads/")
+            .unwrap_or(&name)
+            .to_string()
+    }))
+}
+
 /// Sync a single mirror: clone (first time) or fetch (subsequent).
 ///
 /// Returns Ok(true) if this call moved the mirror forward, Ok(false) if the
@@ -362,8 +524,46 @@ pub async fn sync_mirror(
     model.next_sync_at = Set(Some(next_sync));
     model.updated_at = Set(now);
 
-    match result {
-        Ok(()) => {
+    // Apply the fetched refs to the repository users actually clone. A fetch
+    // into the staging clone alone would leave the served repository empty.
+    let ref_sync_result: anyhow::Result<Option<String>> = match result {
+        Ok(()) => match repository_row.as_ref() {
+            Some(repo) => match crate::repo::service::repo_namespace(db, repo).await {
+                Ok(namespace) => {
+                    let target_path = repo_root.join(format!("{namespace}/{}.git", repo.name));
+                    let mirror_path = repo_path.clone();
+                    match tokio::task::spawn_blocking(move || {
+                        sync_repository_refs(&mirror_path, &target_path)
+                    })
+                    .await
+                    {
+                        Ok(inner) => inner,
+                        Err(error) => Err(anyhow::anyhow!("mirror ref sync task failed: {error}")),
+                    }
+                }
+                Err(error) => Err(anyhow::anyhow!("{error}")),
+            },
+            None => Ok(None),
+        },
+        Err(error) => Err(error),
+    };
+
+    match ref_sync_result {
+        Ok(branch) => {
+            if let (Some(repo), Some(branch)) = (repository_row.as_ref(), branch.as_deref()) {
+                if repo.default_branch != branch {
+                    let mut active: repository::ActiveModel = repo.clone().into();
+                    active.default_branch = Set(branch.to_string());
+                    active.updated_at = Set(now);
+                    if let Err(error) = active.update(db).await {
+                        tracing::warn!(
+                            repo_id = repo.id,
+                            error = %error,
+                            "failed to record mirrored default branch"
+                        );
+                    }
+                }
+            }
             model.last_sync_error = Set(None);
             model.status = Set("active".to_string());
             // Upgrade a legacy plaintext row on the first sync that used it. A
@@ -430,7 +630,25 @@ pub async fn trigger_sync(
     let mirror = rg_db::ops::mirror_ops::find_by_repo_id(db, repo_id)
         .await?
         .ok_or_else(|| CoreError::not_found("mirror not found"))?;
-    sync_mirror(db, &mirror, repo_root, enc_key).await?;
+    let synced = sync_mirror(db, &mirror, repo_root, enc_key).await?;
+    let after = rg_db::ops::mirror_ops::find_by_repo_id(db, repo_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("mirror not found"))?;
+    if after.status == "error" {
+        let reason = after
+            .last_sync_error
+            .unwrap_or_else(|| "unknown mirror sync error".to_string());
+        return Err(CoreError::coded(
+            502,
+            "MIRROR_SYNC_FAILED",
+            format!("mirror sync failed: {reason}"),
+        ));
+    }
+    if !synced || after.status != "active" {
+        return Err(CoreError::conflict(
+            "mirror is not active; activate it before syncing",
+        ));
+    }
     Ok(())
 }
 
@@ -656,6 +874,55 @@ mod tests {
             .await
             .expect_err("manual trigger must refuse an archived repository");
         assert!(matches!(err, CoreError::Forbidden(_)), "{err}");
+    }
+
+    #[test]
+    fn mirror_refs_are_applied_to_the_served_repository() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let upstream = tmp.path().join("upstream.git");
+        init_upstream(&upstream);
+        let mirror = tmp.path().join("mirror.git");
+        clone_mirror_with(&upstream.to_string_lossy(), &mirror, &[], &[]).expect("clone");
+        let target = tmp.path().join("target.git");
+        let target_str = target.to_string_lossy().to_string();
+        git(&["init", "--bare", &target_str], tmp.path());
+
+        let default_branch = sync_repository_refs(&mirror, &target).expect("first sync");
+        assert_eq!(default_branch.as_deref(), Some("main"));
+        assert_eq!(
+            refs(&target),
+            vec![
+                "refs/heads/feat".to_string(),
+                "refs/heads/main".to_string(),
+                "refs/tags/v1".to_string(),
+            ]
+        );
+        let upstream_head = git(&["rev-parse", "refs/heads/main"], &upstream);
+        assert_eq!(
+            git(&["rev-parse", "refs/heads/main"], &target),
+            upstream_head
+        );
+
+        // A second sync updates moved refs, prunes deleted upstream branches
+        // and tags, and leaves instance-owned refs/pull/* alone.
+        git(&["update-ref", "refs/pull/7/head", &upstream_head], &target);
+        git(
+            &["update-ref", "refs/heads/main", "refs/heads/feat"],
+            &upstream,
+        );
+        git(&["update-ref", "-d", "refs/heads/feat"], &upstream);
+        git(&["tag", "v2", &upstream_head], &upstream);
+        git(&["tag", "-d", "v1"], &upstream);
+        fetch_with(&mirror, &[], &[]).expect("fetch");
+        sync_repository_refs(&mirror, &target).expect("second sync");
+        assert_eq!(
+            refs(&target),
+            vec![
+                "refs/heads/main".to_string(),
+                "refs/pull/7/head".to_string(),
+                "refs/tags/v2".to_string(),
+            ]
+        );
     }
 
     #[test]

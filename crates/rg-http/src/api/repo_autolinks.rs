@@ -67,7 +67,10 @@ fn read_store(repo_path: &Path) -> Result<AutolinkStore, AppError> {
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(AutolinkStore::default());
+            return Ok(AutolinkStore {
+                next_id: 1,
+                autolinks: Vec::new(),
+            });
         }
         Err(error) => {
             return Err(AppError::internal(format!(

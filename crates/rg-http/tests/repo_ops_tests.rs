@@ -604,6 +604,7 @@ async fn autolinks_validate_crud_and_follow_repository_renames() {
     )
     .await;
     let id = rule["id"].as_i64().unwrap();
+    assert!(id >= 1, "created autolink IDs start at 1: {rule}");
     assert_eq!(rule["is_alphanumeric"], true);
     send_json(
         client
