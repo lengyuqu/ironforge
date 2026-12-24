@@ -147,6 +147,13 @@ pub const fn user(path: &'static str) -> RouteMeta {
     declare(path, PatScope::User, false)
 }
 
+/// A self-introspection route: any valid credential of any scope may call it,
+/// and its handler must authenticate the request itself and only describe the
+/// credential the caller already presented. It grants no access to other data.
+pub const fn self_info(path: &'static str) -> RouteMeta {
+    declare(path, PatScope::Public, false)
+}
+
 /// An administrator (or runner) route: the `admin` scope.
 pub const fn admin(path: &'static str) -> RouteMeta {
     declare(path, PatScope::Admin, false)
@@ -199,6 +206,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/users/reset-password"),
     user("/users/logout"),
     user("/users/me"),
+    self_info("/users/me/credential"),
     repo("/users/me/work"),
     repo("/users/me/work-items"),
     repo("/users/me/milestones"),
@@ -225,6 +233,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/auth/sso/{slug}/callback"),
     user("/auth/sso/{slug}/refresh"),
     user("/auth/sso/{slug}/unlink"),
+    repo("/orgs/{name}/access"),
     repo("/repos").idem(),
     repo("/repos/templates/gitignores"),
     repo("/repos/templates/gitignores/{key}"),

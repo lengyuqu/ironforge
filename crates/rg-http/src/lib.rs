@@ -745,6 +745,7 @@ fn build_routes(
         // Users
         .route("/users/logout", post(api::users::logout))
         .route("/users/me", get(api::users::me))
+        .route("/users/me/credential", get(api::credentials::credential))
         .route("/users/me/work", get(api::dashboard::my_work))
         .route("/users/me/work-items", get(api::dashboard::work_items))
         .route("/users/me/milestones", get(api::dashboard::my_milestones))
@@ -1811,6 +1812,10 @@ fn build_routes(
             get(api::orgs::get_org)
                 .patch(api::orgs::update_org)
                 .delete(api::orgs::delete_org),
+        )
+        .route(
+            "/orgs/{name}/access",
+            get(api::org_access::get_org_access),
         )
         .route(
             "/orgs/{name}/members",

@@ -47,6 +47,11 @@ mod legacy {
         if path.starts_with("/api-docs") || path == "/health" || path == "/metrics" {
             return None;
         }
+        // Self-introspection: any valid credential may read its own metadata
+        // (the handler authenticates and describes only the presented token).
+        if path == "/users/me/credential" {
+            return None;
+        }
         if path.starts_with("/admin") || path == "/runners/register" {
             return Some("admin");
         }
