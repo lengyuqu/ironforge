@@ -123,6 +123,8 @@ pub mod m20261224_000001_release_asset_keys;
 pub mod m20261224_000002_add_pipeline_attempt_history;
 mod m20261224_000002_pr_workflow;
 mod m20261224_120001_create_projects;
+pub mod m20261224_140001_add_release_latest_marker;
+pub mod m20261224_140002_create_release_attestations;
 
 use sea_orm_migration::prelude::*;
 
@@ -259,6 +261,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261224_000002_add_pipeline_attempt_history::Migration),
             Box::new(m20261224_000002_pr_workflow::Migration),
             Box::new(m20261224_120001_create_projects::Migration),
+            Box::new(m20261224_140001_add_release_latest_marker::Migration),
+            Box::new(m20261224_140002_create_release_attestations::Migration),
         ]
     }
 }

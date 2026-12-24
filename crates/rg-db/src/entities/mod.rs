@@ -97,6 +97,7 @@ pub mod push_mirror;
 pub mod reactions;
 pub mod release;
 pub mod release_asset;
+pub mod release_attestation;
 pub mod remote_credential;
 pub mod repo_collaborator;
 pub mod repo_event;

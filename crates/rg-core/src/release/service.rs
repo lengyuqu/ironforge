@@ -40,6 +40,7 @@ pub async fn create_release(
         is_prerelease,
         repo_path,
         TargetKind::Imported,
+        false,
     )
     .await
 }
@@ -71,6 +72,7 @@ pub async fn create_release_with_target(
     is_prerelease: bool,
     repo_path: &std::path::Path,
     kind: TargetKind,
+    is_latest: bool,
 ) -> CoreResult<Release> {
     // Validate inputs
     if tag_name.is_empty() {
@@ -78,6 +80,11 @@ pub async fn create_release_with_target(
     }
     if title.is_empty() {
         return Err(CoreError::invalid_input("title cannot be empty"));
+    }
+    if is_latest && (is_draft || is_prerelease) {
+        return Err(CoreError::invalid_input(
+            "an explicit latest release must be published and stable (not draft or prerelease)",
+        ));
     }
 
     // Check for duplicate tag
@@ -129,6 +136,7 @@ pub async fn create_release_with_target(
         is_prerelease: Set(is_prerelease),
         created_at: Set(now),
         updated_at: Set(now),
+        latest_repo_id: Set(if is_latest { Some(repo_id) } else { None }),
         ..Default::default()
     };
 
@@ -136,6 +144,21 @@ pub async fn create_release_with_target(
     // conflict is a refusal, not a partially written row, and SQLite has no row
     // locks for the check to gain anything from being inside.
     let txn = db.begin().await.context("db: begin release transaction")?;
+    if is_latest {
+        if !rg_db::ops::release_ops::lock_repository(&txn, repo_id).await? {
+            return Err(CoreError::not_found("repository not found"));
+        }
+        if rg_db::ops::release_ops::find_by_repo_and_tag(&txn, repo_id, tag_name)
+            .await?
+            .is_some()
+        {
+            return Err(CoreError::conflict(format!(
+                "release with tag '{}' already exists",
+                tag_name
+            )));
+        }
+        rg_db::ops::release_ops::clear_latest_in_repo(&txn, repo_id, None).await?;
+    }
 
     let release = rg_db::ops::release_ops::create(&txn, model).await?;
 
@@ -191,8 +214,8 @@ pub async fn list_releases(
 /// Another repository's release reads as missing: an id on its own must not
 /// say what a caller may reach, and the route's repository is what was
 /// authorized.
-async fn release_in_repo(
-    db: &DatabaseConnection,
+async fn release_in_repo<C: sea_orm::ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     release_id: i64,
 ) -> CoreResult<Release> {
@@ -217,6 +240,12 @@ pub async fn get_release(db: &DatabaseConnection, repo_id: i64, id: i64) -> Core
 }
 
 /// Update a release of `repo_id`.
+///
+/// `is_latest` is the explicit default-stable choice: `Some(true)` pins this
+/// release as the repository's explicit default (refused for drafts and
+/// pre-releases), `Some(false)` clears it, `None` leaves it unchanged unless
+/// the update turns the release into a draft or pre-release, which clears the
+/// marker so selection falls back to automatic newest-stable ordering.
 #[allow(clippy::too_many_arguments)]
 pub async fn update_release(
     db: &DatabaseConnection,
@@ -226,25 +255,69 @@ pub async fn update_release(
     body: Option<&str>,
     is_draft: Option<bool>,
     is_prerelease: Option<bool>,
+    is_latest: Option<bool>,
 ) -> CoreResult<Release> {
-    let existing = release_in_repo(db, repo_id, id).await?;
-    let published = existing.is_draft && is_draft == Some(false);
+    // Reject a request that can never be valid before taking any lock.
+    if is_latest == Some(true) {
+        let existing = release_in_repo(db, repo_id, id).await?;
+        let effective_draft = is_draft.unwrap_or(existing.is_draft);
+        let effective_pre = is_prerelease.unwrap_or(existing.is_prerelease);
+        if effective_draft || effective_pre {
+            return Err(CoreError::invalid_input(
+                "an explicit latest release must be published and stable (not draft or prerelease)",
+            ));
+        }
+    }
 
-    let mut model: ReleaseActiveModel = existing.into();
-    if let Some(t) = title {
-        model.title = Set(t.to_string());
+    let tx = db.begin().await.context("db: begin release update")?;
+    let result: CoreResult<(Release, bool)> = async {
+        if !rg_db::ops::release_ops::lock_repository(&tx, repo_id).await? {
+            return Err(CoreError::not_found("repository not found"));
+        }
+        let existing = release_in_repo(&tx, repo_id, id).await?;
+        let effective_draft = is_draft.unwrap_or(existing.is_draft);
+        let effective_pre = is_prerelease.unwrap_or(existing.is_prerelease);
+        if is_latest == Some(true) && (effective_draft || effective_pre) {
+            return Err(CoreError::invalid_input(
+                "an explicit latest release must be published and stable (not draft or prerelease)",
+            ));
+        }
+        let published = existing.is_draft && is_draft == Some(false);
+
+        let mut model: ReleaseActiveModel = existing.into();
+        if let Some(t) = title {
+            model.title = Set(t.to_string());
+        }
+        if let Some(b) = body {
+            model.body = Set(Some(b.to_string()));
+        }
+        if let Some(d) = is_draft {
+            model.is_draft = Set(d);
+        }
+        if let Some(p) = is_prerelease {
+            model.is_prerelease = Set(p);
+        }
+        if is_latest == Some(true) {
+            rg_db::ops::release_ops::clear_latest_in_repo(&tx, repo_id, Some(id)).await?;
+            model.latest_repo_id = Set(Some(repo_id));
+        } else if is_latest == Some(false) || effective_draft || effective_pre {
+            model.latest_repo_id = Set(None);
+        }
+        model.updated_at = Set(Utc::now());
+        let updated = rg_db::ops::release_ops::update(&tx, model).await?;
+        Ok((updated, published))
     }
-    if let Some(b) = body {
-        model.body = Set(Some(b.to_string()));
-    }
-    if let Some(d) = is_draft {
-        model.is_draft = Set(d);
-    }
-    if let Some(p) = is_prerelease {
-        model.is_prerelease = Set(p);
-    }
-    model.updated_at = Set(Utc::now());
-    let updated = rg_db::ops::release_ops::update(db, model).await?;
+    .await;
+    let (updated, published) = match result {
+        Ok(value) => {
+            tx.commit().await.context("db: commit release update")?;
+            value
+        }
+        Err(error) => {
+            let _ = tx.rollback().await;
+            return Err(error);
+        }
+    };
     if published {
         let payload = serde_json::json!({
             "id": updated.id,
@@ -279,7 +352,16 @@ pub async fn delete_release(db: &DatabaseConnection, repo_id: i64, id: i64) -> C
     let release = release_in_repo(db, repo_id, id).await?;
     let repo_id = release.repo_id;
 
-    rg_db::ops::release_ops::delete_by_id(db, id).await?;
+    let tx = db.begin().await.context("db: begin release delete")?;
+    if let Err(error) = super::attestation::delete_for_release_conn(&tx, id).await {
+        let _ = tx.rollback().await;
+        return Err(error);
+    }
+    if let Err(error) = rg_db::ops::release_ops::delete_by_id(&tx, id).await {
+        let _ = tx.rollback().await;
+        return Err(CoreError::internal(anyhow::anyhow!(error)));
+    }
+    tx.commit().await.context("db: commit release delete")?;
 
     // Trigger release.deleted webhook
     let payload = serde_json::json!({

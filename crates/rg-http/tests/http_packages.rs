@@ -15,6 +15,8 @@ mod package_yank_delete_tests;
 mod release_access_tests;
 #[path = "http_packages/release_tests.rs"]
 mod release_tests;
+#[path = "http_packages/release_trust_tests.rs"]
+mod release_trust_tests;
 #[path = "http_packages/release_workflow_tests.rs"]
 mod release_workflow_tests;
 

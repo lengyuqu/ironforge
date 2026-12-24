@@ -11,7 +11,7 @@ use crate::entities::release_asset::{
 };
 
 /// Find a release by ID.
-pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<ReleaseModel>> {
+pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<ReleaseModel>> {
     ReleaseEntity::find_by_id(id)
         .one(db)
         .await
@@ -19,8 +19,8 @@ pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<Relea
 }
 
 /// Find a release by repo_id and tag_name.
-pub async fn find_by_repo_and_tag(
-    db: &DatabaseConnection,
+pub async fn find_by_repo_and_tag<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     tag_name: &str,
 ) -> Result<Option<ReleaseModel>> {
@@ -64,13 +64,14 @@ pub async fn create<C: ConnectionTrait>(db: &C, model: ReleaseActiveModel) -> Re
     model.insert(db).await.context("db: create release")
 }
 
-/// Update a release.
-pub async fn update(db: &DatabaseConnection, model: ReleaseActiveModel) -> Result<ReleaseModel> {
+/// Update a release. Generic over the connection so conditional latest
+/// changes share the transaction that holds the repository lock.
+pub async fn update<C: ConnectionTrait>(db: &C, model: ReleaseActiveModel) -> Result<ReleaseModel> {
     model.update(db).await.context("db: update release")
 }
 
 /// Delete a release by ID.
-pub async fn delete_by_id(db: &DatabaseConnection, id: i64) -> Result<()> {
+pub async fn delete_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<()> {
     ReleaseEntity::delete_by_id(id)
         .exec(db)
         .await
@@ -87,7 +88,7 @@ pub async fn create_asset<C: ConnectionTrait>(
 }
 
 /// List assets for a release.
-pub async fn list_assets(db: &DatabaseConnection, release_id: i64) -> Result<Vec<AssetModel>> {
+pub async fn list_assets<C: ConnectionTrait>(db: &C, release_id: i64) -> Result<Vec<AssetModel>> {
     AssetEntity::find()
         .filter(release_asset::Column::ReleaseId.eq(release_id))
         .order_by_asc(release_asset::Column::CreatedAt)
@@ -110,6 +111,46 @@ pub async fn delete_asset_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<(
         .exec(db)
         .await
         .context("db: delete asset")?;
+    Ok(())
+}
+
+/// Serialize explicit-latest changes for one repository before reading or
+/// clearing the previous marker. The first statement is a write, which takes
+/// the SQLite write lock and a row lock on PostgreSQL/MySQL.
+pub async fn lock_repository(tx: &DatabaseTransaction, repo_id: i64) -> Result<bool> {
+    use crate::entities::repository::{Column as RepoColumn, Entity as RepositoryEntity};
+    RepositoryEntity::update_many()
+        .col_expr(RepoColumn::Id, sea_query::Expr::col(RepoColumn::Id))
+        .filter(RepoColumn::Id.eq(repo_id))
+        .exec(tx)
+        .await?;
+    Ok(RepositoryEntity::find_by_id(repo_id)
+        .one(tx)
+        .await?
+        .is_some())
+}
+
+/// Clear the explicit default marker in `repo_id`, optionally sparing one
+/// release (the one about to take the marker).
+pub async fn clear_latest_in_repo<C: ConnectionTrait>(
+    db: &C,
+    repo_id: i64,
+    except_release_id: Option<i64>,
+) -> Result<()> {
+    let mut change = ReleaseEntity::update_many()
+        .col_expr(
+            release::Column::LatestRepoId,
+            sea_query::Expr::value(Option::<i64>::None),
+        )
+        .filter(release::Column::RepoId.eq(repo_id))
+        .filter(release::Column::LatestRepoId.is_not_null());
+    if let Some(except) = except_release_id {
+        change = change.filter(release::Column::Id.ne(except));
+    }
+    change
+        .exec(db)
+        .await
+        .context("db: clear explicit latest marker")?;
     Ok(())
 }
 

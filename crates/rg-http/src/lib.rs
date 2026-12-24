@@ -1999,6 +1999,10 @@ fn build_routes(
             get(api::releases::list_assets).post(api::releases::upload_asset).put(api::releases::replace_asset),
         )
         .route(
+            "/repos/{owner}/{name}/releases/{release_id}/attestations",
+            get(api::releases::list_attestations).post(api::releases::submit_attestation),
+        )
+        .route(
             "/repos/{owner}/{name}/releases/assets/{asset_id}",
             get(api::releases::get_asset).delete(api::releases::delete_asset),
         )
