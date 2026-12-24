@@ -1365,12 +1365,14 @@ fn verify_commit_signature(repo_path: &std::path::Path, sha: &str) -> CoreResult
         }
     };
     let Some(outcome) = outcome else {
+        // A gpgsig header is present, but the verifier returned no outcome:
+        // the commit is signed and the verification state is unknown.
         return Ok(GpgSignature {
             verified: false,
             signer_key: None,
             signer_name: None,
             signer_email: None,
-            status: "no_signature".to_string(),
+            status: "unknown".to_string(),
         });
     };
 
@@ -1409,7 +1411,7 @@ fn verify_commit_signature(repo_path: &std::path::Path, sha: &str) -> CoreResult
             }
         }
         Status::Bad => (false, "bad_signature".to_string()),
-        Status::Error => (false, "expired".to_string()),
+        Status::Error => (false, "unknown".to_string()),
         Status::Expired => (false, "expired".to_string()),
         Status::ExpiredKey => (false, "expired_key".to_string()),
         Status::RevokedKey => (false, "revoked_key".to_string()),

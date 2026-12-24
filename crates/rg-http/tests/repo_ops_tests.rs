@@ -870,3 +870,82 @@ async fn ref_sources_accept_short_names_but_reject_ambiguity() {
     .await;
     assert_eq!(moved["sha"], base_sha);
 }
+
+#[tokio::test]
+async fn repo_ops_work_on_the_configured_database_backend() {
+    // Runs on SQLite by default and on PostgreSQL/MySQL when
+    // IRONFORGE_TEST_DATABASE_URL points at a disposable migrated database.
+    let (base, _db, root) = common::spawn_test_app_on_env_db_with_root().await;
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let owner_name = format!("db-owner-{stamp}");
+    let member_name = format!("db-member-{stamp}");
+    let org_name = format!("db-org-{stamp}");
+    let (owner, _) = register_full(&base, &owner_name, "db-owner@example.test").await;
+    let (member, member_id) = register_full(&base, &member_name, "db-member@example.test").await;
+    create_org(&base, &owner, &org_name).await;
+    add_member(&base, &owner, &org_name, member_id, "member").await;
+
+    let client = Client::new();
+    let created = send_json(
+        client
+            .post(format!("{base}/api/v1/repos"))
+            .bearer_auth(&owner)
+            .json(&json!({"name": "topic-repo", "auto_init": true})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let version = created["settings_version"].as_str().unwrap();
+    let updated = send_json(
+        client
+            .patch(format!("{base}/api/v1/repos/{owner_name}/topic-repo"))
+            .bearer_auth(&owner)
+            .json(&json!({"expected_version": version, "topics": ["Database", "ops"]})),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(updated["topics"], json!(["database", "ops"]));
+    let listed = send_json(
+        client.get(format!(
+            "{base}/api/v1/repos/{owner_name}?topic=database&per_page=1"
+        )),
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(listed["pagination"]["total"], 1, "{listed}");
+    assert_eq!(listed["data"][0]["name"], "topic-repo");
+
+    let forked = send_json(
+        client
+            .post(format!("{base}/api/v1/repos/{owner_name}/topic-repo/fork"))
+            .bearer_auth(&member)
+            .json(&json!({"org": org_name})),
+        StatusCode::ACCEPTED,
+    )
+    .await;
+    assert!(forked["org_id"].as_i64().is_some());
+    assert!(root.join(format!("{org_name}/topic-repo.git")).exists());
+
+    send_json(
+        client
+            .post(format!("{base}/api/v1/repos"))
+            .bearer_auth(&owner)
+            .json(&json!({"name": "transfer-repo", "auto_init": true})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let moved = send_json(
+        client
+            .post(format!(
+                "{base}/api/v1/repos/{owner_name}/transfer-repo/transfer"
+            ))
+            .bearer_auth(&owner)
+            .json(&json!({"new_owner": org_name})),
+        StatusCode::OK,
+    )
+    .await;
+    assert!(moved["org_id"].as_i64().is_some());
+    assert!(root.join(format!("{org_name}/transfer-repo.git")).exists());
+}
