@@ -136,6 +136,8 @@ pub struct RepoResponse {
     pub viewer_can_write: Option<bool>,
     /// Set on repository detail responses that support targeted organization forks.
     pub supports_org_fork: Option<bool>,
+    /// Issue creation and updates accept relationship changes atomically.
+    pub supports_issue_relation_writes: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -490,6 +492,7 @@ pub async fn get_repo(
             let mut response = repo_with_settings_version(&repo);
             response["viewer_can_write"] = serde_json::json!(can_write);
             response["supports_org_fork"] = serde_json::json!(true);
+            response["supports_issue_relation_writes"] = serde_json::json!(true);
             (
                 [(header::CACHE_CONTROL, "private, no-store")],
                 Json(response),

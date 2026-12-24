@@ -63,6 +63,7 @@ async fn fork_to_organization_checks_membership_and_keeps_bodyless_compat() {
     )
     .await;
     assert_eq!(source["supports_org_fork"], true);
+    assert_eq!(source["supports_issue_relation_writes"], true);
 
     // A member forks into the organization; the directory lands under the org.
     let forked = send_json(
