@@ -225,4 +225,36 @@ mod tests {
             .unwrap());
         assert!(!manager.has_table("pull_request_assignees").await.unwrap());
     }
+
+    /// Round trip on the PostgreSQL / MySQL database named by the environment.
+    #[tokio::test]
+    async fn down_and_up_round_trip_on_the_backend_from_the_environment() {
+        let Ok(url) = std::env::var("IRONFORGE_TEST_DATABASE_URL") else {
+            return;
+        };
+        let db = crate::connect_with_pool(&url, 5, 60, 4)
+            .await
+            .expect("connect to IRONFORGE_TEST_DATABASE_URL");
+        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        let manager = SchemaManager::new(&db);
+        assert!(manager
+            .has_column("pull_requests", "auto_merge_expected_head_sha")
+            .await
+            .unwrap());
+        assert!(manager
+            .has_column("merge_queue_entries", "expected_head_sha")
+            .await
+            .unwrap());
+        assert!(manager.has_table("pull_request_assignees").await.unwrap());
+        crate::migrations::Migrator::down(&db, Some(1))
+            .await
+            .unwrap();
+        assert!(!manager.has_table("pull_request_assignees").await.unwrap());
+        assert!(!manager
+            .has_column("pull_requests", "auto_merge_expected_head_sha")
+            .await
+            .unwrap());
+        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        assert!(manager.has_table("pull_request_assignees").await.unwrap());
+    }
 }
