@@ -87,6 +87,8 @@ pub mod pipeline_stage;
 pub mod pr_event;
 pub mod pr_review;
 pub mod pr_reviewer_request;
+pub mod project;
+pub mod project_item;
 pub mod protected_branch;
 pub mod protected_tag;
 pub mod pull_request;

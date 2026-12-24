@@ -24,6 +24,7 @@
 | [design/data.md](design/data.md) | 数据库后端、BlobStorage、附件、Markdown 模板、备份边界 |
 | [design/issue-relations.md](design/issue-relations.md) | 父子 Issue 与阻塞依赖、权限、并发防环及迁移 |
 | [design/code-intelligence.md](design/code-intelligence.md) | 仓库地图、符号索引、PR 上下文包 |
+| [design/projects.md](design/projects.md) | 个人跨仓项目：数据模型、条目可见性、并发版本、删除语义与 API |
 
 ## 指南与基线
 

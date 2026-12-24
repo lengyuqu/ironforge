@@ -29,6 +29,7 @@ pub mod issue;
 pub mod issue_template;
 pub mod label;
 pub mod notification;
+pub mod project;
 pub mod pull_request;
 pub mod repo;
 pub mod review;

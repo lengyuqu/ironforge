@@ -1,0 +1,761 @@
+//! Personal cross-repository project REST API.
+//!
+//! Projects are personal and private to their owner (`/api/v1/projects`):
+//!
+//!   POST   /projects                       — create project
+//!   GET    /projects                       — list own projects (paginated)
+//!   GET    /projects/{id}                  — view project with visible totals
+//!   PATCH  /projects/{id}                  — edit name/description (versioned)
+//!   POST   /projects/{id}/close            — close project (versioned)
+//!   POST   /projects/{id}/reopen           — reopen project (versioned)
+//!
+//!   GET    /projects/{id}/items            — paginated visible items + stats
+//!   POST   /projects/{id}/items            — add an issue/PR by owner/repo,
+//!                                            type and number (version 1)
+//!   GET    /projects/{id}/items/{item_id}  — view one visible item
+//!   PATCH  /projects/{id}/items/{item_id}  — edit status/note (versioned)
+//!   DELETE /projects/{id}/items/{item_id}?expected_version=N — remove
+//!
+//! Item reads/writes always re-evaluate the source repository's current
+//! visibility; repository rename/transfer only changes the reported path,
+//! while deletion, path reuse and revoked access hide the item and exclude it
+//! from every count and status statistic.
+
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use axum::response::IntoResponse;
+use axum::Json;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::api::auth::extract_claims;
+use crate::error::AppError;
+use crate::pagination::{PaginationMeta, PaginationParams};
+use crate::AppState;
+
+// ── Request DTOs ─────────────────────────────────────────────────────────
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct CreateProjectRequest {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Option::<String>::deserialize(deserializer).map(Some)
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateProjectRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Omit to leave unchanged; send `null` (or an empty string) to clear.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nullable_string"
+    )]
+    pub description: Option<Option<String>>,
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct ProjectVersionRequest {
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct AddProjectItemRequest {
+    /// Source repository as `owner/name` (current owner or organization).
+    pub repo: String,
+    /// `issue` or `pr`
+    #[serde(rename = "type")]
+    pub object_type: String,
+    /// Issue or pull-request number in that repository.
+    pub number: i64,
+    /// `todo` (default), `in_progress` or `done`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub struct UpdateProjectItemRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<String>,
+    /// Omit to leave unchanged; send `null` (or an empty string) to clear.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nullable_string"
+    )]
+    pub note: Option<Option<String>>,
+    pub expected_version: i64,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListProjectsQuery {
+    /// `open`, `closed` or `all` (default)
+    #[serde(default)]
+    pub state: Option<String>,
+    #[serde(flatten)]
+    pub pagination: PaginationParams,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct ListProjectItemsQuery {
+    /// `todo`, `in_progress` or `done`
+    #[serde(default)]
+    pub status: Option<String>,
+    /// `issue` or `pr`
+    #[serde(rename = "type", default)]
+    pub object_type: Option<String>,
+    /// Current `owner/name` of a source repository
+    #[serde(default)]
+    pub repo: Option<String>,
+    #[serde(flatten)]
+    pub pagination: PaginationParams,
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct RemoveProjectItemQuery {
+    #[serde(default)]
+    pub expected_version: Option<i64>,
+}
+
+// ── Response DTOs ────────────────────────────────────────────────────────
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct StatusCountsDto {
+    pub todo: u64,
+    pub in_progress: u64,
+    pub done: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProjectResponse {
+    pub id: i64,
+    pub owner_id: i64,
+    pub name: String,
+    pub description: Option<String>,
+    /// `open` or `closed`
+    pub state: String,
+    pub version: i64,
+    pub created_at: String,
+    pub updated_at: String,
+    /// Visible items only (after source visibility filtering).
+    pub item_count: u64,
+    /// Visible item counts per built-in status.
+    pub status_counts: StatusCountsDto,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
+pub struct ProjectItemResponse {
+    pub id: i64,
+    pub project_id: i64,
+    /// Stable database id of the source repository.
+    pub source_repo_id: i64,
+    /// Current owner (user or organization) of the source repository.
+    pub repo_owner: String,
+    /// Current name of the source repository.
+    pub repo_name: String,
+    /// `issue` or `pr`
+    pub object_type: String,
+    /// Stable database id of the source issue or pull request.
+    pub object_id: i64,
+    /// Current issue/PR number in the source repository.
+    pub number: i64,
+    pub title: String,
+    /// Current source issue/PR state (`open`, `closed`, `merged`, …).
+    pub object_state: String,
+    /// Built-in project status: `todo`, `in_progress` or `done`.
+    pub status: String,
+    pub note: Option<String>,
+    pub version: i64,
+    pub created_by: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ProjectListResponse {
+    pub data: Vec<ProjectResponse>,
+    pub pagination: PaginationMeta,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ProjectItemsResponse {
+    pub data: Vec<ProjectItemResponse>,
+    pub pagination: PaginationMeta,
+    /// Visible items in the project (independent of list filters).
+    pub item_count: u64,
+    /// Status counts over every visible item in the project.
+    pub status_counts: StatusCountsDto,
+}
+
+// ── Helpers ──────────────────────────────────────────────────────────────
+
+struct Caller {
+    actor_id: i64,
+    /// Repository allow-list of the personal access token, if limited.
+    allow_repos: Option<Vec<String>>,
+}
+
+/// Authenticate the request and recover the PAT's repository allow-list (a
+/// login session or an unrestricted token has none). The allow-list is
+/// re-checked per item against the repository's current path.
+async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppError> {
+    let claims = extract_claims(headers, &state.jwt_secret)
+        .ok_or_else(|| AppError::unauthorized("authentication required"))?;
+    let actor_id: i64 = claims
+        .sub
+        .parse()
+        .map_err(|_| AppError::unauthorized("authentication required"))?;
+    let Some(token_id) = claims.tid else {
+        return Ok(Caller {
+            actor_id,
+            allow_repos: None,
+        });
+    };
+    let token = rg_db::ops::token_ops::find_by_id(&state.db, token_id)
+        .await
+        .map_err(AppError::from)?
+        .ok_or_else(|| AppError::forbidden("access token is no longer valid"))?;
+    let expired = token
+        .expires_at
+        .is_some_and(|expires_at| expires_at < Utc::now());
+    if expired || token.user_id != actor_id {
+        return Err(AppError::forbidden("access token is no longer valid"));
+    }
+    Ok(Caller {
+        actor_id,
+        allow_repos: token
+            .repo_allowlist
+            .as_deref()
+            .map(rg_core::auth::pat_scope::parse_repo_allowlist),
+    })
+}
+
+fn rfc3339(value: DateTime<Utc>) -> String {
+    value.to_rfc3339()
+}
+
+fn counts_dto(counts: rg_core::project::StatusCounts) -> StatusCountsDto {
+    StatusCountsDto {
+        todo: counts.todo,
+        in_progress: counts.in_progress,
+        done: counts.done,
+    }
+}
+
+fn project_response(
+    project: rg_db::entities::project::Model,
+    item_count: u64,
+    counts: rg_core::project::StatusCounts,
+) -> ProjectResponse {
+    ProjectResponse {
+        id: project.id,
+        owner_id: project.owner_id,
+        name: project.name,
+        description: project.description,
+        state: project.state,
+        version: project.version,
+        created_at: rfc3339(project.created_at),
+        updated_at: rfc3339(project.updated_at),
+        item_count,
+        status_counts: counts_dto(counts),
+    }
+}
+
+fn item_response(entry: rg_core::project::VisibleItem) -> ProjectItemResponse {
+    ProjectItemResponse {
+        id: entry.item.id,
+        project_id: entry.item.project_id,
+        source_repo_id: entry.item.source_repo_id,
+        repo_owner: entry.repo.owner,
+        repo_name: entry.repo.name,
+        object_type: entry.item.object_type,
+        object_id: entry.item.object_id,
+        number: entry.object_number,
+        title: entry.object_title,
+        object_state: entry.object_state,
+        status: entry.item.status,
+        note: entry.item.note,
+        version: entry.item.version,
+        created_by: entry.item.created_by,
+        created_at: rfc3339(entry.item.created_at),
+        updated_at: rfc3339(entry.item.updated_at),
+    }
+}
+
+fn split_repo(repo: &str) -> Result<(String, String), AppError> {
+    let Some((owner, name)) = repo.split_once('/') else {
+        return Err(AppError::bad_request(
+            "repo must be formatted as owner/name".to_string(),
+        ));
+    };
+    if owner.is_empty() || name.is_empty() || name.contains('/') || owner.contains('/') {
+        return Err(AppError::bad_request(
+            "repo must be formatted as owner/name".to_string(),
+        ));
+    }
+    Ok((owner.to_string(), name.to_string()))
+}
+
+// ── Project handlers ─────────────────────────────────────────────────────
+
+#[utoipa::path(
+    post,
+    path = "/projects",
+    tag = "Projects",
+    request_body = CreateProjectRequest,
+    responses(
+        (status = 201, description = "Created", body = ProjectResponse),
+        (status = 400, description = "Bad request", body = crate::error::ErrorResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn create_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Json(body): Json<CreateProjectRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let project = rg_core::project::service::create_project(
+        &state.db,
+        caller.actor_id,
+        &body.name,
+        body.description.as_deref(),
+    )
+    .await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(project_response(project, 0, Default::default())),
+    ))
+}
+
+#[utoipa::path(
+    get,
+    path = "/projects",
+    tag = "Projects",
+    params(
+        ("state" = Option<String>, Query, description = "open (default all), closed or all"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based, default 1)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (default 20, max 100)"),
+    ),
+    responses(
+        (status = 200, description = "Own projects with visible item totals", body = ProjectListResponse),
+        (status = 400, description = "Bad request", body = crate::error::ErrorResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn list_projects(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Query(query): Query<ListProjectsQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let pagination = query.pagination.clamp();
+    let state_filter =
+        rg_core::project::service::parse_project_state_filter(query.state.as_deref())?;
+    let (projects, total) = rg_core::project::service::list_projects(
+        &state.db,
+        caller.actor_id,
+        state_filter,
+        (pagination.page - 1).saturating_mul(pagination.per_page),
+        pagination.per_page,
+    )
+    .await?;
+    let mut data = Vec::with_capacity(projects.len());
+    for project in projects {
+        let (item_count, counts) = rg_core::project::service::project_stats(
+            &state.db,
+            caller.actor_id,
+            caller.allow_repos.as_deref(),
+            project.id,
+        )
+        .await?;
+        data.push(project_response(project, item_count, counts));
+    }
+    Ok(Json(ProjectListResponse {
+        data,
+        pagination: PaginationMeta::from_params(&pagination, total),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/projects/{id}",
+    tag = "Projects",
+    params(("id" = i64, Path, description = "Project id")),
+    responses(
+        (status = 200, description = "Project with visible totals", body = ProjectResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorResponse),
+        (status = 404, description = "Not found", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn get_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<i64>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let project =
+        rg_core::project::service::get_project(&state.db, caller.actor_id, project_id).await?;
+    let (item_count, counts) = rg_core::project::service::project_stats(
+        &state.db,
+        caller.actor_id,
+        caller.allow_repos.as_deref(),
+        project_id,
+    )
+    .await?;
+    Ok(Json(project_response(project, item_count, counts)))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/projects/{id}",
+    tag = "Projects",
+    params(("id" = i64, Path, description = "Project id")),
+    request_body = UpdateProjectRequest,
+    responses(
+        (status = 200, description = "Updated", body = ProjectResponse),
+        (status = 400, description = "Bad request", body = crate::error::ErrorResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorResponse),
+        (status = 404, description = "Not found", body = crate::error::ErrorResponse),
+        (status = 409, description = "VERSION_CONFLICT", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn update_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<i64>,
+    Json(body): Json<UpdateProjectRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let project = rg_core::project::service::update_project(
+        &state.db,
+        caller.actor_id,
+        project_id,
+        body.name.as_deref(),
+        body.description.as_ref().map(|value| value.as_deref()),
+        body.expected_version,
+    )
+    .await?;
+    let (item_count, counts) = rg_core::project::service::project_stats(
+        &state.db,
+        caller.actor_id,
+        caller.allow_repos.as_deref(),
+        project_id,
+    )
+    .await?;
+    Ok(Json(project_response(project, item_count, counts)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/projects/{id}/close",
+    tag = "Projects",
+    params(("id" = i64, Path, description = "Project id")),
+    request_body = ProjectVersionRequest,
+    responses(
+        (status = 200, description = "Closed", body = ProjectResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorResponse),
+        (status = 404, description = "Not found", body = crate::error::ErrorResponse),
+        (status = 409, description = "VERSION_CONFLICT", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn close_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<i64>,
+    Json(body): Json<ProjectVersionRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let project = rg_core::project::service::set_project_state(
+        &state.db,
+        caller.actor_id,
+        project_id,
+        true,
+        body.expected_version,
+    )
+    .await?;
+    let (item_count, counts) = rg_core::project::service::project_stats(
+        &state.db,
+        caller.actor_id,
+        caller.allow_repos.as_deref(),
+        project_id,
+    )
+    .await?;
+    Ok(Json(project_response(project, item_count, counts)))
+}
+
+#[utoipa::path(
+    post,
+    path = "/projects/{id}/reopen",
+    tag = "Projects",
+    params(("id" = i64, Path, description = "Project id")),
+    request_body = ProjectVersionRequest,
+    responses(
+        (status = 200, description = "Reopened", body = ProjectResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorResponse),
+        (status = 404, description = "Not found", body = crate::error::ErrorResponse),
+        (status = 409, description = "VERSION_CONFLICT", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn reopen_project(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<i64>,
+    Json(body): Json<ProjectVersionRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let project = rg_core::project::service::set_project_state(
+        &state.db,
+        caller.actor_id,
+        project_id,
+        false,
+        body.expected_version,
+    )
+    .await?;
+    let (item_count, counts) = rg_core::project::service::project_stats(
+        &state.db,
+        caller.actor_id,
+        caller.allow_repos.as_deref(),
+        project_id,
+    )
+    .await?;
+    Ok(Json(project_response(project, item_count, counts)))
+}
+
+// ── Item handlers ────────────────────────────────────────────────────────
+
+#[utoipa::path(
+    get,
+    path = "/projects/{id}/items",
+    tag = "Projects",
+    params(
+        ("id" = i64, Path, description = "Project id"),
+        ("status" = Option<String>, Query, description = "todo, in_progress or done"),
+        ("type" = Option<String>, Query, description = "issue or pr"),
+        ("repo" = Option<String>, Query, description = "Current owner/name of a source repository"),
+        ("page" = Option<u64>, Query, description = "Page number (1-based, default 1)"),
+        ("per_page" = Option<u64>, Query, description = "Items per page (default 20, max 100)"),
+    ),
+    responses(
+        (status = 200, description = "Visible items with post-visibility totals", body = ProjectItemsResponse),
+        (status = 400, description = "Bad request", body = crate::error::ErrorResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorResponse),
+        (status = 404, description = "Not found", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn list_project_items(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<i64>,
+    Query(query): Query<ListProjectItemsQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let pagination = query.pagination.clamp();
+    let filter = rg_core::project::ItemFilter {
+        status: match query.status.as_deref() {
+            None | Some("") | Some("all") => None,
+            Some(raw) => Some(rg_core::project::service::normalize_status(raw).ok_or_else(
+                || {
+                    AppError::bad_request(format!(
+                        "invalid status '{raw}'; expected todo, in_progress or done"
+                    ))
+                },
+            )?),
+        },
+        object_type: match query.object_type.as_deref() {
+            None | Some("") | Some("all") => None,
+            Some(raw) => Some(
+                rg_core::project::service::normalize_object_type(raw).ok_or_else(|| {
+                    AppError::bad_request(format!("invalid type '{raw}'; expected issue or pr"))
+                })?,
+            ),
+        },
+        repo: match query.repo.as_deref().filter(|value| !value.is_empty()) {
+            None => None,
+            Some(raw) => Some(split_repo(raw)?),
+        },
+    };
+    let page = rg_core::project::service::list_items(
+        &state.db,
+        caller.actor_id,
+        caller.allow_repos.as_deref(),
+        project_id,
+        &filter,
+        (pagination.page - 1).saturating_mul(pagination.per_page),
+        pagination.per_page,
+    )
+    .await?;
+    Ok(Json(ProjectItemsResponse {
+        data: page.items.into_iter().map(item_response).collect(),
+        pagination: PaginationMeta::from_params(&pagination, page.total),
+        item_count: page.status_counts.total(),
+        status_counts: counts_dto(page.status_counts),
+    }))
+}
+
+#[utoipa::path(
+    post,
+    path = "/projects/{id}/items",
+    tag = "Projects",
+    params(("id" = i64, Path, description = "Project id")),
+    request_body = AddProjectItemRequest,
+    responses(
+        (status = 201, description = "Added", body = ProjectItemResponse),
+        (status = 400, description = "Bad request", body = crate::error::ErrorResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden or source repository not visible", body = crate::error::ErrorResponse),
+        (status = 404, description = "Project, repository or object not found", body = crate::error::ErrorResponse),
+        (status = 409, description = "PROJECT_CLOSED or ITEM_ALREADY_EXISTS", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn add_project_item(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(project_id): Path<i64>,
+    Json(body): Json<AddProjectItemRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let (owner, name) = split_repo(&body.repo)?;
+    let entry = rg_core::project::service::add_item(
+        &state.db,
+        caller.actor_id,
+        caller.allow_repos.as_deref(),
+        project_id,
+        &owner,
+        &name,
+        &body.object_type,
+        body.number,
+        body.status.as_deref(),
+        body.note.as_deref(),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(item_response(entry))))
+}
+
+#[utoipa::path(
+    get,
+    path = "/projects/{id}/items/{item_id}",
+    tag = "Projects",
+    params(
+        ("id" = i64, Path, description = "Project id"),
+        ("item_id" = i64, Path, description = "Project item id"),
+    ),
+    responses(
+        (status = 200, description = "Visible item", body = ProjectItemResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorResponse),
+        (status = 404, description = "Not found", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn get_project_item(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, item_id)): Path<(i64, i64)>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let entry = rg_core::project::service::get_item(
+        &state.db,
+        caller.actor_id,
+        caller.allow_repos.as_deref(),
+        project_id,
+        item_id,
+    )
+    .await?;
+    Ok(Json(item_response(entry)))
+}
+
+#[utoipa::path(
+    patch,
+    path = "/projects/{id}/items/{item_id}",
+    tag = "Projects",
+    params(
+        ("id" = i64, Path, description = "Project id"),
+        ("item_id" = i64, Path, description = "Project item id"),
+    ),
+    request_body = UpdateProjectItemRequest,
+    responses(
+        (status = 200, description = "Updated", body = ProjectItemResponse),
+        (status = 400, description = "Bad request", body = crate::error::ErrorResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorResponse),
+        (status = 404, description = "Not found or source no longer visible", body = crate::error::ErrorResponse),
+        (status = 409, description = "VERSION_CONFLICT or PROJECT_CLOSED", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn update_project_item(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, item_id)): Path<(i64, i64)>,
+    Json(body): Json<UpdateProjectItemRequest>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let entry = rg_core::project::service::update_item(
+        &state.db,
+        caller.actor_id,
+        caller.allow_repos.as_deref(),
+        project_id,
+        item_id,
+        body.status.as_deref(),
+        body.note.as_ref().map(|value| value.as_deref()),
+        body.expected_version,
+    )
+    .await?;
+    Ok(Json(item_response(entry)))
+}
+
+#[utoipa::path(
+    delete,
+    path = "/projects/{id}/items/{item_id}",
+    tag = "Projects",
+    params(
+        ("id" = i64, Path, description = "Project id"),
+        ("item_id" = i64, Path, description = "Project item id"),
+        ("expected_version" = i64, Query, description = "Version last read for this item"),
+    ),
+    responses(
+        (status = 204, description = "Removed"),
+        (status = 400, description = "Bad request", body = crate::error::ErrorResponse),
+        (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
+        (status = 403, description = "Forbidden", body = crate::error::ErrorResponse),
+        (status = 404, description = "Not found or source no longer visible", body = crate::error::ErrorResponse),
+        (status = 409, description = "VERSION_CONFLICT or PROJECT_CLOSED", body = crate::error::ErrorResponse),
+    ),
+)]
+pub async fn remove_project_item(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((project_id, item_id)): Path<(i64, i64)>,
+    Query(query): Query<RemoveProjectItemQuery>,
+) -> Result<impl IntoResponse, AppError> {
+    let caller = caller(&state, &headers).await?;
+    let expected_version = query
+        .expected_version
+        .ok_or_else(|| AppError::bad_request("expected_version is required".to_string()))?;
+    rg_core::project::service::remove_item(
+        &state.db,
+        caller.actor_id,
+        caller.allow_repos.as_deref(),
+        project_id,
+        item_id,
+        expected_version,
+    )
+    .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
