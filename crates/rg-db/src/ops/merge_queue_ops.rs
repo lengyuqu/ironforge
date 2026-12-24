@@ -45,6 +45,20 @@ pub async fn enqueue<C: ConnectionTrait>(
     enqueued_by_id: i64,
     strategy: &str,
 ) -> Result<QueueEntry> {
+    enqueue_bound(db, repo_id, pr_id, enqueued_by_id, strategy, None).await
+}
+
+/// Enqueue a pull request, optionally bound to the head commit it was
+/// enqueued for (`expected_head_sha`). A new enqueue always replaces the
+/// previous binding.
+pub async fn enqueue_bound<C: ConnectionTrait>(
+    db: &C,
+    repo_id: i64,
+    pr_id: i64,
+    enqueued_by_id: i64,
+    strategy: &str,
+    expected_head_sha: Option<&str>,
+) -> Result<QueueEntry> {
     let now = Utc::now();
     if let Some(existing) = find_by_pr(db, pr_id).await? {
         if matches!(existing.status.as_str(), "queued" | "running") {
@@ -53,6 +67,7 @@ pub async fn enqueue<C: ConnectionTrait>(
         let mut active: merge_queue_entry::ActiveModel = existing.into();
         active.enqueued_by_id = Set(enqueued_by_id);
         active.strategy = Set(strategy.to_string());
+        active.expected_head_sha = Set(expected_head_sha.map(str::to_string));
         active.status = Set("queued".to_string());
         active.failure_reason = Set(None);
         active.created_at = Set(now);
@@ -72,6 +87,7 @@ pub async fn enqueue<C: ConnectionTrait>(
         pr_id: Set(pr_id),
         enqueued_by_id: Set(enqueued_by_id),
         strategy: Set(strategy.to_string()),
+        expected_head_sha: Set(expected_head_sha.map(str::to_string)),
         status: Set("queued".to_string()),
         failure_reason: Set(None),
         created_at: Set(now),

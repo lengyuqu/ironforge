@@ -37,6 +37,43 @@ pub async fn enqueue(
     actor_id: i64,
     strategy: MergeStrategy,
 ) -> CoreResult<merge_queue_entry::Model> {
+    enqueue_inner(db, None, repository, pr, actor_id, strategy, None).await
+}
+
+/// Enqueue a pull request, optionally bound to the head commit it was
+/// enqueued for. A bound commit that is no longer the live head is refused
+/// here (nothing is queued); a later push fails the entry instead of merging
+/// the new commit.
+pub async fn enqueue_with_expected_head(
+    db: &DatabaseConnection,
+    repo_root: &Path,
+    repository: &repository::Model,
+    pr: &pull_request::Model,
+    actor_id: i64,
+    strategy: MergeStrategy,
+    expected_head_sha: Option<&str>,
+) -> CoreResult<merge_queue_entry::Model> {
+    enqueue_inner(
+        db,
+        Some(repo_root),
+        repository,
+        pr,
+        actor_id,
+        strategy,
+        expected_head_sha,
+    )
+    .await
+}
+
+async fn enqueue_inner(
+    db: &DatabaseConnection,
+    repo_root: Option<&Path>,
+    repository: &repository::Model,
+    pr: &pull_request::Model,
+    actor_id: i64,
+    strategy: MergeStrategy,
+    expected_head_sha: Option<&str>,
+) -> CoreResult<merge_queue_entry::Model> {
     if pr.repo_id != repository.id {
         return Err(CoreError::not_found(
             "pull request not found in this repository",
@@ -47,6 +84,23 @@ pub async fn enqueue(
             "only an open, non-draft pull request can enter the merge queue",
         ));
     }
+    let bound = match expected_head_sha {
+        Some(raw) => {
+            let expected = service::normalize_expected_head(raw)?;
+            let root = repo_root.ok_or_else(|| {
+                CoreError::internal("repository root is required to bind an expected head")
+            })?;
+            let namespace = service::repository_namespace(db, repository).await?;
+            let live = service::live_head_sha(db, root, &namespace, &repository.name, pr).await?;
+            if live.as_deref() != Some(expected.as_str()) {
+                return Err(CoreError::Conflict(format!(
+                    "the head branch is at {live:?}, not at the expected {expected}"
+                )));
+            }
+            Some(expected)
+        }
+        None => None,
+    };
 
     // All writes (auto-merge flag off, queue entry upsert, events) go through
     // one transaction: a PR must never end up half-enqueued.
@@ -62,6 +116,7 @@ pub async fn enqueue(
         active.auto_merge_strategy = Set(None);
         active.auto_merge_enabled_by_id = Set(None);
         active.auto_merge_enabled_at = Set(None);
+        active.auto_merge_expected_head_sha = Set(None);
         active.updated_at = Set(Utc::now());
         pull_request_ops::update(&txn, active).await?;
         rg_db::ops::pr_event_ops::record(
@@ -75,8 +130,15 @@ pub async fn enqueue(
         )
         .await?;
     }
-    let entry =
-        merge_queue_ops::enqueue(&txn, repository.id, pr.id, actor_id, strategy.as_str()).await?;
+    let entry = merge_queue_ops::enqueue_bound(
+        &txn,
+        repository.id,
+        pr.id,
+        actor_id,
+        strategy.as_str(),
+        bound.as_deref(),
+    )
+    .await?;
     rg_db::ops::pr_event_ops::record(
         &txn,
         pr.repo_id,
@@ -84,7 +146,11 @@ pub async fn enqueue(
         Some(actor_id),
         "merge_queue_enqueued",
         None,
-        serde_json::json!({"entry_id": entry.id, "strategy": entry.strategy}),
+        serde_json::json!({
+            "entry_id": entry.id,
+            "strategy": entry.strategy,
+            "expected_head_sha": bound,
+        }),
     )
     .await?;
     txn.commit()
@@ -268,6 +334,17 @@ async fn process_repository_inner(
         // protection refusal, not a merge failure: the entry stays queued.
         let live_head =
             service::live_head_sha(db, repo_root, &namespace, &repository.name, &pr).await?;
+        if let Some(bound) = entry.expected_head_sha.as_deref() {
+            if live_head.as_deref() != Some(bound) {
+                let reason = format!(
+                    "auto-merge queue entry was bound to head commit {bound} but the head is now {}; nothing was merged",
+                    live_head.as_deref().unwrap_or("gone")
+                );
+                finish_entry(db, repo_root, &entry, "failed", Some(reason)).await?;
+                result.failed.push(pr.id);
+                continue;
+            }
+        }
         match crate::branch_protection::service::check_merge_allowed(
             db,
             repository.id,
@@ -287,7 +364,17 @@ async fn process_repository_inner(
             Err(error) => return Err(error),
         }
         if let Some(ci) = ci {
-            match ensure_merge_group_ci(db, repo_root, repository, &entry, &pr, ci).await? {
+            match ensure_merge_group_ci(
+                db,
+                repo_root,
+                repository,
+                &entry,
+                &pr,
+                ci,
+                entry.expected_head_sha.as_deref(),
+            )
+            .await?
+            {
                 MergeGroupState::Ready => {}
                 MergeGroupState::Waiting(reason) => {
                     result.waiting_reason = Some(reason);
@@ -329,8 +416,9 @@ async fn process_repository_inner(
         // The commit this entry was evaluated against: the merge group's head
         // when CI built one, otherwise the head recorded on the pull request.
         let evaluated_head = entry
-            .merge_group_head_sha
+            .expected_head_sha
             .clone()
+            .or_else(|| entry.merge_group_head_sha.clone())
             .or_else(|| pr.head_sha.clone());
         match service::merge_pr_expecting_head(
             db,
@@ -392,6 +480,7 @@ enum MergeGroupState {
     Failed,
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn ensure_merge_group_ci(
     db: &DatabaseConnection,
     repo_root: &Path,
@@ -399,14 +488,15 @@ async fn ensure_merge_group_ci(
     entry: &merge_queue_entry::Model,
     pr: &pull_request::Model,
     ci: &MergeQueueCi<'_>,
+    bound_head: Option<&str>,
 ) -> CoreResult<MergeGroupState> {
     let namespace = service::repository_namespace(db, repository).await?;
     let repo_path = repo_root.join(format!("{namespace}/{}.git", repository.name));
     let base_ref = format!("refs/heads/{}", pr.base_branch);
     let base_sha = rg_git::ops::rev_parse(&repo_path, &base_ref)?;
-    let head_sha = pr
-        .head_sha
-        .clone()
+    let head_sha = bound_head
+        .map(str::to_string)
+        .or_else(|| pr.head_sha.clone())
         .context("pull request head SHA is missing")?;
 
     // Object fetch from the (possibly forked) head repository — gix-native
