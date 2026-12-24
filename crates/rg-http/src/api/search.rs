@@ -6,7 +6,7 @@
 //! parameter wins over the qualifier so a wrapper script can always pin one.
 
 use axum::{
-    extract::{Query, State},
+    extract::{RawQuery, State},
     http::StatusCode,
     response::IntoResponse,
     Json,
@@ -42,6 +42,18 @@ pub struct SearchQuery {
     /// Issues only: match issues without any assignee.
     #[serde(default)]
     pub no_assignee: Option<bool>,
+    /// Issues/PRs: milestone title, `none` or `*`.
+    #[serde(default)]
+    pub milestone: Option<String>,
+    /// Issues/PRs: user mentioned as `@username`, or `@me`.
+    #[serde(default)]
+    pub mentions: Option<String>,
+    /// Issues/PRs: participant username, or `@me`.
+    #[serde(default)]
+    pub participant: Option<String>,
+    /// Repository namespace scope (user or organization); repeat for several.
+    #[serde(default)]
+    pub owner: Vec<String>,
     /// Issues/PRs: match items without any label.
     #[serde(default)]
     pub no_label: Option<bool>,
@@ -98,6 +110,154 @@ pub struct SearchQuery {
     pub filename: Option<String>,
 }
 
+/// Split a raw query string into decoded `(name, value)` pairs, preserving
+/// repeated names in order. A bare `name` without `=` has an empty value.
+fn parse_query_pairs(raw: &str) -> Result<Vec<(String, String)>, String> {
+    fn decode(text: &str) -> Result<String, String> {
+        let bytes = text.as_bytes();
+        let mut out = Vec::with_capacity(bytes.len());
+        let mut index = 0;
+        while index < bytes.len() {
+            match bytes[index] {
+                b'+' => {
+                    out.push(b' ');
+                    index += 1;
+                }
+                b'%' => {
+                    if index + 2 >= bytes.len() {
+                        return Err("invalid percent escape in query string".to_string());
+                    }
+                    let high = (bytes[index + 1] as char)
+                        .to_digit(16)
+                        .ok_or_else(|| "invalid percent escape in query string".to_string())?;
+                    let low = (bytes[index + 2] as char)
+                        .to_digit(16)
+                        .ok_or_else(|| "invalid percent escape in query string".to_string())?;
+                    out.push((high * 16 + low) as u8);
+                    index += 3;
+                }
+                byte => {
+                    out.push(byte);
+                    index += 1;
+                }
+            }
+        }
+        String::from_utf8(out).map_err(|_| "query string is not valid UTF-8".to_string())
+    }
+    let mut pairs = Vec::new();
+    for part in raw.split('&') {
+        if part.is_empty() {
+            continue;
+        }
+        let (key, value) = part.split_once('=').unwrap_or((part, ""));
+        pairs.push((decode(key)?, decode(value)?));
+    }
+    Ok(pairs)
+}
+
+impl SearchQuery {
+    /// Parse the raw query string manually so repeated parameters (`owner`,
+    /// `label`) accumulate. Axum's `Query` uses `serde_urlencoded` without
+    /// multi-value support, which rejected `?owner=a&owner=b` and even a single
+    /// `owner=` value for a `Vec` field.
+    fn from_raw(raw: &str) -> Result<Self, String> {
+        let mut params = SearchQuery {
+            q: String::new(),
+            r#type: default_search_type(),
+            page: crate::pagination::default_page(),
+            per_page: crate::pagination::default_per_page(),
+            repo: None,
+            author: None,
+            assignee: None,
+            no_assignee: None,
+            milestone: None,
+            mentions: None,
+            participant: None,
+            owner: Vec::new(),
+            no_label: None,
+            review_requested: None,
+            checks: None,
+            state: None,
+            label: Vec::new(),
+            sort: None,
+            order: None,
+            created: None,
+            updated: None,
+            merged: None,
+            draft: None,
+            base: None,
+            head: None,
+            visibility: None,
+            archived: None,
+            path: None,
+            language: None,
+            filename: None,
+        };
+        if raw.trim().is_empty() {
+            return Ok(params);
+        }
+        let pairs = parse_query_pairs(raw)?;
+        for (key, value) in pairs {
+            match key.as_str() {
+                "q" => params.q = value,
+                "type" => params.r#type = value,
+                "page" => {
+                    params.page = value
+                        .parse()
+                        .map_err(|_| format!("invalid page '{value}'"))?;
+                }
+                "per_page" => {
+                    params.per_page = value
+                        .parse()
+                        .map_err(|_| format!("invalid per_page '{value}'"))?;
+                }
+                "repo" => params.repo = Some(value),
+                "author" => params.author = Some(value),
+                "assignee" => params.assignee = Some(value),
+                "no_assignee" => {
+                    params.no_assignee = Some(
+                        value
+                            .parse()
+                            .map_err(|_| format!("invalid no_assignee '{value}'"))?,
+                    );
+                }
+                "milestone" => params.milestone = Some(value),
+                "mentions" => params.mentions = Some(value),
+                "participant" => params.participant = Some(value),
+                "owner" => params.owner.push(value),
+                "no_label" => {
+                    params.no_label = Some(
+                        value
+                            .parse()
+                            .map_err(|_| format!("invalid no_label '{value}'"))?,
+                    );
+                }
+                "review_requested" => params.review_requested = Some(value),
+                "checks" => params.checks = Some(value),
+                "state" => params.state = Some(value),
+                "label" => params.label.push(value),
+                "sort" => params.sort = Some(value),
+                "order" => params.order = Some(value),
+                "created" => params.created = Some(value),
+                "updated" => params.updated = Some(value),
+                "merged" => params.merged = Some(value),
+                "draft" => params.draft = Some(value),
+                "base" => params.base = Some(value),
+                "head" => params.head = Some(value),
+                "visibility" => params.visibility = Some(value),
+                "archived" => params.archived = Some(value),
+                "path" => params.path = Some(value),
+                "language" => params.language = Some(value),
+                "filename" => params.filename = Some(value),
+                // Unknown keys are ignored, like a serde struct without
+                // `deny_unknown_fields`.
+                _ => {}
+            }
+        }
+        Ok(params)
+    }
+}
+
 fn default_search_type() -> String {
     "all".to_string()
 }
@@ -144,6 +304,11 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
         ("checks" = Option<String>, Query, description = "Pull requests only: combined head-commit CI state: pending, success or failure"),
         ("no_assignee" = Option<bool>, Query, description = "Issues only: match issues without any assignee"),
         ("no_label" = Option<bool>, Query, description = "Issues/PRs: match items without any label"),
+        ("milestone" = Option<String>, Query, description = "Issues/PRs: milestone title, none or *"),
+        ("mentions" = Option<String>, Query, description = "Issues/PRs: username (or @me) mentioned in the title, body or comments"),
+        ("participant" = Option<String>, Query, description = "Issues/PRs: username (or @me) who authored, was assigned/reviewer or commented"),
+        ("owner" = Option<Vec<String>>, Query, description = "Repository namespace scope (user or organization); repeat for several"),
+        ("archived" = Option<String>, Query, description = "Repository archived state (true/false) applied to repositories, issues and pull requests"),
         ("sort" = Option<String>, Query, description = "Sort key: created, updated, stars, forks, name or path"),
         ("order" = Option<String>, Query, description = "Sort direction: asc or desc"),
     ),
@@ -156,8 +321,12 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
 pub async fn search(
     State(state): State<AppState>,
     headers: axum::http::HeaderMap,
-    Query(params): Query<SearchQuery>,
+    RawQuery(raw): RawQuery,
 ) -> impl IntoResponse {
+    let params = match SearchQuery::from_raw(raw.as_deref().unwrap_or("")) {
+        Ok(params) => params,
+        Err(message) => return AppError::bad_request(message).into_response(),
+    };
     let pagination = PaginationParams::new(params.page, params.per_page);
     // Search is reachable anonymously; the actor scopes results to what they may
     // read. Without it, private repositories would leak through search.
@@ -211,6 +380,14 @@ pub async fn search(
                 ("no_label", filters.no_label),
                 ("review_requested", filters.review_requested.is_some()),
                 ("checks", filters.checks.is_some()),
+                ("milestone", filters.milestone.is_some()),
+                ("mentions", filters.mentions.is_some()),
+                ("participant", filters.participant.is_some()),
+                (
+                    "archived",
+                    params.archived.is_some() && filters.archived.is_some(),
+                ),
+                ("owner", !filters.owners.is_empty()),
             ]
             .into_iter()
             .filter_map(|(key, enabled)| enabled.then_some(key))
@@ -280,6 +457,9 @@ async fn build_filters(
         ),
         ("review-requested", params.review_requested.clone()),
         ("checks", params.checks.clone()),
+        ("milestone", params.milestone.clone()),
+        ("mentions", params.mentions.clone()),
+        ("participant", params.participant.clone()),
         ("state", params.state.clone()),
         ("sort", params.sort.clone()),
         ("order", params.order.clone()),
@@ -302,10 +482,24 @@ async fn build_filters(
     for label in &params.label {
         explicit.push(("label", label.clone()));
     }
+    for owner_name in &params.owner {
+        explicit.push(("owner", owner_name.clone()));
+    }
     for (name, value) in explicit {
+        if value.trim().is_empty() {
+            return Err(format!("{name} filter cannot be empty"));
+        }
         // A qualifier kind that does not own this filter must not reject a
         // combined search: `state:` belongs to the issue half of `all`.
         let owner = if name == "state" || name == "label" {
+            kinds
+                .iter()
+                .copied()
+                .find(|kind| kind.has_state())
+                .ok_or_else(|| {
+                    format!("a {name} filter does not apply to {} search", params.r#type)
+                })?
+        } else if matches!(name, "milestone" | "mentions" | "participant") {
             kinds
                 .iter()
                 .copied()
@@ -360,6 +554,29 @@ fn merge_parameter(
     }
     if parsed.no_label {
         filters.no_label = true;
+    }
+    if parsed.milestone.is_some() {
+        if filters.milestone.is_some() && filters.milestone != parsed.milestone {
+            return Err(conflict(name));
+        }
+        filters.milestone = parsed.milestone.clone();
+    }
+    if parsed.mentions.is_some() {
+        if filters.mentions.is_some() && filters.mentions != parsed.mentions {
+            return Err(conflict(name));
+        }
+        filters.mentions = parsed.mentions.clone();
+    }
+    if parsed.participant.is_some() {
+        if filters.participant.is_some() && filters.participant != parsed.participant {
+            return Err(conflict(name));
+        }
+        filters.participant = parsed.participant.clone();
+    }
+    for owner in &parsed.owners {
+        if !filters.owners.iter().any(|existing| existing == owner) {
+            filters.owners.push(owner.clone());
+        }
     }
     if parsed.review_requested.is_some() {
         if filters.review_requested.is_some() && filters.review_requested != parsed.review_requested
@@ -479,7 +696,9 @@ async fn resolve_me(
 ) -> Result<(), String> {
     let needs_me = filters.author.as_deref() == Some("@me")
         || filters.assignee.as_deref() == Some("@me")
-        || filters.review_requested.as_deref() == Some("@me");
+        || filters.review_requested.as_deref() == Some("@me")
+        || filters.mentions.as_deref() == Some("@me")
+        || filters.participant.as_deref() == Some("@me");
     if !needs_me {
         return Ok(());
     }
@@ -497,7 +716,13 @@ async fn resolve_me(
         filters.assignee = Some(user.username.clone());
     }
     if filters.review_requested.as_deref() == Some("@me") {
-        filters.review_requested = Some(user.username);
+        filters.review_requested = Some(user.username.clone());
+    }
+    if filters.mentions.as_deref() == Some("@me") {
+        filters.mentions = Some(user.username.clone());
+    }
+    if filters.participant.as_deref() == Some("@me") {
+        filters.participant = Some(user.username);
     }
     Ok(())
 }

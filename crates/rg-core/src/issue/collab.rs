@@ -4,9 +4,13 @@
 use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, SubsecRound, Utc};
-use sea_orm::{DatabaseBackend, DatabaseConnection, Set, TransactionTrait};
+use sea_orm::{
+    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
+    EntityTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
+};
 
 use crate::error::{CoreError, CoreResult};
+use crate::issue::relations::{self, IssueRelationInput, RelationPatch};
 use rg_db::entities::issue::{self, Model as Issue};
 use rg_db::ops::{
     issue_assignee_ops, issue_label_ops, issue_ops, label_ops, milestone_ops, user_ops,
@@ -33,6 +37,8 @@ pub struct IssuePatch {
     pub milestone_id: Option<Option<i64>>,
     /// Optimistic concurrency token from a previous issue response.
     pub expected_updated_at: Option<String>,
+    /// Relationship changes applied atomically with the field changes.
+    pub relations: RelationPatch,
 }
 
 fn validate_names(kind: &str, values: Option<&Vec<String>>) -> CoreResult<Option<Vec<String>>> {
@@ -126,6 +132,7 @@ pub fn validate_patch_conflicts(patch: &IssuePatch) -> CoreResult<()> {
         }
     }
     let _ = (assignees, add_assignees, remove_assignees);
+    patch.relations.validate()?;
     Ok(())
 }
 
@@ -139,6 +146,78 @@ pub async fn create_issue_with_assignees(
     labels: Option<Vec<String>>,
     milestone_id: Option<i64>,
     assignees: Option<Vec<String>>,
+) -> CoreResult<Issue> {
+    create_issue_with_relations(
+        db,
+        repo_id,
+        author_id,
+        title,
+        body,
+        labels,
+        milestone_id,
+        assignees,
+        IssueRelationInput::default(),
+    )
+    .await
+}
+
+async fn next_issue_number<C: ConnectionTrait>(db: &C, repo_id: i64) -> CoreResult<i64> {
+    let max = issue::Entity::find()
+        .filter(issue::Column::RepoId.eq(repo_id))
+        .order_by_desc(issue::Column::Number)
+        .one(db)
+        .await?;
+    Ok(max.map(|row| row.number + 1).unwrap_or(1))
+}
+
+async fn touch_issue_versions(
+    tx: &sea_orm::DatabaseTransaction,
+    backend: DatabaseBackend,
+    ids: &[i64],
+    now: DateTime<Utc>,
+) -> CoreResult<()> {
+    for id in ids {
+        let Some(row) = issue::Entity::find_by_id(*id).one(tx).await? else {
+            continue;
+        };
+        if row.deleted_at.is_some() {
+            continue;
+        }
+        let version = next_version(backend, row.updated_at, now);
+        let updated = issue::Entity::update_many()
+            .col_expr(
+                issue::Column::UpdatedAt,
+                sea_orm::sea_query::Expr::value(version),
+            )
+            .filter(issue::Column::Id.eq(*id))
+            .filter(issue::Column::UpdatedAt.eq(row.updated_at))
+            .exec(tx)
+            .await?;
+        if updated.rows_affected != 1 {
+            return Err(CoreError::coded(
+                409,
+                "VERSION_CONFLICT",
+                "issue changed; reload and retry",
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Create an issue together with its parent/child/blocking shortcuts in one
+/// transaction. Any invalid target or cycle rolls the whole creation back, so
+/// a rejected relationship never leaves a new issue behind.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_issue_with_relations(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    author_id: i64,
+    title: String,
+    body: Option<String>,
+    labels: Option<Vec<String>>,
+    milestone_id: Option<i64>,
+    assignees: Option<Vec<String>>,
+    relations: IssueRelationInput,
 ) -> CoreResult<Issue> {
     if title.trim().is_empty() {
         return Err(CoreError::InvalidInput(
@@ -168,7 +247,6 @@ pub async fn create_issue_with_assignees(
     };
     let primary_assignee = assignee_ids.first().copied();
 
-    let number = issue_ops::next_number(db, repo_id).await?;
     let labels_json = labels
         .as_ref()
         .map(|l| serde_json::to_string(l).unwrap_or_else(|_| "[]".into()));
@@ -185,55 +263,99 @@ pub async fn create_issue_with_assignees(
         Vec::new()
     };
 
-    let model = issue::ActiveModel {
-        id: sea_orm::NotSet,
-        repo_id: Set(repo_id),
-        number: Set(number),
-        title: Set(title),
-        body: Set(body),
-        state: Set("open".to_string()),
-        author_id: Set(author_id),
-        assignee_id: Set(primary_assignee),
-        milestone_id: Set(milestone_id),
-        labels: Set(labels_json),
-        created_at: Set(Utc::now()),
-        updated_at: Set(Utc::now()),
-        closed_at: Set(None),
-        deleted_at: Set(None),
-        is_pinned: Set(false),
-        is_locked: Set(false),
-        original_repo_id: Set(None),
-        original_number: Set(None),
+    let backend = db.get_database_backend();
+    let now = Utc::now();
+    let mut attempts = 0u32;
+    let (issue, payload) = loop {
+        let txn = db.begin().await.map_err(CoreError::from)?;
+        match relations::lock_repository(&txn, repo_id).await {
+            Ok(()) => {}
+            Err(error) if attempts < 50 && is_sqlite_busy_core(&error) => {
+                let _ = txn.rollback().await;
+                attempts += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                continue;
+            }
+            Err(error) => {
+                let _ = txn.rollback().await;
+                return Err(error);
+            }
+        }
+        let created = async {
+            let number = next_issue_number(&txn, repo_id).await?;
+            let model = issue::ActiveModel {
+                id: sea_orm::NotSet,
+                repo_id: Set(repo_id),
+                number: Set(number),
+                title: Set(title.clone()),
+                body: Set(body.clone()),
+                state: Set("open".to_string()),
+                author_id: Set(author_id),
+                assignee_id: Set(primary_assignee),
+                milestone_id: Set(milestone_id),
+                labels: Set(labels_json.clone()),
+                created_at: Set(now),
+                updated_at: Set(now),
+                closed_at: Set(None),
+                deleted_at: Set(None),
+                is_pinned: Set(false),
+                is_locked: Set(false),
+                original_repo_id: Set(None),
+                original_number: Set(None),
+            };
+            let issue = model.insert(&txn).await?;
+            if labels.is_some() && !label_ids.is_empty() {
+                issue_label_ops::set_labels_in(&txn, issue.id, &label_ids).await?;
+            }
+            if !assignee_ids.is_empty() {
+                issue_assignee_ops::set_assignees(&txn, issue.id, &assignee_ids).await?;
+            }
+            let affected =
+                relations::apply_new_issue_relations(&txn, repo_id, &issue, author_id, &relations)
+                    .await?;
+            touch_issue_versions(&txn, backend, &affected, now).await?;
+            let payload = serde_json::json!({
+                "event": "issue.opened",
+                "issue": {
+                    "id": issue.id,
+                    "repo_id": issue.repo_id,
+                    "number": issue.number,
+                    "title": issue.title,
+                    "state": issue.state,
+                    "author_id": issue.author_id,
+                },
+            });
+            crate::webhook::service::record_event_in_txn(&txn, repo_id, "issue.opened", &payload)
+                .await?;
+            Ok::<_, CoreError>((issue, payload))
+        }
+        .await;
+        let (issue, payload) = match created {
+            Ok(value) => value,
+            Err(error) if attempts < 50 && is_sqlite_busy_core(&error) => {
+                let _ = txn.rollback().await;
+                attempts += 1;
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                continue;
+            }
+            Err(error) => {
+                let _ = txn.rollback().await;
+                return Err(error);
+            }
+        };
+        match txn.commit().await {
+            Ok(()) => break (issue, payload),
+            Err(error) => {
+                let core = CoreError::from(error);
+                if attempts < 50 && is_sqlite_busy_core(&core) {
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    continue;
+                }
+                return Err(core);
+            }
+        }
     };
-
-    let (txn, issue) = rg_db::insert_in_transaction(db, model)
-        .await
-        .map_err(CoreError::from)?;
-
-    if labels.is_some() && !label_ids.is_empty() {
-        issue_label_ops::set_labels_in(&txn, issue.id, &label_ids)
-            .await
-            .map_err(CoreError::from)?;
-    }
-    if !assignee_ids.is_empty() {
-        issue_assignee_ops::set_assignees(&txn, issue.id, &assignee_ids)
-            .await
-            .map_err(CoreError::from)?;
-    }
-
-    let payload = serde_json::json!({
-        "event": "issue.opened",
-        "issue": {
-            "id": issue.id,
-            "repo_id": issue.repo_id,
-            "number": issue.number,
-            "title": issue.title,
-            "state": issue.state,
-            "author_id": issue.author_id,
-        },
-    });
-    crate::webhook::service::record_event_in_txn(&txn, repo_id, "issue.opened", &payload).await?;
-    txn.commit().await.map_err(CoreError::from)?;
 
     if let Err(e) =
         crate::webhook::service::deliver_event(db, repo_id, "issue.opened", &payload).await
@@ -434,8 +556,59 @@ pub async fn patch_issue(
     // SQLite may report BUSY before the winner commits: roll back, retry the
     // CAS, and then observe the changed updated_at as a version conflict.
     let mut attempts = 0u32;
+    let mut relation_payload: Option<serde_json::Value> = None;
     loop {
         let txn = db.begin().await.map_err(CoreError::from)?;
+        let mut relation_outcome = relations::RelationPatchOutcome::default();
+        if !patch.relations.is_empty() {
+            match relations::lock_repository(&txn, repo_id).await {
+                Ok(()) => {}
+                Err(error) if attempts < 50 && is_sqlite_busy_core(&error) => {
+                    let _ = txn.rollback().await;
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    continue;
+                }
+                Err(error) => {
+                    let _ = txn.rollback().await;
+                    return Err(error);
+                }
+            }
+            match relations::apply_relation_patch(&txn, &existing, actor_id, &patch.relations).await
+            {
+                Ok(outcome) => relation_outcome = outcome,
+                Err(error) if attempts < 50 && is_sqlite_busy_core(&error) => {
+                    let _ = txn.rollback().await;
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    continue;
+                }
+                Err(error) => {
+                    let _ = txn.rollback().await;
+                    return Err(error);
+                }
+            }
+            match touch_issue_versions(
+                &txn,
+                db.get_database_backend(),
+                &relation_outcome.affected,
+                now,
+            )
+            .await
+            {
+                Ok(()) => {}
+                Err(error) if attempts < 50 && is_sqlite_busy_core(&error) => {
+                    let _ = txn.rollback().await;
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    continue;
+                }
+                Err(error) => {
+                    let _ = txn.rollback().await;
+                    return Err(error);
+                }
+            }
+        }
         let swapped =
             match issue_ops::update_if_unchanged(&txn, &desired, existing.updated_at).await {
                 Ok(swapped) => swapped,
@@ -471,6 +644,23 @@ pub async fn patch_issue(
                 return Err(CoreError::from(error));
             }
         }
+        if !relation_outcome.events.is_empty() {
+            match relations::record_relation_patch_events(
+                &txn,
+                &desired,
+                desired.updated_at,
+                actor_id,
+                &relation_outcome.events,
+            )
+            .await
+            {
+                Ok(payload) => relation_payload = payload,
+                Err(error) => {
+                    let _ = txn.rollback().await;
+                    return Err(error);
+                }
+            }
+        }
         if let Err(error) = txn.commit().await {
             if attempts < 50 && is_sqlite_busy_anyhow(&anyhow::Error::new(error.clone())) {
                 attempts += 1;
@@ -481,6 +671,14 @@ pub async fn patch_issue(
         }
         break;
     }
+    if let Some(payload) = relation_payload {
+        if let Err(error) =
+            crate::webhook::service::deliver_event(db, repo_id, "issue.updated", &payload).await
+        {
+            tracing::warn!(%error, "could not deliver issue relationship event");
+        }
+    }
+
     // Notify only users newly added to the assignee set.
     let added: Vec<i64> = new_assignee_ids
         .iter()
@@ -526,6 +724,13 @@ fn is_sqlite_busy_anyhow(error: &anyhow::Error) -> bool {
             .downcast_ref::<sea_orm::DbErr>()
             .is_some_and(rg_db::is_sqlite_busy)
     })
+}
+
+fn is_sqlite_busy_core(error: &CoreError) -> bool {
+    match error {
+        CoreError::Internal(error) => is_sqlite_busy_anyhow(error),
+        _ => false,
+    }
 }
 
 async fn notify_assignees(db: &DatabaseConnection, issue: &Issue, actor_id: i64, user_ids: &[i64]) {

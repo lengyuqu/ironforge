@@ -696,7 +696,17 @@ fn openapi_documents_work_items_and_search_conditions() {
         .iter()
         .filter_map(|param| param["name"].as_str())
         .collect();
-    for expected in ["review_requested", "checks", "no_assignee", "no_label"] {
+    for expected in [
+        "review_requested",
+        "checks",
+        "no_assignee",
+        "no_label",
+        "milestone",
+        "mentions",
+        "participant",
+        "owner",
+        "archived",
+    ] {
         assert!(
             search_params.contains(&expected),
             "{expected} missing: {search_params:?}"
