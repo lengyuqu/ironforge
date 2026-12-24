@@ -1163,41 +1163,6 @@ fn gix_diff_numstat(
     ))
 }
 
-#[cfg(test)]
-mod diff_tests {
-    use super::*;
-
-    #[test]
-    fn splits_patch_by_file_and_parses_line_numbers() {
-        let diff = concat!(
-            "diff --git a/src/a.rs b/src/a.rs\n",
-            "index 111..222 100644\n",
-            "--- a/src/a.rs\n",
-            "+++ b/src/a.rs\n",
-            "@@ -2,2 +2,3 @@\n",
-            " same\n",
-            "-old\n",
-            "+new\n",
-            "+extra\n",
-            "diff --git a/README.md b/README.md\n",
-            "--- a/README.md\n",
-            "+++ b/README.md\n",
-            "@@ -1 +1 @@\n",
-            "-before\n",
-            "+after\n",
-        );
-        let patches = split_unified_diff(diff);
-        assert_eq!(patches.len(), 2);
-        let lines = parse_diff_lines(&patches["src/a.rs"]);
-        assert!(lines.iter().any(|line| {
-            line.kind == "deletion" && line.old_line == Some(3) && line.content == "old"
-        }));
-        assert!(lines.iter().any(|line| {
-            line.kind == "addition" && line.new_line == Some(4) && line.content == "extra"
-        }));
-    }
-}
-
 // ── Merge ───────────────────────────────────────────────────────────────
 
 /// Merge strategy for a PR.
@@ -2454,4 +2419,39 @@ async fn resolve_repo(
     crate::repo::service::find_repo_by_owner_name(db, owner, repo_name)
         .await?
         .ok_or_else(|| CoreError::not_found("repository not found"))
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+
+    #[test]
+    fn splits_patch_by_file_and_parses_line_numbers() {
+        let diff = concat!(
+            "diff --git a/src/a.rs b/src/a.rs\n",
+            "index 111..222 100644\n",
+            "--- a/src/a.rs\n",
+            "+++ b/src/a.rs\n",
+            "@@ -2,2 +2,3 @@\n",
+            " same\n",
+            "-old\n",
+            "+new\n",
+            "+extra\n",
+            "diff --git a/README.md b/README.md\n",
+            "--- a/README.md\n",
+            "+++ b/README.md\n",
+            "@@ -1 +1 @@\n",
+            "-before\n",
+            "+after\n",
+        );
+        let patches = split_unified_diff(diff);
+        assert_eq!(patches.len(), 2);
+        let lines = parse_diff_lines(&patches["src/a.rs"]);
+        assert!(lines.iter().any(|line| {
+            line.kind == "deletion" && line.old_line == Some(3) && line.content == "old"
+        }));
+        assert!(lines.iter().any(|line| {
+            line.kind == "addition" && line.new_line == Some(4) && line.content == "extra"
+        }));
+    }
 }
