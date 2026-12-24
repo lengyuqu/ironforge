@@ -29,6 +29,7 @@ use rg_core::collaboration::capabilities;
 mod legacy {
     pub const REPO_SCOPED: &[&str] = &[
         "/repos",
+        "/projects",
         "/orgs",
         "/ci",
         "/artifacts",
@@ -142,6 +143,19 @@ mod legacy {
             .any(|s| s.is_empty() || *s == "." || *s == "..")
         {
             return false;
+        }
+        // Personal project writes move no ref; the handler applies the
+        // token's repository allow-list item by item.
+        if matches!(
+            segments.as_slice(),
+            ["projects"]
+                | ["projects", _]
+                | ["projects", _, "close"]
+                | ["projects", _, "reopen"]
+                | ["projects", _, "items"]
+                | ["projects", _, "items", _]
+        ) {
+            return true;
         }
         let ["repos", _owner, _name, rest @ ..] = segments.as_slice() else {
             return false;

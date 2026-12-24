@@ -1,0 +1,105 @@
+# 跨仓项目（Personal Projects）
+
+状态：已实现（MVP，0.7.0） ｜ 可信度：确认 ｜ 来源：`crates/rg-http/src/api/projects.rs`、`crates/rg-core/src/project/`、`crates/rg-db/src/migrations/m20261224_120001_create_projects.rs`
+
+## 目标
+
+同一个项目可以追踪同一实例内多个仓库的 Issue 和 PR，并维护项目内的状态流转。第一版范围：
+
+- 个人拥有、默认私有的跨仓项目：`create / list / view / edit / close / reopen`。
+- 条目：`add / list / edit / remove`，内建状态 `todo`、`in_progress`、`done`。
+- 项目操作不需要当前 Git 仓库；添加条目显式给出 `owner/repo`、类型（`issue` / `pr`）与编号。
+- 状态只存在项目内，不回写 Issue 或 PR。
+
+不在第一版：跨组织共享、自定义字段、迭代、模板。
+
+## 数据模型
+
+迁移 `m20261224_120001_create_projects` 只新增两张表，不改已有表。
+
+### `projects`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | BIGINT PK | 项目 ID |
+| `owner_id` | BIGINT NOT NULL | 所有者账号，FK `users(id)` ON DELETE CASCADE |
+| `name` | VARCHAR(200) NOT NULL | 名称（去首尾空白后非空） |
+| `description` | TEXT NULL | 描述 |
+| `state` | VARCHAR(16) NOT NULL | `open` / `closed`，默认 `open` |
+| `version` | BIGINT NOT NULL | 乐观并发版本，默认 1；每次成功写入 +1 |
+| `created_at` / `updated_at` | TIMESTAMP | |
+
+索引：`idx_projects_owner_state (owner_id, state)`。
+
+### `project_items`
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `id` | BIGINT PK | 条目 ID |
+| `project_id` | BIGINT NOT NULL | FK `projects(id)` ON DELETE CASCADE |
+| `source_repo_id` | BIGINT NOT NULL | 源仓库稳定 ID，FK `repositories(id)` ON DELETE CASCADE |
+| `object_type` | VARCHAR(16) NOT NULL | `issue` / `pr` |
+| `object_id` | BIGINT NOT NULL | 源对象的数据库稳定 ID（不是仓库内编号） |
+| `status` | VARCHAR(16) NOT NULL | `todo` / `in_progress` / `done`，默认 `todo` |
+| `note` | TEXT NULL | 备注 |
+| `version` | BIGINT NOT NULL | 乐观并发版本，默认 1 |
+| `created_by` | BIGINT NOT NULL | FK `users(id)` ON DELETE CASCADE |
+| `created_at` / `updated_at` | TIMESTAMP | |
+
+索引与约束：
+
+- `uq_project_items_source (project_id, source_repo_id, object_type, object_id)` 唯一：条目身份与并发去重都由数据库裁决，仓库改名、转移、编号变化都不影响关联。
+- `idx_project_items_project_status (project_id, status)`。
+- `idx_project_items_source_repo (source_repo_id)`。
+
+### 关联与删除语义
+
+- 关联由 `project_id + source_repo_id + object_type + object_id` 确定，不存仓库名、`owner/name` 或 Issue/PR 编号作为身份。
+- Issue/PR 引用是多态的，因此不加外键；每次读取都会核对源对象仍存在、`repo_id == source_repo_id`，Issue 还需 `deleted_at IS NULL`，不满足则视为不可见（不出现在列表，也不计入任何计数）。
+- 仓库软删除只是设置 `repositories.deleted_at`：条目不删除，但动态可见性过滤将其隐藏；原路径被新仓库重用时新仓库是新的 `repositories.id`，旧条目不会挂到新仓库上。
+- 账号硬删除：`projects`、`project_items` 随用户外键级联删除，不阻断删除。
+- 仓库硬删除（含账号删除时的仓库级联）：`project_items` 随 `source_repo_id` 级联删除，不阻断删除。
+- 项目不提供删除 API；账号删除时随所有者级联。
+
+## 授权边界
+
+- 所有 `/api/v1/projects` 路由需要认证；仅 `project.owner_id == actor_id` 的账号可访问，其他已认证账号得到 `403 FORBIDDEN`，不存在得到 `404 NOT_FOUND`，未认证 `401 UNAUTHORIZED`。
+- PAT scope：读取需要 `repo:read`，写入需要 `repo:write`（`repo` 与 `admin` 覆盖）。项目写入不移动 ref，`route_meta` 标为 `.open()`，仓库分支受限令牌可以写项目。
+- 仓库受限 PAT：PAT 中间件允许 `repo` scope 令牌进入 `/projects` 家族（仅干净路径段），随后 handler 按条目重新核对令牌 `repo_allowlist` 是否包含源仓库**当前** `owner/name`。添加条目同样要求当前仓库在允许列表中。
+- 条目可见性 = 项目权限 ∧ 源仓库存在且未软删除 ∧ `repo::service::can_read_repo(actor)` 当前允许 ∧ PAT 允许列表包含当前路径 ∧ 源 Issue/PR 仍存在且归属该仓库。每次请求实时计算，不在添加时缓存结论；权限缓存的失效沿用仓库权限既有失效路径（协作者/组织变更/改名/转移都会失效）。
+- 列表、分页 `total`、项目 `item_count`、`status_counts` 全部在可见性过滤之后计算；隐藏仓库的标题、路径、数量都不会泄露。
+- 仓库改名/转移后条目仍关联原 `source_repo_id`，返回的 `repo_owner`/`repo_name` 是当前路径；若转移后调用方失去读权限则条目消失。
+- 关闭项目（`state=closed`）拒绝条目 `add / edit / remove`，返回 `409 PROJECT_CLOSED`；`reopen` 后恢复。项目 `edit / close / reopen` 在关闭状态下仍可用。
+
+## 并发与版本
+
+- 项目 `PATCH / close / reopen` 必须携带 `expected_version`；条目 `PATCH / DELETE` 必须携带 `expected_version`（DELETE 用查询参数）。条件更新 `WHERE id = ? AND version = ?`，0 行命中时区分：行仍在 → `409 VERSION_CONFLICT`，`error.details.current_version` 给出当前版本；行不存在 → `404`。
+- 并发添加同一对象：唯一索引保证只有一个插入成功；失败方查询到已有条目后返回 `409 ITEM_ALREADY_EXISTS`。
+
+## REST API（`/api/v1`）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/projects` | 创建项目 `{name, description?}` → 201 |
+| GET | `/projects?state=open\|closed\|all&page=&per_page=` | 本人项目分页，含过滤后的 `item_count` / `status_counts` |
+| GET | `/projects/{id}` | 项目详情与过滤后的统计 |
+| PATCH | `/projects/{id}` | `{name?, description?, expected_version}`；`description: null` 清空 |
+| POST | `/projects/{id}/close` | `{expected_version}` |
+| POST | `/projects/{id}/reopen` | `{expected_version}` |
+| GET | `/projects/{id}/items?status=&type=issue\|pr&repo=owner/name&page=&per_page=` | 过滤后的条目分页 + 全量可见统计 |
+| POST | `/projects/{id}/items` | `{repo:"owner/name", type:"issue"\|"pr", number, status?, note?}` → 201 |
+| GET | `/projects/{id}/items/{item_id}` | 单条目（不可见按 404） |
+| PATCH | `/projects/{id}/items/{item_id}` | `{status?, note?, expected_version}`；`note: null` 清空 |
+| DELETE | `/projects/{id}/items/{item_id}?expected_version=N` | 204 |
+
+稳定错误码：`UNAUTHORIZED`(401)、`FORBIDDEN`(403)、`NOT_FOUND`(404)、`BAD_REQUEST`(400)、`VERSION_CONFLICT`(409，`details.current_version`)、`PROJECT_CLOSED`(409)、`ITEM_ALREADY_EXISTS`(409)。
+
+## 兼容性
+
+- 完全新增路由与表，不改 `/repos/{owner}/{name}/boards`、`ifg board`、`ifg project` 的行为、输出或 -R 语义。
+- 能力接口 `GET /collaboration/capabilities` 的 `api_capabilities` 追加 `projects.v1`，旧服务端没有该项，`ifg projects` 据此提示升级而不回退到创建仓库看板。
+- OpenAPI：新增路由与 DTO 均注册在 `openapi.rs`；`ifg` 的固定快照未更新，`fixtures/openapi/uncovered.txt` 中以 `p2-projects` 注释登记精确方法+路径，待快照刷新后移除。
+
+## 后续
+
+跨组织共享与角色、自定义字段、迭代/里程碑、模板、项目级活动流、跨仓看板视图。

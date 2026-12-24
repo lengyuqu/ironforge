@@ -203,6 +203,16 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/users/me/work-items"),
     repo("/users/me/milestones"),
     repo("/users/me/repositories"),
+    // Personal cross-repository projects. Reads need `repo:read`, writes
+    // `repo:write`; writes move no ref, so a branch-limited token may use them.
+    // A repository-limited token is admitted to the family by the PAT
+    // middleware and the handler filters every item by the token's allow-list.
+    repo("/projects").open(),
+    repo("/projects/{id}").open(),
+    repo("/projects/{id}/close").open(),
+    repo("/projects/{id}/reopen").open(),
+    repo("/projects/{id}/items").open(),
+    repo("/projects/{id}/items/{item_id}").open(),
     user("/users/{username}"),
     user("/users/tokens"),
     user("/users/tokens/{id}"),
@@ -903,6 +913,7 @@ pub fn family_scope(is_read: bool, path: &str) -> Option<&'static str> {
     // resolve a repository before acting.
     const REPO_SCOPED: &[&str] = &[
         "/repos",
+        "/projects",
         "/orgs",
         "/ci",
         "/artifacts",

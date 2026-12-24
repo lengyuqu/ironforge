@@ -300,6 +300,57 @@ impl AppError {
     }
 }
 
+/// Map project domain errors onto the REST contract.
+impl From<rg_core::project::ProjectError> for AppError {
+    fn from(e: rg_core::project::ProjectError) -> Self {
+        use rg_core::project::ProjectError as E;
+        match e {
+            E::NotFound(msg) => Self::NotFound(msg),
+            E::Forbidden(msg) => Self::coded(StatusCode::FORBIDDEN, "FORBIDDEN", msg).with_reason(
+                "project_access_denied",
+                false,
+                "only the project owner can access this project",
+            ),
+            E::InvalidInput(msg) => Self::BadRequest(msg),
+            E::Conflict(msg) => Self::Conflict(msg),
+            E::ProjectClosed => Self::coded(
+                StatusCode::CONFLICT,
+                "PROJECT_CLOSED",
+                "the project is closed; reopen it before changing items",
+            )
+            .with_reason(
+                "project_closed",
+                false,
+                "reopen the project with `ifg projects reopen` before changing items",
+            ),
+            E::ItemAlreadyExists => Self::coded(
+                StatusCode::CONFLICT,
+                "ITEM_ALREADY_EXISTS",
+                "this object is already in the project",
+            )
+            .with_reason(
+                "item_already_exists",
+                false,
+                "the same issue/PR is already linked to this project",
+            ),
+            E::VersionConflict { current_version } => Self::coded(
+                StatusCode::CONFLICT,
+                "VERSION_CONFLICT",
+                format!(
+                    "the object was modified; re-read it and retry (current version: {current_version})"
+                ),
+            )
+            .with_details(serde_json::json!({ "current_version": current_version }))
+            .with_reason(
+                "version_conflict",
+                true,
+                "re-read the project or item and retry with the current version",
+            ),
+            E::Internal(inner) => Self::from(inner),
+        }
+    }
+}
+
 /// Map collaboration domain errors onto the REST contract: stable codes for the
 /// conditions clients must branch on, sanitised 500 for everything else.
 impl From<rg_core::collaboration::CollabError> for AppError {
