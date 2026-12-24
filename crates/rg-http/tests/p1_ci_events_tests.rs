@@ -375,6 +375,84 @@ async fn attempt_snapshots_are_immutable_and_artifact_attribution_stays_per_atte
         .await
         .unwrap();
     assert_eq!(artifacts[0]["attempt"], 1);
+
+    // Freeze attempt 2 through the actual rerun endpoint. A pipeline retains
+    // artifacts from earlier attempts, but must never attribute them twice.
+    let second = artifact_ops::create_artifact(
+        &db,
+        job.id,
+        "second.txt",
+        "artifacts/jobs/1/second.txt",
+        8,
+        None,
+    )
+    .await
+    .unwrap();
+    pipeline_job::Entity::update_many()
+        .filter(pipeline_job::Column::Id.eq(job.id))
+        .col_expr(pipeline_job::Column::Status, Expr::value("failed"))
+        .exec(&db)
+        .await
+        .unwrap();
+    pipeline::Entity::update_many()
+        .filter(pipeline::Column::Id.eq(run.id))
+        .col_expr(pipeline::Column::Status, Expr::value("failed"))
+        .exec(&db)
+        .await
+        .unwrap();
+    let rerun = client
+        .post(format!("{url}/jobs/{}/rerun", job.id))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap();
+    assert!(
+        rerun.status().is_success(),
+        "{}",
+        rerun.text().await.unwrap()
+    );
+    let frozen: Value = client
+        .get(&url)
+        .bearer_auth(&token)
+        .query(&[("attempt", "2")])
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(
+        frozen["artifacts"].as_array().unwrap().len(),
+        1,
+        "{}",
+        frozen["artifacts"]
+    );
+    assert_eq!(frozen["artifacts"][0]["id"], second.id);
+    assert_eq!(frozen["stages"][0]["jobs"][0]["log"], "new log\n");
+    let listed: Vec<Value> = client
+        .get(format!("{url}/artifacts"))
+        .bearer_auth(&token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for (id, attempt) in [(_artifact.id, 1), (second.id, 2)] {
+        assert_eq!(
+            listed.iter().find(|a| a["id"] == id).unwrap()["attempt"],
+            attempt
+        );
+    }
+    let live = pipeline_ops::get_job(&db, job.id).await.unwrap().unwrap();
+    assert!(
+        live.log.is_none(),
+        "new attempt still carries the previous log"
+    );
 }
 
 #[tokio::test]
@@ -416,6 +494,7 @@ async fn rerun_records_attempt_atomically_and_refusal_keeps_history() {
     pipeline_ops::rerun_failed_job_recorded(
         &db,
         job.id,
+        None,
         Some("[]"),
         Some(r#"{"kind":"job_rerun"}"#),
     )
@@ -432,10 +511,38 @@ async fn rerun_records_attempt_atomically_and_refusal_keeps_history() {
     );
     let reset = pipeline_ops::get_job(&db, job.id).await.unwrap().unwrap();
     assert_eq!(reset.status, "pending");
+    // A different failed job with a stale snapshot must not overwrite attempt 1.
+    let other = pipeline_ops::create_job(
+        &db, stage.id, "other", "exit 1", None, None, None, None, None, false, None, None, None,
+        None,
+    )
+    .await
+    .unwrap();
+    pipeline_job::Entity::update_many()
+        .filter(pipeline_job::Column::Id.eq(other.id))
+        .col_expr(pipeline_job::Column::Status, Expr::value("failed"))
+        .exec(&db)
+        .await
+        .unwrap();
+    let stale =
+        pipeline_ops::rerun_failed_job_recorded(&db, other.id, None, Some("[{}]"), Some("{}"))
+            .await
+            .unwrap_err();
+    assert!(stale.to_string().contains("attempt changed"), "{stale}");
+    assert_eq!(
+        pipeline_ops::get_job(&db, other.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "failed"
+    );
+
     // A refused rerun (job is no longer failed) leaves metadata untouched.
     let refused = pipeline_ops::rerun_failed_job_recorded(
         &db,
         job.id,
+        Some("[]"),
         Some("[{\"attempt\":1}]"),
         Some(r#"{"kind":"other"}"#),
     )
@@ -818,4 +925,45 @@ async fn events_report_cursor_expiry_and_cancel_records_pipeline_completed() {
     let payload: Value = serde_json::from_str(rows[0].payload.as_deref().unwrap()).unwrap();
     assert_eq!(payload["data"]["pipeline"]["id"], run.id);
     assert_eq!(payload["data"]["pipeline"]["status"], "canceled");
+}
+
+#[tokio::test]
+async fn attempt_history_round_trips_more_than_64_kib() {
+    let (base, db) = spawn_test_app_on_env_db().await;
+    let (token, owner_id) = register_full(&base, "longhistory", "longhistory@example.test").await;
+    let repo = create_repo(&base, &token, "history", true).await;
+    let pipeline = pipeline_ops::create_pipeline(
+        &db,
+        repo,
+        &"f".repeat(40),
+        "refs/heads/main",
+        "manual",
+        Some(owner_id),
+    )
+    .await
+    .unwrap();
+    let history = json!([{
+        "attempt": 1,
+        "source": {"kind":"initial"},
+        "detail": {"pipeline":{"id":pipeline.id},"stages":[{"jobs":[{"log":"a".repeat(70_000)}]}]},
+        "artifacts": []
+    }])
+    .to_string();
+    pipeline_ops::set_pipeline_attempt_metadata(
+        &db,
+        pipeline.id,
+        &history,
+        r#"{"kind":"job_rerun"}"#,
+    )
+    .await
+    .unwrap();
+    let saved = pipeline_ops::get_pipeline(&db, pipeline.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        saved.attempt_history_json.as_deref().map(str::len),
+        Some(history.len())
+    );
+    assert!(saved.attempt_history_json.as_deref() == Some(history.as_str()));
 }

@@ -42,11 +42,21 @@ impl MigrationTrait for Migration {
             (Pipelines::AttemptSourceJson, "attempt_source_json"),
         ] {
             if !manager.has_column(PIPELINES, name).await? {
+                let mut def = ColumnDef::new(column);
+                // A single run can already exceed the MySQL TEXT limit.
+                if name == "attempt_history_json"
+                    && manager.get_database_backend()
+                        == sea_orm_migration::sea_orm::DbBackend::MySql
+                {
+                    def.custom(Alias::new("LONGTEXT"));
+                } else {
+                    def.text();
+                }
                 manager
                     .alter_table(
                         Table::alter()
                             .table(Pipelines::Table)
-                            .add_column(ColumnDef::new(column).text().null())
+                            .add_column(def.null())
                             .to_owned(),
                     )
                     .await?;

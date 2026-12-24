@@ -1001,6 +1001,7 @@ pub async fn rerun_job(
     match rg_db::ops::pipeline_ops::rerun_failed_job_recorded(
         &state.db,
         job_id,
+        pipeline.attempt_history_json.as_deref(),
         Some(&attempt_history),
         Some(&attempt_source),
     )

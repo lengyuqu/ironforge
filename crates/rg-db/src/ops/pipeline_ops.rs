@@ -1755,7 +1755,7 @@ impl std::error::Error for RerunRefused {}
 ///
 /// Everything happens in one transaction.
 pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()> {
-    rerun_failed_job_recorded(db, job_id, None, None).await
+    rerun_failed_job_recorded(db, job_id, None, None, None).await
 }
 
 /// Like [`rerun_failed_job`], also recording the frozen previous attempt
@@ -1764,6 +1764,7 @@ pub async fn rerun_failed_job(db: &DatabaseConnection, job_id: i64) -> Result<()
 pub async fn rerun_failed_job_recorded(
     db: &DatabaseConnection,
     job_id: i64,
+    expected_history: Option<&str>,
     attempt_history_json: Option<&str>,
     attempt_source_json: Option<&str>,
 ) -> Result<()> {
@@ -1847,6 +1848,12 @@ pub async fn rerun_failed_job_recorded(
     if attempt_history_json.is_some() || attempt_source_json.is_some() {
         let mut update =
             pipeline::Entity::update_many().filter(pipeline::Column::Id.eq(pipeline_id));
+        // The HTTP layer collected the snapshot before starting this transaction.
+        // A racing rerun of a different job must not replace that newer history.
+        update = match expected_history {
+            Some(value) => update.filter(pipeline::Column::AttemptHistoryJson.eq(value)),
+            None => update.filter(pipeline::Column::AttemptHistoryJson.is_null()),
+        };
         if let Some(history) = attempt_history_json {
             update = update.col_expr(
                 pipeline::Column::AttemptHistoryJson,
@@ -1859,10 +1866,15 @@ pub async fn rerun_failed_job_recorded(
                 Expr::value(Some(source.to_string())),
             );
         }
-        update
+        let changed = update
             .exec(&txn)
             .await
             .context("db: record attempt history before rerun")?;
+        if changed.rows_affected != 1 {
+            return Err(
+                RerunRefused("pipeline attempt changed; refresh before retrying".into()).into(),
+            );
+        }
     }
 
     // 1. Reset the job itself.
@@ -1870,6 +1882,14 @@ pub async fn rerun_failed_job_recorded(
         .filter(pipeline_job::Column::Id.eq(job_id))
         .filter(pipeline_job::Column::Status.eq(&job.status))
         .col_expr(pipeline_job::Column::Status, Expr::value("pending"))
+        .col_expr(
+            pipeline_job::Column::Log,
+            Expr::value(Option::<String>::None),
+        )
+        .col_expr(
+            pipeline_job::Column::StartedAt,
+            Expr::value(sea_orm::Value::ChronoDateTime(None)),
+        )
         .col_expr(
             pipeline_job::Column::RunnerId,
             Expr::value(sea_orm::Value::BigInt(None)),
@@ -1935,6 +1955,14 @@ pub async fn rerun_failed_job_recorded(
             pipeline_job::Entity::update_many()
                 .filter(pipeline_job::Column::Id.eq(downstream_job.id))
                 .col_expr(pipeline_job::Column::Status, Expr::value(status))
+                .col_expr(
+                    pipeline_job::Column::Log,
+                    Expr::value(Option::<String>::None),
+                )
+                .col_expr(
+                    pipeline_job::Column::StartedAt,
+                    Expr::value(sea_orm::Value::ChronoDateTime(None)),
+                )
                 .col_expr(
                     pipeline_job::Column::RunnerId,
                     Expr::value(sea_orm::Value::BigInt(None)),

@@ -25,8 +25,7 @@ pub(crate) fn history(pipeline: &rg_db::entities::pipeline::Model) -> Vec<Value>
     pipeline
         .attempt_history_json
         .as_deref()
-        .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
-        .and_then(|value| value.as_array().cloned())
+        .and_then(|raw| serde_json::from_str(raw).ok())
         .unwrap_or_default()
 }
 
@@ -145,14 +144,17 @@ async fn detail_core(
 async fn snapshot_attempt(
     state: &AppState,
     pipeline: &rg_db::entities::pipeline::Model,
+    entries: &[Value],
 ) -> Result<Value, AppError> {
-    let attempt = current_attempt(pipeline);
+    let attempt = entries.len() as i64 + 1;
+    let prior = historical_artifact_ids(entries);
     let source = current_source(pipeline);
     let detail = detail_core(state, pipeline).await?;
     let artifacts = rg_db::ops::artifact_ops::list_all_by_pipeline(&state.db, pipeline.id)
         .await
         .map_err(AppError::from)?
         .iter()
+        .filter(|a| !prior.contains(&a.id))
         .map(artifact_json)
         .collect::<Vec<_>>();
     Ok(json!({
@@ -169,9 +171,16 @@ pub(crate) async fn history_with_current_snapshot(
     state: &AppState,
     pipeline: &rg_db::entities::pipeline::Model,
 ) -> Result<(String, i64), AppError> {
-    let mut entries = history(pipeline);
-    let frozen = snapshot_attempt(state, pipeline).await?;
-    let frozen_attempt = current_attempt(pipeline);
+    // Never overwrite unreadable history with a newly numbered first attempt.
+    let mut entries: Vec<Value> = pipeline
+        .attempt_history_json
+        .as_deref()
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| AppError::internal("unreadable pipeline attempt history"))?
+        .unwrap_or_default();
+    let frozen_attempt = entries.len() as i64 + 1;
+    let frozen = snapshot_attempt(state, pipeline, &entries).await?;
     entries.push(frozen);
     let encoded = serde_json::to_string(&entries).map_err(|error| {
         AppError::internal(format!("failed to encode attempt history: {error}"))
@@ -206,7 +215,7 @@ pub(crate) fn artifact_attempt_map(
             .flatten()
         {
             if let Some(id) = artifact.get("id").and_then(Value::as_i64) {
-                map.insert(id, attempt);
+                map.entry(id).or_insert(attempt);
             }
         }
     }

@@ -108,7 +108,7 @@ for t in pat_ref_allowlist_tests file_commit_semantics_tests idempotency_tests \
          merge_readiness_tests update_branch_tests ai_symbol_query_tests \
          cherry_pick_revert_tests notification_prefs_tests \
          apply_patch_tests audit_on_behalf_of_tests skills_registry_tests mcp_servers_registry_tests registry_discovery_tests \
-         repo_ops_tests; do
+         pr_workflow_tests p1_issue_search_tests p1_ci_events_tests repo_ops_tests; do
   run cargo test -p rg-http --test "$t"
 done
 echo "$suite $backend suites passed"
