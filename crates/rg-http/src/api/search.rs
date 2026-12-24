@@ -486,6 +486,9 @@ async fn build_filters(
         explicit.push(("owner", owner_name.clone()));
     }
     for (name, value) in explicit {
+        if value.trim().is_empty() {
+            return Err(format!("{name} filter cannot be empty"));
+        }
         // A qualifier kind that does not own this filter must not reject a
         // combined search: `state:` belongs to the issue half of `all`.
         let owner = if name == "state" || name == "label" {

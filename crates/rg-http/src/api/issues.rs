@@ -430,38 +430,39 @@ pub async fn list_issues(
     }
     let actor_id = super::auth::extract_user_id(&headers, &state.jwt_secret);
     let assignee = match params.assignee.as_deref().map(str::trim) {
+        Some("") => {
+            return AppError::bad_request("assignee filter cannot be empty").into_response();
+        }
         Some("@me") => match resolve_me_filter_user(&state, actor_id, "assignee").await {
             Ok(id) => Some(id),
             Err(error) => return error.into_response(),
         },
-        Some(username) if !username.is_empty() => {
-            match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
-                Ok(Some(user)) => Some(user.id),
-                Ok(None) => {
-                    return AppError::not_found(format!("unknown assignee: {username}"))
-                        .into_response();
-                }
-                Err(e) => return AppError::from(e).into_response(),
+        Some(username) => match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
+            Ok(Some(user)) => Some(user.id),
+            Ok(None) => {
+                return AppError::not_found(format!("unknown assignee: {username}"))
+                    .into_response();
             }
-        }
-        _ => None,
+            Err(e) => return AppError::from(e).into_response(),
+        },
+        None => None,
     };
     let author = match params.author.as_deref().map(str::trim) {
+        Some("") => {
+            return AppError::bad_request("author filter cannot be empty").into_response();
+        }
         Some("@me") => match resolve_me_filter_user(&state, actor_id, "author").await {
             Ok(id) => Some(id),
             Err(error) => return error.into_response(),
         },
-        Some(username) if !username.is_empty() => {
-            match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
-                Ok(Some(user)) => Some(user.id),
-                Ok(None) => {
-                    return AppError::not_found(format!("unknown author: {username}"))
-                        .into_response();
-                }
-                Err(e) => return AppError::from(e).into_response(),
+        Some(username) => match rg_db::ops::user_ops::find_by_username(&state.db, username).await {
+            Ok(Some(user)) => Some(user.id),
+            Ok(None) => {
+                return AppError::not_found(format!("unknown author: {username}")).into_response();
             }
-        }
-        _ => None,
+            Err(e) => return AppError::from(e).into_response(),
+        },
+        None => None,
     };
     let milestone = match params.milestone.as_deref().map(str::trim) {
         None | Some("") => None,

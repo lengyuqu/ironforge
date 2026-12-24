@@ -29,7 +29,8 @@ async fn json_response(request: RequestBuilder, status: StatusCode) -> JsonValue
     if body.trim().is_empty() {
         return JsonValue::Null;
     }
-    serde_json::from_str(&body).unwrap_or_else(|e| panic!("parse {e}: status {actual} body {body:?}"))
+    serde_json::from_str(&body)
+        .unwrap_or_else(|e| panic!("parse {e}: status {actual} body {body:?}"))
 }
 
 async fn create_org(base: &str, token: &str, name: &str) {
@@ -79,7 +80,13 @@ async fn create_org_repo(
         .unwrap()
 }
 
-async fn post_issue(base: &str, token: &str, owner: &str, repo: &str, body: JsonValue) -> JsonValue {
+async fn post_issue(
+    base: &str,
+    token: &str,
+    owner: &str,
+    repo: &str,
+    body: JsonValue,
+) -> JsonValue {
     json_response(
         Client::new()
             .post(format!("{base}/api/v1/repos/{owner}/{repo}/issues"))
@@ -287,6 +294,33 @@ async fn issue_list_resolves_at_me_and_rejects_anonymous_or_unknown_users() {
         .await
         .unwrap();
     assert_eq!(unknown.status(), StatusCode::NOT_FOUND);
+    for query in ["assignee=", "author=%20"] {
+        let empty = Client::new()
+            .get(format!(
+                "{base}/api/v1/repos/{owner}/{repo_name}/issues?{query}"
+            ))
+            .bearer_auth(&reader_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::BAD_REQUEST, "{query}");
+    }
+    for query in [
+        "type=issues&assignee=",
+        "type=issues&author=",
+        "type=issues&owner=",
+        "type=issues&mentions=",
+        "type=issues&milestone=",
+        "type=prs&participant=",
+    ] {
+        let empty = Client::new()
+            .get(format!("{base}/api/v1/search?{query}"))
+            .bearer_auth(&reader_token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(empty.status(), StatusCode::BAD_REQUEST, "{query}");
+    }
 }
 
 #[tokio::test]
@@ -378,7 +412,9 @@ async fn search_filters_apply_before_paging_and_respect_repository_visibility() 
     .await;
     json_response(
         Client::new()
-            .post(format!("{base}/api/v1/repos/{owner}/{archived_repo}/archive"))
+            .post(format!(
+                "{base}/api/v1/repos/{owner}/{archived_repo}/archive"
+            ))
             .bearer_auth(&owner_token),
         StatusCode::OK,
     )
@@ -547,12 +583,7 @@ async fn search_filters_apply_before_paging_and_respect_repository_visibility() 
     )
     .await;
     assert_eq!(page3["results"].as_array().unwrap().len(), 1);
-    let outsider_private = search(
-        &base,
-        Some(&outsider_token),
-        "type=issues&q=secretword",
-    )
-    .await;
+    let outsider_private = search(&base, Some(&outsider_token), "type=issues&q=secretword").await;
     assert_eq!(outsider_private["total"], 0);
     // Revoke collaborator access: the rows and count disappear immediately.
     json_response(
@@ -564,21 +595,11 @@ async fn search_filters_apply_before_paging_and_respect_repository_visibility() 
         StatusCode::NO_CONTENT,
     )
     .await;
-    let after = search(
-        &base,
-        Some(&member_token),
-        "type=issues&q=secretword",
-    )
-    .await;
+    let after = search(&base, Some(&member_token), "type=issues&q=secretword").await;
     assert_eq!(after["total"], 0);
     assert_eq!(after["results"], json!([]));
     // Owner still sees them.
-    let owner_view = search(
-        &base,
-        Some(&owner_token),
-        "type=issues&q=secretword",
-    )
-    .await;
+    let owner_view = search(&base, Some(&owner_token), "type=issues&q=secretword").await;
     assert_eq!(owner_view["total"], 3);
 }
 
@@ -596,10 +617,13 @@ async fn search_pr_conditions_use_real_pr_data() {
     let repo_id = create_org_repo(&base, &owner_token, &owner, &repo_name, None, false).await;
     let milestone = create_milestone(&base, &owner_token, &owner, &repo_name, "m1").await;
     let archived_repo = format!("prarch-{suffix}");
-    let archived_id = create_org_repo(&base, &owner_token, &owner, &archived_repo, None, false).await;
+    let archived_id =
+        create_org_repo(&base, &owner_token, &owner, &archived_repo, None, false).await;
     json_response(
         Client::new()
-            .post(format!("{base}/api/v1/repos/{owner}/{archived_repo}/archive"))
+            .post(format!(
+                "{base}/api/v1/repos/{owner}/{archived_repo}/archive"
+            ))
             .bearer_auth(&owner_token),
         StatusCode::OK,
     )
@@ -632,7 +656,9 @@ async fn search_pr_conditions_use_real_pr_data() {
     let now = Utc::now();
     json_response(
         Client::new()
-            .post(format!("{base}/api/v1/repos/{owner}/{repo_name}/pulls/1/reviewers"))
+            .post(format!(
+                "{base}/api/v1/repos/{owner}/{repo_name}/pulls/1/reviewers"
+            ))
             .bearer_auth(&owner_token)
             .json(&json!({"username": reviewer})),
         StatusCode::CREATED,
@@ -720,12 +746,7 @@ async fn search_pr_conditions_use_real_pr_data() {
     )
     .await;
     assert_eq!(mentions["total"], 2);
-    let mentions_me = search(
-        &base,
-        Some(&reviewer_token),
-        "type=prs&mentions=@me",
-    )
-    .await;
+    let mentions_me = search(&base, Some(&reviewer_token), "type=prs&mentions=@me").await;
     assert_eq!(mentions_me["total"], 2);
     let participant = search(
         &base,
@@ -879,9 +900,7 @@ async fn issue_relations_are_atomic_on_create_and_patch() {
     let version = current["updated_at"].as_str().unwrap().to_string();
     let child_before = json_response(
         Client::new()
-            .get(format!(
-                "{base}/api/v1/repos/{owner}/{repo_name}/issues/4"
-            ))
+            .get(format!("{base}/api/v1/repos/{owner}/{repo_name}/issues/4"))
             .bearer_auth(&token),
         StatusCode::OK,
     )
@@ -911,9 +930,7 @@ async fn issue_relations_are_atomic_on_create_and_patch() {
     // The child whose parent changed has a new version.
     let child_after = json_response(
         Client::new()
-            .get(format!(
-                "{base}/api/v1/repos/{owner}/{repo_name}/issues/4"
-            ))
+            .get(format!("{base}/api/v1/repos/{owner}/{repo_name}/issues/4"))
             .bearer_auth(&token),
         StatusCode::OK,
     )
@@ -1044,16 +1061,12 @@ async fn concurrent_relation_patches_cannot_form_a_cycle() {
     post_issue(&base, &token, &owner, &repo_name, json!({"title": "two"})).await;
 
     let first = Client::new()
-        .patch(format!(
-            "{base}/api/v1/repos/{owner}/{repo_name}/issues/1"
-        ))
+        .patch(format!("{base}/api/v1/repos/{owner}/{repo_name}/issues/1"))
         .bearer_auth(&token)
         .json(&json!({"add_blocked_by": [2]}))
         .send();
     let second = Client::new()
-        .patch(format!(
-            "{base}/api/v1/repos/{owner}/{repo_name}/issues/2"
-        ))
+        .patch(format!("{base}/api/v1/repos/{owner}/{repo_name}/issues/2"))
         .bearer_auth(&token)
         .json(&json!({"add_blocked_by": [1]}))
         .send();
