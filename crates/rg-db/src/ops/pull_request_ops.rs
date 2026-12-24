@@ -97,6 +97,122 @@ pub async fn list_by_repo_paginated(
     Ok((prs, total))
 }
 
+/// Filters applied to a repository's pull-request list before pagination.
+/// Every field is optional; unset fields do not restrict the result.
+#[derive(Debug, Default, Clone)]
+pub struct PullListFilter {
+    pub author_id: Option<i64>,
+    pub assignee_id: Option<i64>,
+    pub base: Option<String>,
+    pub head: Option<String>,
+    pub draft: Option<bool>,
+    /// All of these labels must be present (names compared verbatim).
+    pub labels: Vec<String>,
+    /// Literal, case-insensitive substring matched in the title or body.
+    pub search: Option<String>,
+}
+
+fn pr_label_names(raw: &Option<String>) -> Vec<String> {
+    match raw.as_deref() {
+        Some(text) if !text.trim().is_empty() => serde_json::from_str::<Vec<String>>(text)
+            .unwrap_or_else(|_| {
+                text.split(',')
+                    .map(|item| item.trim().to_string())
+                    .filter(|item| !item.is_empty())
+                    .collect()
+            }),
+        _ => Vec::new(),
+    }
+}
+
+impl PullListFilter {
+    pub fn is_empty(&self) -> bool {
+        self.author_id.is_none()
+            && self.assignee_id.is_none()
+            && self.base.is_none()
+            && self.head.is_none()
+            && self.draft.is_none()
+            && self.labels.is_empty()
+            && self.search.is_none()
+    }
+}
+
+/// Paginated PR list with filters applied after repository access was checked
+/// and before pagination, so `total` and page boundaries describe the filtered
+/// set. Label/search matching happens in Rust to behave identically on SQLite,
+/// PostgreSQL and MySQL (no backend-specific JSON or collation semantics).
+pub async fn list_by_repo_filtered(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    state: Option<&str>,
+    filter: &PullListFilter,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<PullRequest>, i64)> {
+    let mut query = PrEntity::find().filter(pull_request::Column::RepoId.eq(repo_id));
+    if let Some(s) = state {
+        if !super::state_means_every_state(s) {
+            query = query.filter(pull_request::Column::State.eq(s));
+        }
+    }
+    let mut rows = query
+        .order_by_desc(pull_request::Column::CreatedAt)
+        .all(db)
+        .await
+        .context("db: list PRs by repo")?;
+    if filter.is_empty() {
+        let total = rows.len() as i64;
+        let page = rows
+            .into_iter()
+            .skip(offset as usize)
+            .take(limit as usize)
+            .collect();
+        return Ok((page, total));
+    }
+    let assigned: Option<std::collections::HashSet<i64>> = match filter.assignee_id {
+        Some(user_id) => Some(
+            crate::ops::pull_request_assignee_ops::list_pr_ids_by_user(db, user_id)
+                .await?
+                .into_iter()
+                .collect(),
+        ),
+        None => None,
+    };
+    let search = filter.search.as_ref().map(|s| s.to_lowercase());
+    rows.retain(|pr| {
+        if filter.author_id.is_some_and(|id| pr.author_id != id)
+            || filter.base.as_deref().is_some_and(|b| pr.base_branch != b)
+            || filter.head.as_deref().is_some_and(|b| pr.head_branch != b)
+            || filter.draft.is_some_and(|draft| pr.is_draft != draft)
+            || assigned.as_ref().is_some_and(|ids| !ids.contains(&pr.id))
+        {
+            return false;
+        }
+        if !filter.labels.is_empty() {
+            let labels = pr_label_names(&pr.labels);
+            if !filter.labels.iter().all(|wanted| labels.contains(wanted)) {
+                return false;
+            }
+        }
+        if let Some(needle) = &search {
+            let hit = [pr.title.as_str(), pr.body.as_deref().unwrap_or("")]
+                .iter()
+                .any(|text| text.to_lowercase().contains(needle));
+            if !hit {
+                return false;
+            }
+        }
+        true
+    });
+    let total = rows.len() as i64;
+    let page = rows
+        .into_iter()
+        .skip(offset as usize)
+        .take(limit as usize)
+        .collect();
+    Ok((page, total))
+}
+
 /// Get the next PR number for a repo (max + 1, or 1 if no PRs).
 pub async fn next_number(db: &DatabaseConnection, repo_id: i64) -> Result<i64> {
     let max = PrEntity::find()

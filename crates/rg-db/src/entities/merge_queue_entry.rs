@@ -12,6 +12,9 @@ pub struct Model {
     pub pr_id: i64,
     pub enqueued_by_id: i64,
     pub strategy: String,
+    /// When set, the entry only merges while the head is still this commit;
+    /// a moved head fails the entry instead of merging new work.
+    pub expected_head_sha: Option<String>,
     /// queued / running / merged / failed / canceled
     pub status: String,
     pub failure_reason: Option<String>,

@@ -136,6 +136,7 @@ async fn insert_open_pr(db: &DatabaseConnection, repo_id: i64, author_id: i64) -
         auto_merge_strategy: Set(None),
         auto_merge_enabled_by_id: Set(None),
         auto_merge_enabled_at: Set(None),
+        auto_merge_expected_head_sha: Set(None),
         author_id: Set(author_id),
         reviewer_id: Set(None),
         head_branch: Set("feature".to_string()),
@@ -421,12 +422,14 @@ async fn a_closed_pr_logs_and_delivers_pull_request_closed_exactly_once() {
     let close = || {
         update_pr(
             db,
+            None,
             OWNER,
             REPO,
             1,
             None,
             None,
             Some("closed".to_string()),
+            None,
             None,
             None,
             fixture.owner_id,
@@ -519,12 +522,14 @@ async fn an_update_that_fails_publishes_no_pull_request_closed() {
 
     let refused = update_pr(
         db,
+        None,
         OWNER,
         REPO,
         1,
         None,
         None,
         Some("closed".to_string()),
+        None,
         None,
         None,
         fixture.owner_id,
@@ -580,10 +585,12 @@ async fn a_title_only_update_publishes_no_pull_request_closed() {
 
     let updated = update_pr(
         db,
+        None,
         OWNER,
         REPO,
         1,
         Some("Renamed".to_string()),
+        None,
         None,
         None,
         None,

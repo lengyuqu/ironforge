@@ -1091,7 +1091,9 @@ fn build_routes(
         )
         .route(
             "/repos/{owner}/{name}/pulls/{number}/reviews/{id}",
-            get(api::reviews::get_review),
+            get(api::reviews::get_review)
+                .patch(api::reviews::update_pr_comment)
+                .delete(api::reviews::delete_pr_comment),
         )
         .route(
             "/repos/{owner}/{name}/pulls/{number}/reviews/{id}/dismiss",
@@ -1104,6 +1106,22 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/pulls/{number}/timeline",
             get(api::reviews::get_review_timeline),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/labels",
+            get(api::pr_collab::list_pr_labels).post(api::pr_collab::add_pr_labels),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/labels/{label}",
+            delete(api::pr_collab::remove_pr_label),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/assignees",
+            get(api::pr_collab::list_pr_assignees).post(api::pr_collab::add_pr_assignees),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/assignees/{username}",
+            delete(api::pr_collab::remove_pr_assignee),
         )
         .route(
             "/repos/{owner}/{name}/pulls/{number}/comments/{id}/resolution",

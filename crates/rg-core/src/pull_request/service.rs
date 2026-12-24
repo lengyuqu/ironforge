@@ -161,6 +161,7 @@ pub async fn create_pr(
         auto_merge_strategy: Set(None),
         auto_merge_enabled_by_id: Set(None),
         auto_merge_enabled_at: Set(None),
+        auto_merge_expected_head_sha: Set(None),
         author_id: Set(author_id),
         reviewer_id: Set(None),
         head_branch: Set(head_branch),
@@ -364,6 +365,20 @@ pub async fn list_prs_paginated(
     Ok(pull_request_ops::list_by_repo_paginated(db, repo.id, state, offset, limit).await?)
 }
 
+/// Paginated PR list with filters applied before pagination.
+pub async fn list_prs_paginated_filtered(
+    db: &DatabaseConnection,
+    owner: &str,
+    repo_name: &str,
+    state: Option<&str>,
+    filter: &pull_request_ops::PullListFilter,
+    offset: u64,
+    limit: u64,
+) -> CoreResult<(Vec<PullRequest>, i64)> {
+    let repo = resolve_repo(db, owner, repo_name).await?;
+    Ok(pull_request_ops::list_by_repo_filtered(db, repo.id, state, filter, offset, limit).await?)
+}
+
 /// Get a single PR.
 pub async fn get_pr(
     db: &DatabaseConnection,
@@ -381,6 +396,7 @@ pub async fn get_pr(
 #[allow(clippy::too_many_arguments)]
 pub async fn update_pr(
     db: &DatabaseConnection,
+    repo_root: Option<&std::path::Path>,
     owner: &str,
     repo_name: &str,
     number: i64,
@@ -389,6 +405,7 @@ pub async fn update_pr(
     state: Option<String>,
     is_draft: Option<bool>,
     milestone_id: Option<Option<i64>>,
+    base_branch: Option<String>,
     actor_id: i64,
 ) -> CoreResult<PullRequest> {
     let existing = get_pr(db, owner, repo_name, number).await?;
@@ -398,6 +415,56 @@ pub async fn update_pr(
     {
         return Err(CoreError::InvalidInput("PR title cannot be empty".into()));
     }
+    let new_base = match base_branch {
+        None => None,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "base branch cannot be empty".into(),
+                ));
+            }
+            if trimmed == existing.base_branch {
+                None
+            } else {
+                if existing.state != "open" {
+                    return Err(CoreError::Conflict(
+                        "only an open pull request can change its base branch".into(),
+                    ));
+                }
+                if existing.head_repo_id.is_none() && trimmed == existing.head_branch {
+                    return Err(CoreError::InvalidInput(
+                        "base branch cannot equal the head branch".into(),
+                    ));
+                }
+                if !valid_branch_name(trimmed) {
+                    return Err(CoreError::InvalidInput(format!(
+                        "invalid base branch name: '{trimmed}'"
+                    )));
+                }
+                if let Some(root) = repo_root {
+                    let repo = resolve_repo(db, owner, repo_name).await?;
+                    let namespace = repository_namespace(db, &repo).await?;
+                    let path = root.join(format!("{namespace}/{}.git", repo.name));
+                    let reference = format!("refs/heads/{trimmed}");
+                    let exists = tokio::task::spawn_blocking(move || {
+                        rg_git::ops::try_rev_parse(&path, &reference)
+                    })
+                    .await
+                    .map_err(|error| {
+                        CoreError::internal(format!("base branch check task failed: {error}"))
+                    })??
+                    .is_some();
+                    if !exists {
+                        return Err(CoreError::InvalidInput(format!(
+                            "base branch '{trimmed}' does not exist in this repository"
+                        )));
+                    }
+                }
+                Some(trimmed.to_string())
+            }
+        }
+    };
     // A non-null milestone must exist and belong to the PR's repo (A4).
     if let Some(Some(id)) = milestone_id {
         let owned = rg_db::ops::milestone_ops::find_by_id(db, id)
@@ -446,6 +513,7 @@ pub async fn update_pr(
 
     let previous_state = pr.state.clone();
     let previous_draft = pr.is_draft;
+    let previous_base = pr.base_branch.clone();
     let closed_at = pr.closed_at;
     let mut active: pull_request::ActiveModel = pr.into();
     let now = Utc::now();
@@ -458,12 +526,19 @@ pub async fn update_pr(
     if let Some(milestone_id) = milestone_id {
         active.milestone_id = Set(milestone_id);
     }
+    if let Some(base) = new_base {
+        active.base_branch = Set(base);
+    }
     if let Some(draft) = is_draft {
         active.is_draft = Set(draft);
     }
     if let Some(state) = state {
         if state == "closed" {
             active.auto_merge_enabled = Set(false);
+            active.auto_merge_strategy = Set(None);
+            active.auto_merge_enabled_by_id = Set(None);
+            active.auto_merge_enabled_at = Set(None);
+            active.auto_merge_expected_head_sha = Set(None);
             if closed_at.is_none() {
                 active.closed_at = Set(Some(now));
             }
@@ -485,6 +560,18 @@ pub async fn update_pr(
             },
             None,
             serde_json::json!({}),
+        )
+        .await?;
+    }
+    if previous_base != updated.base_branch {
+        rg_db::ops::pr_event_ops::record(
+            &txn,
+            updated.repo_id,
+            updated.id,
+            Some(actor_id),
+            "pull_request_base_changed",
+            None,
+            serde_json::json!({"from": previous_base, "to": updated.base_branch}),
         )
         .await?;
     }
@@ -1145,10 +1232,24 @@ impl MergeStrategy {
 
 #[derive(Debug, serde::Serialize)]
 pub struct AutoMergeOutcome {
-    /// disabled / pending / merged
+    /// disabled / pending / merged / canceled
     pub status: String,
     pub reason: Option<String>,
     pub merge: Option<MergeResult>,
+    /// The head commit auto-merge is bound to, or null when unbound.
+    pub expected_head_sha: Option<String>,
+}
+
+/// Normalize an explicitly bound expected head commit: full 40-hex SHA.
+pub fn normalize_expected_head(raw: &str) -> CoreResult<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() == 40 && trimmed.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        Ok(trimmed.to_ascii_lowercase())
+    } else {
+        Err(CoreError::InvalidInput(format!(
+            "expected head must be a full 40-character commit SHA, got {raw:?}"
+        )))
+    }
 }
 
 pub async fn enable_auto_merge(
@@ -1158,6 +1259,26 @@ pub async fn enable_auto_merge(
     number: i64,
     strategy: MergeStrategy,
     actor_id: i64,
+) -> CoreResult<PullRequest> {
+    enable_auto_merge_with_expected_head(
+        db, None, owner, repo_name, number, strategy, actor_id, None,
+    )
+    .await
+}
+
+/// Enable auto-merge, optionally bound to one head commit. When bound, the
+/// commit must still be the live head at binding time; a later push cancels
+/// the auto-merge instead of merging the new commit.
+#[allow(clippy::too_many_arguments)]
+pub async fn enable_auto_merge_with_expected_head(
+    db: &DatabaseConnection,
+    repo_root: Option<&std::path::Path>,
+    owner: &str,
+    repo_name: &str,
+    number: i64,
+    strategy: MergeStrategy,
+    actor_id: i64,
+    expected_head_sha: Option<&str>,
 ) -> CoreResult<PullRequest> {
     let pr = get_pr(db, owner, repo_name, number).await?;
     if pr.state != "open" {
@@ -1180,11 +1301,28 @@ pub async fn enable_auto_merge(
             rg_db::ops::merge_queue_ops::cancel(db, pr.id).await?;
         }
     }
+    let bound = match expected_head_sha {
+        Some(raw) => {
+            let expected = normalize_expected_head(raw)?;
+            let root = repo_root.ok_or_else(|| {
+                CoreError::internal("repository root is required to bind an expected head")
+            })?;
+            let live = live_head_sha(db, root, owner, repo_name, &pr).await?;
+            if live.as_deref() != Some(expected.as_str()) {
+                return Err(CoreError::Conflict(format!(
+                    "the head branch is at {live:?}, not at the expected {expected}"
+                )));
+            }
+            Some(expected)
+        }
+        None => None,
+    };
     let mut active: pull_request::ActiveModel = pr.into();
     active.auto_merge_enabled = Set(true);
     active.auto_merge_strategy = Set(Some(strategy.as_str().to_string()));
     active.auto_merge_enabled_by_id = Set(Some(actor_id));
     active.auto_merge_enabled_at = Set(Some(Utc::now()));
+    active.auto_merge_expected_head_sha = Set(bound.clone());
     active.updated_at = Set(Utc::now());
     let updated = pull_request_ops::update(db, active).await?;
     rg_db::ops::pr_event_ops::record(
@@ -1194,7 +1332,7 @@ pub async fn enable_auto_merge(
         Some(actor_id),
         "auto_merge_enabled",
         None,
-        serde_json::json!({"strategy": strategy.as_str()}),
+        serde_json::json!({"strategy": strategy.as_str(), "expected_head_sha": bound}),
     )
     .await?;
     Ok(updated)
@@ -1214,6 +1352,7 @@ pub async fn disable_auto_merge(
     active.auto_merge_strategy = Set(None);
     active.auto_merge_enabled_by_id = Set(None);
     active.auto_merge_enabled_at = Set(None);
+    active.auto_merge_expected_head_sha = Set(None);
     active.updated_at = Set(Utc::now());
     let updated = pull_request_ops::update(db, active).await?;
     if was_enabled {
@@ -1259,14 +1398,12 @@ async fn try_auto_merge_pinned(
 ) -> CoreResult<AutoMergeOutcome> {
     let pr = get_pr(db, owner, repo_name, number).await?;
     crate::repo::service::ensure_repo_writable(db, pr.repo_id).await?;
-    let evaluated_head = expected_head
-        .map(str::to_string)
-        .or_else(|| pr.head_sha.clone());
     if !pr.auto_merge_enabled {
         return Ok(AutoMergeOutcome {
             status: "disabled".into(),
             reason: None,
             merge: None,
+            expected_head_sha: pr.auto_merge_expected_head_sha,
         });
     }
     if pr.state != "open" || pr.is_draft {
@@ -1274,12 +1411,39 @@ async fn try_auto_merge_pinned(
             status: "pending".into(),
             reason: Some("pull request is not open and ready for review".into()),
             merge: None,
+            expected_head_sha: pr.auto_merge_expected_head_sha,
         });
     }
     // The gates are judged against the stored head, but only after checking that
     // the branch is still there. An unreadable tip is not a stale one: it is
     // reported where the merge itself reads the ref.
     let live_head = live_head_sha(db, repo_root, owner, repo_name, &pr).await?;
+    let bound = pr.auto_merge_expected_head_sha.clone();
+    if let Some(bound) = &bound {
+        if live_head.as_deref() != Some(bound.as_str()) {
+            cancel_bound_auto_merge(
+                db,
+                &pr,
+                bound,
+                live_head.as_deref(),
+                "expected_head_changed",
+            )
+            .await?;
+            return Ok(AutoMergeOutcome {
+                status: "canceled".into(),
+                reason: Some(format!(
+                    "auto-merge was bound to head commit {bound} but the head is now {}; it was canceled and nothing was merged",
+                    live_head.as_deref().unwrap_or("gone")
+                )),
+                merge: None,
+                expected_head_sha: Some(bound.clone()),
+            });
+        }
+    }
+    let evaluated_head = bound
+        .clone()
+        .or_else(|| expected_head.map(str::to_string))
+        .or_else(|| pr.head_sha.clone());
     match crate::branch_protection::service::check_merge_allowed(
         db,
         pr.repo_id,
@@ -1298,6 +1462,7 @@ async fn try_auto_merge_pinned(
                 status: "pending".into(),
                 reason: Some(reason),
                 merge: None,
+                expected_head_sha: bound,
             });
         }
         Err(error) => return Err(error),
@@ -1313,6 +1478,7 @@ async fn try_auto_merge_pinned(
             status: "pending".into(),
             reason: Some("another automatic merge attempt is already running".into()),
             merge: None,
+            expected_head_sha: bound,
         });
     }
     let merge = match merge_pr_expecting_head(
@@ -1331,6 +1497,31 @@ async fn try_auto_merge_pinned(
         // not this commit. Auto-merge stays enabled and the next push
         // re-evaluates it.
         Err(MergeError::HeadMoved { current, expected }) => {
+            if let Some(bound) = &bound {
+                cancel_bound_auto_merge(
+                    db,
+                    &pr,
+                    bound,
+                    current.as_deref(),
+                    "expected_head_changed",
+                )
+                .await?;
+                tracing::info!(
+                    pr_id = pr.id,
+                    ?current,
+                    %bound,
+                    "bound auto-merge canceled: the head branch moved after it was evaluated"
+                );
+                return Ok(AutoMergeOutcome {
+                    status: "canceled".into(),
+                    reason: Some(format!(
+                        "auto-merge was bound to head commit {bound} but the head moved to {}; it was canceled and nothing was merged",
+                        current.as_deref().unwrap_or("gone")
+                    )),
+                    merge: None,
+                    expected_head_sha: Some(bound.clone()),
+                });
+            }
             if let Err(restore_error) = pull_request_ops::restore_auto_merge(db, pr.id).await {
                 tracing::error!(pr_id = pr.id, %restore_error, "failed to restore auto-merge after a moved head");
             }
@@ -1347,6 +1538,7 @@ async fn try_auto_merge_pinned(
                         .into(),
                 ),
                 merge: None,
+                expected_head_sha: None,
             });
         }
         Err(MergeError::Core(error)) => {
@@ -1360,7 +1552,41 @@ async fn try_auto_merge_pinned(
         status: "merged".into(),
         reason: None,
         merge: Some(merge),
+        expected_head_sha: bound,
     })
+}
+
+/// Turn auto-merge off because a bound head commit moved, recording why.
+async fn cancel_bound_auto_merge(
+    db: &DatabaseConnection,
+    pr: &PullRequest,
+    bound: &str,
+    current: Option<&str>,
+    reason_code: &str,
+) -> CoreResult<()> {
+    let mut active: pull_request::ActiveModel = pr.clone().into();
+    active.auto_merge_enabled = Set(false);
+    active.auto_merge_strategy = Set(None);
+    active.auto_merge_enabled_by_id = Set(None);
+    active.auto_merge_enabled_at = Set(None);
+    active.auto_merge_expected_head_sha = Set(None);
+    active.updated_at = Set(Utc::now());
+    let updated = pull_request_ops::update(db, active).await?;
+    rg_db::ops::pr_event_ops::record(
+        db,
+        updated.repo_id,
+        updated.id,
+        None,
+        "auto_merge_canceled",
+        None,
+        serde_json::json!({
+            "reason": reason_code,
+            "expected_head_sha": bound,
+            "current_sha": current,
+        }),
+    )
+    .await?;
+    Ok(())
 }
 
 /// Attempt every enabled PR whose source now points at this commit. Used by
@@ -1820,6 +2046,7 @@ async fn update_pr_merged(
     active.merge_strategy = Set(final_strategy);
     active.merge_commit_sha = Set(final_commit_sha);
     active.auto_merge_enabled = Set(false);
+    active.auto_merge_expected_head_sha = Set(None);
     active.merged_at = Set(final_merged_at);
     active.closed_at = Set(final_closed_at);
     active.updated_at = Set(final_updated_at);
@@ -2198,6 +2425,22 @@ fn gix_merge_commits_to_tree<'repo>(
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────
+
+/// Conservative check of a branch name before asking Git about it.
+fn valid_branch_name(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.starts_with('/')
+        && !name.ends_with('/')
+        && !name.ends_with('.')
+        && !name.contains("..")
+        && !name.contains("//")
+        && !name.chars().any(|c| {
+            c.is_whitespace()
+                || c.is_control()
+                || matches!(c, '~' | '^' | ':' | '?' | '*' | '[' | '\\')
+        })
+}
 
 async fn resolve_repo(
     db: &DatabaseConnection,

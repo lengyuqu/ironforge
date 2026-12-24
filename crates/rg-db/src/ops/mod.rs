@@ -61,6 +61,7 @@ pub mod pr_review_ops;
 pub mod pr_reviewer_request_ops;
 pub mod protected_branch_ops;
 pub mod protected_tag_ops;
+pub mod pull_request_assignee_ops;
 pub mod pull_request_ops;
 pub mod push_mirror_ops;
 pub mod reaction_ops;
