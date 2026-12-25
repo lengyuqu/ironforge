@@ -240,6 +240,22 @@ async fn the_author_may_comment_on_their_own_pr_through_the_service() {
     assert_eq!(review.action, "comment");
     assert_eq!(review.reviewer_id, f.author_id);
     assert_eq!(review_count(&f.db, f.pr_id).await, 1);
+    let events = rg_db::ops::repo_event_ops::list_after(
+        &f.db,
+        f.repo_id,
+        0,
+        &["pull_request.review".into()],
+        100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 1);
+    let envelope: serde_json::Value =
+        serde_json::from_str(events[0].payload.as_deref().unwrap()).unwrap();
+    assert_eq!(envelope["repo_id"], f.repo_id);
+    assert_eq!(envelope["data"]["number"], 1);
+    assert_eq!(envelope["data"]["review_id"], review.id);
+    assert!(envelope["data"].get("body").is_none());
 }
 
 /// The guard is about self-review, not about reviews in general: someone else
@@ -264,4 +280,37 @@ async fn a_different_reviewer_may_approve_through_the_service() {
     .expect("a non-author review must pass the guard");
     assert_eq!(review.action, "approve");
     assert_ne!(review.reviewer_id, f.author_id);
+}
+
+#[tokio::test]
+async fn commit_status_change_records_event_with_no_description_or_url() {
+    let f = fixture().await;
+    let status = rg_core::repo::service::create_commit_status(
+        &f.db,
+        f.repo_id,
+        "0123456789abcdef",
+        "success",
+        "ci",
+        Some("private detail"),
+        Some("https://example.invalid/path"),
+        f.author_id,
+    )
+    .await
+    .unwrap();
+    let events = rg_db::ops::repo_event_ops::list_after(
+        &f.db,
+        f.repo_id,
+        0,
+        &["commit_status.changed".into()],
+        100,
+    )
+    .await
+    .unwrap();
+    assert_eq!(events.len(), 1);
+    let envelope: serde_json::Value =
+        serde_json::from_str(events[0].payload.as_deref().unwrap()).unwrap();
+    assert_eq!(envelope["data"]["status_id"], status.id);
+    assert_eq!(envelope["data"]["state"], "success");
+    assert!(envelope["data"].get("description").is_none());
+    assert!(envelope["data"].get("target_url").is_none());
 }

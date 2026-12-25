@@ -132,7 +132,7 @@ pub async fn external_ci_webhook(
     let description = body.description.clone();
     let target_url = body.target_url.clone();
 
-    let status = match rg_db::ops::commit_status_ops::create_or_update(
+    let status = match rg_core::repo::service::store_commit_status(
         &state.db,
         repo.id,
         sha,

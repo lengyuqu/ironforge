@@ -2260,7 +2260,31 @@ pub async fn create_commit_status(
         ..Default::default()
     };
 
-    Ok(rg_db::ops::commit_status_ops::create_or_update(db, repo_id, sha, context, model).await?)
+    store_commit_status(db, repo_id, sha, context, model).await
+}
+
+/// Store a status and its repository event atomically. Callers enforce their
+/// existing authorization and validation before calling this function.
+pub async fn store_commit_status(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    sha: &str,
+    context: &str,
+    model: rg_db::entities::commit_status::ActiveModel,
+) -> CoreResult<rg_db::entities::commit_status::Model> {
+    let txn = db.begin().await?;
+    let status =
+        rg_db::ops::commit_status_ops::create_or_update(&txn, repo_id, sha, context, model).await?;
+    let payload = serde_json::json!({"status_id": status.id, "sha": status.sha, "context": status.context, "state": status.state, "creator_id": status.creator_id});
+    crate::webhook::service::record_event_in_txn(&txn, repo_id, "commit_status.changed", &payload)
+        .await?;
+    txn.commit().await?;
+    if let Err(error) =
+        crate::webhook::service::deliver_event(db, repo_id, "commit_status.changed", &payload).await
+    {
+        tracing::warn!(%error, "failed to deliver commit status event");
+    }
+    Ok(status)
 }
 
 /// List all statuses for a commit SHA in a repository.

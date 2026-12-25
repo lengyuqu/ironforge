@@ -101,9 +101,10 @@ pub async fn submit_review(
         created_at: Set(Utc::now()),
     };
 
-    let review = pr_review_ops::create(db, model).await?;
+    let txn = db.begin().await?;
+    let review = pr_review_ops::create(&txn, model).await?;
     rg_db::ops::pr_event_ops::record(
-        db,
+        &txn,
         repo_id,
         pr.id,
         Some(reviewer_id),
@@ -112,6 +113,15 @@ pub async fn submit_review(
         serde_json::json!({"review_id": review.id, "commit_id": review.commit_id}),
     )
     .await?;
+    let payload = serde_json::json!({"number":pr_number,"pull_request_id":pr.id,"review_id":review.id,"action":review.action,"commit_id":review.commit_id,"reviewer_id":reviewer_id});
+    crate::webhook::service::record_event_in_txn(&txn, repo_id, "pull_request.review", &payload)
+        .await?;
+    txn.commit().await?;
+    if let Err(error) =
+        crate::webhook::service::deliver_event(db, repo_id, "pull_request.review", &payload).await
+    {
+        tracing::warn!(%error, "failed to deliver pull request review event");
+    }
     Ok(review)
 }
 
@@ -147,6 +157,9 @@ pub async fn dismiss_review(
     let review = pr_review_ops::find_by_id(db, review_id)
         .await?
         .ok_or_else(|| CoreError::not_found("review not found"))?;
+    let pr = pull_request_ops::find_by_id(db, review.pr_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("pull request not found"))?;
 
     // Create a dismiss review entry
     let model = pr_review::ActiveModel {
@@ -160,9 +173,10 @@ pub async fn dismiss_review(
         created_at: Set(Utc::now()),
     };
 
-    let dismissal = pr_review_ops::create(db, model).await?;
+    let txn = db.begin().await?;
+    let dismissal = pr_review_ops::create(&txn, model).await?;
     rg_db::ops::pr_event_ops::record(
-        db,
+        &txn,
         dismissal.repo_id,
         dismissal.pr_id,
         Some(dismissor_id),
@@ -171,6 +185,25 @@ pub async fn dismiss_review(
         serde_json::json!({"review_id": review_id, "commit_id": dismissal.commit_id}),
     )
     .await?;
+    let payload = serde_json::json!({"number":pr.number,"pull_request_id":pr.id,"review_id":dismissal.id,"dismissed_review_id":review_id,"action":"dismiss","commit_id":dismissal.commit_id,"reviewer_id":dismissor_id});
+    crate::webhook::service::record_event_in_txn(
+        &txn,
+        dismissal.repo_id,
+        "pull_request.review",
+        &payload,
+    )
+    .await?;
+    txn.commit().await?;
+    if let Err(error) = crate::webhook::service::deliver_event(
+        db,
+        dismissal.repo_id,
+        "pull_request.review",
+        &payload,
+    )
+    .await
+    {
+        tracing::warn!(%error, "failed to deliver pull request review dismissal event");
+    }
     Ok(dismissal)
 }
 
