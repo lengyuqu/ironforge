@@ -745,10 +745,32 @@ fn build_routes(
         // Users
         .route("/users/logout", post(api::users::logout))
         .route("/users/me", get(api::users::me))
+        .route("/users/me/credential", get(api::credentials::credential))
         .route("/users/me/work", get(api::dashboard::my_work))
         .route("/users/me/work-items", get(api::dashboard::work_items))
         .route("/users/me/milestones", get(api::dashboard::my_milestones))
         .route("/users/me/repositories", get(api::dashboard::my_repositories))
+        // Personal cross-repository projects
+        .route(
+            "/projects",
+            get(api::projects::list_projects).post(api::projects::create_project),
+        )
+        .route(
+            "/projects/{id}",
+            get(api::projects::get_project).patch(api::projects::update_project),
+        )
+        .route("/projects/{id}/close", post(api::projects::close_project))
+        .route("/projects/{id}/reopen", post(api::projects::reopen_project))
+        .route(
+            "/projects/{id}/items",
+            get(api::projects::list_project_items).post(api::projects::add_project_item),
+        )
+        .route(
+            "/projects/{id}/items/{item_id}",
+            get(api::projects::get_project_item)
+                .patch(api::projects::update_project_item)
+                .delete(api::projects::remove_project_item),
+        )
         .route("/users/{username}", get(api::users::get_user))
         // Handshake endpoints a Gitea client calls before anything else.
         .route("/version", get(api::gitea_compat::version))
@@ -1813,6 +1835,10 @@ fn build_routes(
                 .delete(api::orgs::delete_org),
         )
         .route(
+            "/orgs/{name}/access",
+            get(api::org_access::get_org_access),
+        )
+        .route(
             "/orgs/{name}/members",
             get(api::orgs::list_org_members).post(api::orgs::add_org_member),
         )
@@ -1976,6 +2002,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/releases/{release_id}/assets",
             get(api::releases::list_assets).post(api::releases::upload_asset).put(api::releases::replace_asset),
+        )
+        .route(
+            "/repos/{owner}/{name}/releases/{release_id}/attestations",
+            get(api::releases::list_attestations).post(api::releases::submit_attestation),
         )
         .route(
             "/repos/{owner}/{name}/releases/assets/{asset_id}",
@@ -2619,6 +2649,17 @@ fn normalized_api_path(path: &str) -> &str {
     path.split('?').next().unwrap_or(path)
 }
 
+/// Whether `path` is in the personal-projects family and has only clean
+/// segments. Repository-limited PATs are admitted here and filtered per item
+/// by the handler.
+fn projects_family_path(path: &str) -> bool {
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    segments.first() == Some(&"projects")
+        && !segments
+            .iter()
+            .any(|segment| segment.is_empty() || *segment == "." || *segment == "..")
+}
+
 /// Scope required when a PAT is used for a REST request.
 ///
 /// A scope only controls which API family the token may enter. Normal user,
@@ -2763,11 +2804,14 @@ async fn pat_to_bearer_jwt(
             // API for those, and nothing else that needs a scope.
             if let (Some(stored), Some(scope)) = (pat.repo_allowlist.as_deref(), required_scope) {
                 let allow = rg_core::auth::pat_scope::parse_repo_allowlist(stored);
+                let normalized = normalized_api_path(request_path);
+                // Projects aggregate objects from many repositories, so a
+                // repository-limited token is admitted to the project family
+                // and the handler filters every item against the same
+                // allow-list (current owner/name) before counting or paging.
                 let inside = scope.starts_with("repo")
-                    && rg_core::auth::pat_scope::path_in_allowlist(
-                        normalized_api_path(request_path),
-                        &allow,
-                    );
+                    && (rg_core::auth::pat_scope::path_in_allowlist(normalized, &allow)
+                        || projects_family_path(normalized));
                 if !inside {
                     crate::metrics::clients::pat_auth("repo_denied");
                     return Err(());

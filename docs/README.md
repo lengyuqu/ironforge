@@ -24,6 +24,7 @@
 | [design/data.md](design/data.md) | 数据库后端、BlobStorage、附件、Markdown 模板、备份边界 |
 | [design/issue-relations.md](design/issue-relations.md) | 父子 Issue 与阻塞依赖、权限、并发防环及迁移 |
 | [design/code-intelligence.md](design/code-intelligence.md) | 仓库地图、符号索引、PR 上下文包 |
+| [design/projects.md](design/projects.md) | 个人跨仓项目：数据模型、条目可见性、并发版本、删除语义与 API |
 
 ## 指南与基线
 
@@ -34,6 +35,7 @@
 | [performance.md](performance.md) | 大仓库固定数据集、基线数字、阈值、已修性能问题 |
 | [operations.md](operations.md) | 支持边界、失效矩阵、备份恢复、单实例升级、多实例阻塞项 |
 | [releasing.md](releasing.md) | 发布流程：版本、文档同步、检查门禁、双端推送 |
+| [p2-auth-refresh.md](p2-auth-refresh.md) | P2 C：凭据元数据自省、组织访问诊断与后续组织授权协议设计 |
 
 ## Agent 接入
 

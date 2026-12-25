@@ -1,5 +1,7 @@
 //! Release service — business logic for releases.
 
-mod assets;
+pub mod assets;
+pub mod attestation;
+pub mod manifest;
 pub mod notes;
 pub mod service;

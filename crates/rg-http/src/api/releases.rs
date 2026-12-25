@@ -40,6 +40,9 @@ pub struct CreateReleaseRequest {
     pub is_draft: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_prerelease: Option<bool>,
+    /// Make this the explicit default stable release of the repository.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_latest: Option<bool>,
 }
 
 /// Request body for updating a release.
@@ -53,6 +56,11 @@ pub struct UpdateReleaseRequest {
     pub is_draft: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_prerelease: Option<bool>,
+    /// Explicit default stable choice: true pins, false clears (falls back to
+    /// automatic newest-stable selection), omitted leaves it unchanged unless
+    /// the release becomes a draft or pre-release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_latest: Option<bool>,
 }
 
 /// GET /api/v1/repos/:owner/:name/releases
@@ -181,6 +189,7 @@ pub async fn create_release(
         body.is_prerelease.unwrap_or(false),
         &repo_path,
         kind,
+        body.is_latest.unwrap_or(false),
     )
     .await
     {
@@ -370,6 +379,7 @@ pub async fn update_release(
         body.body.as_deref(),
         body.is_draft,
         body.is_prerelease,
+        body.is_latest,
     )
     .await
     {
@@ -972,5 +982,111 @@ pub async fn delete_asset(
         )
             .into_response(),
         Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+// ─── Detached publisher attestations ───────────────────────────────────
+
+/// Request body for submitting a detached Ed25519 signature over a manifest.
+#[derive(Deserialize, ToSchema)]
+pub struct SubmitAttestationRequest {
+    /// Version 1 manifest exported by `ifg release manifest` (or built by an
+    /// external tool following the documented schema).
+    pub manifest: serde_json::Value,
+    /// Only `ed25519` is supported.
+    pub algorithm: String,
+    /// Standard base64 of the raw 32-byte Ed25519 public key.
+    pub public_key: String,
+    /// Standard base64 of the 64-byte signature over the exact signing bytes.
+    pub signature: String,
+}
+
+/// GET /api/v1/repos/:owner/:name/releases/:release_id/attestations
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/releases/{release_id}/attestations",
+    tag = "Releases",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("release_id" = i64, Path, description = "release_id"),
+    ),
+    responses(
+        (status = 200, description = "Stored attestations with a current-manifest hint", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 404, description = "Release not found", body = serde_json::Value),
+    ),
+)]
+pub async fn list_attestations(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name, release_id)): Path<(String, String, i64)>,
+) -> impl IntoResponse {
+    let repo = match super::repo_access::require_read(&state, &headers, &owner, &name).await {
+        Ok(repo) => repo,
+        Err(error) => return error.into_response(),
+    };
+    match rg_core::release::attestation::list_attestations(&state.db, repo.id, release_id).await {
+        Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+/// POST /api/v1/repos/:owner/:name/releases/:release_id/attestations
+///
+/// Stores a detached publisher signature. The server verifies the signature
+/// and that the manifest still matches the release and its assets, but it does
+/// not decide publisher trust: clients verify against their own trusted keys.
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/releases/{release_id}/attestations",
+    tag = "Releases",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("release_id" = i64, Path, description = "release_id"),
+    ),
+    request_body(content = serde_json::Value),
+    responses(
+        (status = 201, description = "Attestation stored", body = serde_json::Value),
+        (status = 200, description = "Identical attestation already stored", body = serde_json::Value),
+        (status = 400, description = "Malformed manifest, key or signature", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Write access required", body = serde_json::Value),
+        (status = 404, description = "Release not found", body = serde_json::Value),
+        (status = 409, description = "Manifest no longer matches the release or conflicting signature", body = serde_json::Value),
+    ),
+)]
+pub async fn submit_attestation(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path((owner, name, release_id)): Path<(String, String, i64)>,
+    Json(body): Json<SubmitAttestationRequest>,
+) -> impl IntoResponse {
+    let (repo, user_id) =
+        match super::repo_access::require_write(&state, &headers, &owner, &name).await {
+            Ok(pair) => pair,
+            Err(error) => return error.into_response(),
+        };
+    let request = rg_core::release::attestation::SubmitAttestation {
+        manifest: body.manifest,
+        algorithm: body.algorithm,
+        public_key: body.public_key,
+        signature: body.signature,
+    };
+    match rg_core::release::attestation::submit_attestation(
+        &state.db, repo.id, release_id, user_id, request,
+    )
+    .await
+    {
+        Ok((value, created)) => {
+            let status = if created {
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            };
+            (status, Json(value)).into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
     }
 }

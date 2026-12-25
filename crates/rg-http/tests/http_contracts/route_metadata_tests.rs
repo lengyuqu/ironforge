@@ -29,6 +29,7 @@ use rg_core::collaboration::capabilities;
 mod legacy {
     pub const REPO_SCOPED: &[&str] = &[
         "/repos",
+        "/projects",
         "/orgs",
         "/ci",
         "/artifacts",
@@ -45,6 +46,11 @@ mod legacy {
     /// "is it a read".
     pub fn scope(is_read: bool, path: &str) -> Option<&'static str> {
         if path.starts_with("/api-docs") || path == "/health" || path == "/metrics" {
+            return None;
+        }
+        // Self-introspection: any valid credential may read its own metadata
+        // (the handler authenticates and describes only the presented token).
+        if path == "/users/me/credential" {
             return None;
         }
         if path.starts_with("/admin") || path == "/runners/register" {
@@ -142,6 +148,19 @@ mod legacy {
             .any(|s| s.is_empty() || *s == "." || *s == "..")
         {
             return false;
+        }
+        // Personal project writes move no ref; the handler applies the
+        // token's repository allow-list item by item.
+        if matches!(
+            segments.as_slice(),
+            ["projects"]
+                | ["projects", _]
+                | ["projects", _, "close"]
+                | ["projects", _, "reopen"]
+                | ["projects", _, "items"]
+                | ["projects", _, "items", _]
+        ) {
+            return true;
         }
         let ["repos", _owner, _name, rest @ ..] = segments.as_slice() else {
             return false;

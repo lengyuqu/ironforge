@@ -54,11 +54,19 @@ impl fmt::Display for BlobKey {
     }
 }
 
+impl std::str::FromStr for BlobKey {
+    type Err = BlobStorageError;
+
+    fn from_str(value: &str) -> Result<Self> {
+        Self::new(value)
+    }
+}
+
 impl TryFrom<&str> for BlobKey {
     type Error = BlobStorageError;
 
     fn try_from(value: &str) -> Result<Self> {
-        Self::new(value)
+        value.parse()
     }
 }
 
@@ -443,6 +451,11 @@ mod tests {
 
     #[test]
     fn keys_reject_traversal_and_encode_user_segments() {
+        assert!("../bad".parse::<BlobKey>().is_err());
+        assert_eq!(
+            "release/item".parse::<BlobKey>().unwrap().as_str(),
+            BlobKey::try_from("release/item").unwrap().as_str()
+        );
         for invalid in ["", "/absolute", "a/../b", "a/.hidden", "a\\b", "a//b"] {
             assert!(matches!(
                 BlobKey::new(invalid),

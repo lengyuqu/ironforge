@@ -147,6 +147,13 @@ pub const fn user(path: &'static str) -> RouteMeta {
     declare(path, PatScope::User, false)
 }
 
+/// A self-introspection route: any valid credential of any scope may call it,
+/// and its handler must authenticate the request itself and only describe the
+/// credential the caller already presented. It grants no access to other data.
+pub const fn self_info(path: &'static str) -> RouteMeta {
+    declare(path, PatScope::Public, false)
+}
+
 /// An administrator (or runner) route: the `admin` scope.
 pub const fn admin(path: &'static str) -> RouteMeta {
     declare(path, PatScope::Admin, false)
@@ -199,10 +206,21 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/users/reset-password"),
     user("/users/logout"),
     user("/users/me"),
+    self_info("/users/me/credential"),
     repo("/users/me/work"),
     repo("/users/me/work-items"),
     repo("/users/me/milestones"),
     repo("/users/me/repositories"),
+    // Personal cross-repository projects. Reads need `repo:read`, writes
+    // `repo:write`; writes move no ref, so a branch-limited token may use them.
+    // A repository-limited token is admitted to the family by the PAT
+    // middleware and the handler filters every item by the token's allow-list.
+    repo("/projects").open(),
+    repo("/projects/{id}").open(),
+    repo("/projects/{id}/close").open(),
+    repo("/projects/{id}/reopen").open(),
+    repo("/projects/{id}/items").open(),
+    repo("/projects/{id}/items/{item_id}").open(),
     user("/users/{username}"),
     user("/users/tokens"),
     user("/users/tokens/{id}"),
@@ -225,6 +243,7 @@ pub const ROUTES: &[RouteMeta] = &[
     user("/auth/sso/{slug}/callback"),
     user("/auth/sso/{slug}/refresh"),
     user("/auth/sso/{slug}/unlink"),
+    repo("/orgs/{name}/access"),
     repo("/repos").idem(),
     repo("/repos/templates/gitignores"),
     repo("/repos/templates/gitignores/{key}"),
@@ -532,6 +551,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/releases/{id}/archive/{archive}").idem(),
     repo("/repos/{owner}/{name}/git/tags/{tag}"),
     repo("/repos/{owner}/{name}/releases/{release_id}/assets").idem(),
+    repo("/repos/{owner}/{name}/releases/{release_id}/attestations").idem(),
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}").idem(),
     repo("/repos/{owner}/{name}/releases/assets/{asset_id}/download").idem(),
     other_repos("/repos/{owner}/{name}/fork"),
@@ -903,6 +923,7 @@ pub fn family_scope(is_read: bool, path: &str) -> Option<&'static str> {
     // resolve a repository before acting.
     const REPO_SCOPED: &[&str] = &[
         "/repos",
+        "/projects",
         "/orgs",
         "/ci",
         "/artifacts",
