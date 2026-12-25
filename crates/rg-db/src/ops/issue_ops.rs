@@ -5,7 +5,45 @@ use sea_orm::sea_query::{Expr, Func, LikeExpr, Query};
 use sea_orm::*;
 
 use crate::entities::issue::{self, ActiveModel, Entity as IssueEntity, Model as Issue};
-use crate::entities::{issue_assignee, issue_label};
+use crate::entities::{issue_assignee, issue_label, issue_number_claim as claim};
+
+/// A historical URL cannot safely select a single issue.
+#[derive(Debug, thiserror::Error)]
+#[error("this issue number has conflicting transfer history; refusing to select an issue")]
+pub struct AmbiguousIssueNumber;
+
+/// A claimed coordinate always refers to the same stable issue ID.
+/// An absent row is possible for fixtures or repositories predating claims.
+pub async fn number_owner<C: ConnectionTrait>(
+    db: &C,
+    repo_id: i64,
+    number: i64,
+) -> Result<Option<i64>> {
+    match claim::Entity::find_by_id((repo_id, number)).one(db).await? {
+        Some(row) => Ok(Some(row.issue_id.ok_or(AmbiguousIssueNumber)?)),
+        None => Ok(None),
+    }
+}
+
+pub async fn claim_number(tx: &DatabaseTransaction, row: &Issue) -> Result<()> {
+    claim::ActiveModel {
+        repo_id: Set(row.repo_id),
+        number: Set(row.number),
+        issue_id: Set(Some(row.id)),
+    }
+    .insert(tx)
+    .await
+    .context("db: claim issue number")?;
+    Ok(())
+}
+
+/// Imported issues preserve their source numbers, including gaps. An old
+/// redirect may never be reclaimed by an import or an import retry.
+pub async fn insert_claimed(tx: &DatabaseTransaction, model: ActiveModel) -> Result<Issue> {
+    let row = model.insert(tx).await.context("db: create issue")?;
+    claim_number(tx, &row).await?;
+    Ok(row)
+}
 
 /// Find an issue by (repo_id, number).
 pub async fn find_by_repo_and_number<C: ConnectionTrait>(
@@ -13,12 +51,19 @@ pub async fn find_by_repo_and_number<C: ConnectionTrait>(
     repo_id: i64,
     number: i64,
 ) -> Result<Option<Issue>> {
-    IssueEntity::find()
+    let owner = number_owner(db, repo_id, number).await?;
+    let found = IssueEntity::find()
         .filter(issue::Column::RepoId.eq(repo_id))
         .filter(issue::Column::Number.eq(number))
         .one(db)
         .await
-        .context("db: find issue by repo and number")
+        .context("db: find issue by repo and number")?;
+    if let (Some(id), Some(issue)) = (owner, &found) {
+        if issue.id != id {
+            return Err(AmbiguousIssueNumber.into());
+        }
+    }
+    Ok(found)
 }
 
 /// Find an issue by ID.
@@ -206,20 +251,38 @@ pub async fn list_by_repo_filtered(
     Ok((issues, total as i64))
 }
 
-/// Get the next issue number for a repo (max + 1, or 1 if no issues).
-pub async fn next_number(db: &DatabaseConnection, repo_id: i64) -> Result<i64> {
-    let max = IssueEntity::find()
+/// Call under the repository lock held through insert and commit. Deleted
+/// issues and historical claims both contribute to the high water mark.
+pub async fn next_number<C: ConnectionTrait>(db: &C, repo_id: i64) -> Result<i64> {
+    let live = IssueEntity::find()
         .filter(issue::Column::RepoId.eq(repo_id))
         .order_by_desc(issue::Column::Number)
+        .select_only()
+        .column(issue::Column::Number)
+        .into_tuple::<i64>()
         .one(db)
-        .await
-        .context("db: get max issue number")?;
-    Ok(max.map(|m| m.number + 1).unwrap_or(1))
+        .await?
+        .unwrap_or_default();
+    let used = claim::Entity::find()
+        .filter(claim::Column::RepoId.eq(repo_id))
+        .order_by_desc(claim::Column::Number)
+        .one(db)
+        .await?
+        .map_or(0, |row| row.number);
+    std::cmp::max(live, used)
+        .checked_add(1)
+        .context("issue number range exhausted")
 }
 
 /// Create a new issue.
-pub async fn create<C: ConnectionTrait>(db: &C, model: ActiveModel) -> Result<Issue> {
-    model.insert(db).await.context("db: create issue")
+pub async fn create<C: ConnectionTrait + TransactionTrait<Transaction = DatabaseTransaction>>(
+    db: &C,
+    model: ActiveModel,
+) -> Result<Issue> {
+    let tx = db.begin().await?;
+    let row = insert_claimed(&tx, model).await?;
+    tx.commit().await?;
+    Ok(row)
 }
 
 /// Update an issue.

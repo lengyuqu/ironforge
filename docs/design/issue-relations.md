@@ -27,6 +27,10 @@
 ## 数据与并发
 
 - 新迁移 `m20261222_000002_issue_relations` 建立 `issue_relations` 与 `issue_dependencies`。前者以子项 ID 唯一，删除行即清除父项。后者以被阻塞项和阻塞项 ID 组合唯一。均含仓库 ID、操作者、创建时间、反向索引与仓库和两端 Issue 外键。原有 Issue 初始均无关联，回退旧程序时保留数据。
-- 修改和转移在读取图之前对源仓库串行化。PostgreSQL 与 MySQL 锁定仓库行，SQLite 先取得写锁。添加边之前从目标迭代检查可达性，即使并发新增的两条边没有共同端点，也不能共同成环。
+- 关系修改在读取图之前锁定源仓库。转移按仓库 ID 升序锁住两端，再分配目标编号并迁移条目。PostgreSQL 与 MySQL 锁定仓库行，SQLite 先取得写锁。添加边之前从目标迭代检查可达性，即使并发新增的两条边没有共同端点，也不能共同成环。
 - 更新以当前 Issue 的 `updated_at` 做条件写入。关系、审计和 `issue.updated` 事件同事务提交，提交后投递 webhook。相同设置及重复解除成功但不会重复写入事件。
 - 回归用例在 `crates/rg-http/tests/issue_relations_tests.rs`，默认使用临时 SQLite，可通过 `IRONFORGE_TEST_DATABASE_URL` 选择全新的 PostgreSQL 或 MySQL 测试库。
+
+## 历史编号与转移
+
+`issue_number_claims` 以 `(repo_id, number)` 保留历史编号。创建和转入在仓库锁内使用现存编号与保留编号的最大值加一。导入保留源编号，已用编号冲突时事务回滚。转移后按稳定 Issue ID 直接查到当前仓库与编号，只有目标仍可见才返回 308，不提供目标时返回 404。历史上绑定过多个对象的编号以 NULL 标记冲突，读写均返回 409（`ISSUE_NUMBER_AMBIGUOUS`）。不自动改写已有引用。参见[升级与审计](../operations.md)。

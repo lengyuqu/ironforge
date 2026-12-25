@@ -1132,3 +1132,230 @@ async fn concurrent_duplicate_add_is_settled_by_the_unique_index() {
     assert_eq!(retry["error"]["code"], "ITEM_ALREADY_EXISTS");
     let _ = StatusCode::CONFLICT;
 }
+
+#[tokio::test]
+async fn transfer_preserves_logical_project_items_and_reserves_every_hop() {
+    let (base, db) = spawn_test_app_on_env_db().await;
+    let name = format!("mov-{}", tag());
+    let (token, uid) = register_full(&base, &name, &format!("{name}@example.test")).await;
+    let a = create_repo(&base, &token, "src", false, None).await;
+    let b = create_repo(&base, &token, "dest", true, None).await;
+    let api = format!("{base}/api/v1");
+    let client = Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let issues = |repo: &str, n: i64| format!("{api}/repos/{name}/{repo}/issues/{n}");
+    let transfer = |from: &str, n: i64, to: &str| {
+        client
+            .post(format!("{}/transfer", issues(from, n)))
+            .bearer_auth(&token)
+            .json(&json!({"new_owner":name,"repo_name":to}))
+    };
+    let (id, _) = create_issue(&base, &token, &name, "src", "follow").await;
+    create_issue(&base, &token, &name, "dest", "other").await;
+    seed_pr(&db, a.id, uid, 1, "stay").await;
+    let project = create_project(&base, &token, "moves").await["id"]
+        .as_i64()
+        .unwrap();
+    let purl = format!("{api}/projects/{project}");
+    let item=check(client.post(format!("{purl}/items")).bearer_auth(&token).json(&json!({
+        "repo":format!("{name}/src"),"type":"issue","number":1,"note":"important","status":"in_progress"
+    })),201).await;
+    let iurl = format!("{purl}/items/{}", item["id"]);
+    let pr = check(
+        add_item(&base, &token, project, &format!("{name}/src"), "pr", 1).await,
+        201,
+    )
+    .await;
+    let limited = check(
+        client
+            .post(format!("{api}/users/tokens"))
+            .bearer_auth(&token)
+            .json(&json!({
+                "name":"source only","scopes":"repo:write","repos":[format!("{name}/src")]
+            })),
+        201,
+    )
+    .await;
+    let limited = limited["token"].as_str().unwrap();
+    check(
+        client
+            .post(format!("{}/transfer", issues("src", 1)))
+            .bearer_auth(limited)
+            .json(&json!({"new_owner":name,"repo_name":"dest"})),
+        403,
+    )
+    .await;
+    let closed = check(
+        client
+            .post(format!("{purl}/close"))
+            .bearer_auth(&token)
+            .json(&json!({"expected_version":1})),
+        200,
+    )
+    .await;
+    let moved = check(transfer("src", 1, "dest"), 200).await;
+    assert_eq!(moved["number"], 2);
+    assert_eq!(moved["id"], id);
+    let (_, fresh) = create_issue(&base, &token, &name, "src", "new issue").await;
+    assert_eq!(fresh, 2, "source URL must stay reserved");
+    let old = issues("src", 1);
+    for request in [client.get(&old), client.get(&old).bearer_auth(limited)] {
+        let hidden = request.send().await.unwrap();
+        assert_eq!(hidden.status(), 404);
+        assert!(!hidden.headers().contains_key("location"));
+    }
+    let get_old = || client.get(&old).bearer_auth(&token);
+    let redirect = get_old().send().await.unwrap();
+    assert_eq!(redirect.status(), 308);
+    assert_eq!(
+        redirect.headers()["location"],
+        format!("/api/v1/repos/{name}/dest/issues/2")
+    );
+    assert_eq!(redirect.headers()["cache-control"], "private, no-store");
+    let list = list_items(&base, limited, project, "").await;
+    assert_eq!(list["item_count"], 1);
+    assert_eq!(list["data"][0]["id"], pr["id"]);
+    let current = check(client.get(&iurl).bearer_auth(&token), 200).await;
+    assert_eq!(current["source_repo_id"], b.id);
+    assert_eq!(current["object_id"], id);
+    assert_eq!(current["status"], "in_progress");
+    assert_eq!(current["note"], "important");
+    assert_eq!(current["version"], 2);
+    check(
+        client
+            .post(format!("{purl}/reopen"))
+            .bearer_auth(&token)
+            .json(&json!({"expected_version":closed["version"]})),
+        200,
+    )
+    .await;
+    check(
+        add_item(&base, &token, project, &format!("{name}/dest"), "issue", 2).await,
+        409,
+    )
+    .await;
+    let change = |v| {
+        client
+            .patch(&iurl)
+            .bearer_auth(&token)
+            .json(&json!({"expected_version":v,"note":"updated","status":"done"}))
+    };
+    check(change(1), 409).await;
+    check(change(2), 200).await;
+    let returned = check(transfer("dest", 2, "src"), 200).await;
+    assert_eq!(returned["number"], 3);
+    for (r, n) in [("src", 1), ("dest", 2)] {
+        let resp = client
+            .get(issues(r, n))
+            .bearer_auth(&token)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 308);
+        assert_eq!(
+            resp.headers()["location"],
+            format!("/api/v1/repos/{name}/src/issues/3")
+        );
+    }
+    let after = check(client.get(&iurl).bearer_auth(&token), 200).await;
+    assert_eq!(after["version"], 4);
+    assert_eq!(after["note"], "updated");
+    assert_eq!(after["status"], "done");
+    assert_eq!(after["source_repo_id"], a.id);
+    assert_eq!(get_project(&base, &token, project).await["item_count"], 2);
+    assert_eq!(
+        create_issue(&base, &token, &name, "dest", "after return")
+            .await
+            .1,
+        3
+    );
+    // A stale PATCH must neither close the moved issue nor hit a new one.
+    check(
+        client
+            .patch(old)
+            .bearer_auth(&token)
+            .json(&json!({"state":"closed"})),
+        404,
+    )
+    .await;
+    for number in [2, 3] {
+        assert_eq!(
+            check(client.get(issues("src", number)).bearer_auth(&token), 200).await["state"],
+            "open"
+        );
+    }
+}
+
+#[tokio::test]
+async fn concurrent_create_and_opposite_transfers_share_one_number_allocator() {
+    let (base, _db) = spawn_test_app_on_env_db().await;
+    let name = format!("mx-{}", tag());
+    let (token, _) = register_full(&base, &name, &format!("{name}@example.test")).await;
+    for repo in ["one", "two"] {
+        create_repo(&base, &token, repo, true, None).await;
+        create_issue(&base, &token, &name, repo, "moving").await;
+    }
+    let client = Client::new();
+    let move_one = |a: &str, b: &str| {
+        client
+            .post(format!("{base}/api/v1/repos/{name}/{a}/issues/1/transfer"))
+            .bearer_auth(&token)
+            .json(&json!({"new_owner":name,"repo_name":b}))
+    };
+    let (ab, ba, c, d) = tokio::join!(
+        check(move_one("one", "two"), 200),
+        check(move_one("two", "one"), 200),
+        create_issue(&base, &token, &name, "one", "new"),
+        create_issue(&base, &token, &name, "two", "new")
+    );
+    for mut pair in [
+        [ab["number"].as_i64().unwrap(), d.1],
+        [ba["number"].as_i64().unwrap(), c.1],
+    ] {
+        pair.sort();
+        assert_eq!(pair, [2, 3]);
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_legacy_number_cannot_select_or_mutate_an_issue() {
+    use rg_db::entities::issue_number_claim as claim;
+    use rg_db::sea_orm::sea_query::Expr;
+    let (base, db) = spawn_test_app_on_env_db().await;
+    let name = format!("amb-{}", tag());
+    let (token, _) = register_full(&base, &name, &format!("{name}@example.test")).await;
+    let repo = create_repo(&base, &token, "src", true, None).await;
+    create_repo(&base, &token, "dst", true, None).await;
+    let (id, number) = create_issue(&base, &token, &name, "src", "untouched").await;
+    claim::Entity::update_many()
+        .filter(claim::Column::RepoId.eq(repo.id))
+        .filter(claim::Column::Number.eq(number))
+        .col_expr(claim::Column::IssueId, Expr::value(Option::<i64>::None))
+        .exec(&db)
+        .await
+        .unwrap();
+    let url = format!("{base}/api/v1/repos/{name}/src/issues/{number}");
+    let client = Client::new();
+    for req in [
+        client.get(&url),
+        client.patch(&url).json(&json!({"state":"closed"})),
+        client
+            .post(format!("{url}/transfer"))
+            .json(&json!({"new_owner":name,"repo_name":"dst"})),
+    ] {
+        let error = check(req.bearer_auth(&token), 409).await;
+        assert_eq!(error["error"]["code"], "ISSUE_NUMBER_AMBIGUOUS");
+    }
+    let issue = rg_db::ops::issue_ops::find_by_id(&db, id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(issue.repo_id, repo.id);
+    assert_eq!(issue.state, "open");
+    assert_eq!(
+        create_issue(&base, &token, &name, "src", "after").await.1,
+        number + 1
+    );
+}

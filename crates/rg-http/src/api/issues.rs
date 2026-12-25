@@ -568,10 +568,16 @@ pub async fn get_issue(
         Err(rg_core::error::CoreError::NotFound(message)) => {
             // A transferred issue keeps its old reference alive: redirect the
             // old repository/number to the issue's new location.
-            match transferred_issue_location(&state, repo_model.id, number).await {
+            match transferred_issue_location(&state, &headers, repo_model.id, number).await {
                 Ok(Some(location)) => (
                     StatusCode::PERMANENT_REDIRECT,
-                    [(axum::http::header::LOCATION, location)],
+                    [
+                        (axum::http::header::LOCATION, location),
+                        (
+                            axum::http::header::CACHE_CONTROL,
+                            "private, no-store".to_owned(),
+                        ),
+                    ],
                 )
                     .into_response(),
                 Ok(None) => AppError::not_found(message).into_response(),
@@ -582,8 +588,37 @@ pub async fn get_issue(
     }
 }
 
+// The middleware checked the source path, not this second repository.
+async fn token_allows_destination(
+    state: &AppState,
+    headers: &HeaderMap,
+    owner: &str,
+    name: &str,
+) -> rg_core::error::CoreResult<bool> {
+    let Some(claims) = extract_claims(headers, &state.jwt_secret) else {
+        return Ok(true);
+    };
+    let Some(tid) = claims.tid else {
+        return Ok(true);
+    };
+    let Some(token) = rg_db::ops::token_ops::find_by_id(&state.db, tid).await? else {
+        return Ok(false);
+    };
+    if token.user_id.to_string() != claims.sub
+        || token.expires_at.is_some_and(|t| t <= chrono::Utc::now())
+    {
+        return Ok(false);
+    }
+    use rg_core::auth::pat_scope::{parse_repo_allowlist, repo_in_allowlist};
+    Ok(token
+        .repo_allowlist
+        .as_deref()
+        .is_none_or(|raw| repo_in_allowlist(owner, name, &parse_repo_allowlist(raw))))
+}
+
 async fn transferred_issue_location(
     state: &AppState,
+    headers: &HeaderMap,
     from_repo_id: i64,
     from_number: i64,
 ) -> rg_core::error::CoreResult<Option<String>> {
@@ -596,6 +631,12 @@ async fn transferred_issue_location(
         return Ok(None);
     };
     let owner = rg_core::repo::service::repo_namespace(&state.db, &repo).await?;
+    let actor = super::auth::extract_user_id(headers, &state.jwt_secret);
+    if !token_allows_destination(state, headers, &owner, &repo.name).await?
+        || !rg_core::repo::service::can_read_repo(&state.db, &repo, actor).await?
+    {
+        return Ok(None);
+    }
     Ok(Some(format!(
         "/api/v1/repos/{owner}/{}/issues/{}",
         repo.name, target.to_number
@@ -1711,6 +1752,14 @@ pub async fn transfer_issue(
     };
     if target_repo.id == source_repo.id {
         return AppError::bad_request("source and target repository are the same").into_response();
+    }
+    match token_allows_destination(&state, &headers, new_owner, &target_repo.name).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return AppError::forbidden("token does not allow the target repository")
+                .into_response()
+        }
+        Err(e) => return AppError::from(e).into_response(),
     }
     match rg_core::repo::service::can_write_repo(&state.db, &target_repo, Some(user_id)).await {
         Ok(true) => {}

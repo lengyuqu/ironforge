@@ -125,6 +125,7 @@ mod m20261224_000002_pr_workflow;
 mod m20261224_120001_create_projects;
 pub mod m20261224_140001_add_release_latest_marker;
 pub mod m20261224_140002_create_release_attestations;
+pub mod m20261225_000001_issue_transfer_identity;
 
 use sea_orm_migration::prelude::*;
 
@@ -263,6 +264,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261224_120001_create_projects::Migration),
             Box::new(m20261224_140001_add_release_latest_marker::Migration),
             Box::new(m20261224_140002_create_release_attestations::Migration),
+            Box::new(m20261225_000001_issue_transfer_identity::Migration),
         ]
     }
 }

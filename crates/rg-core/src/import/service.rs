@@ -1462,8 +1462,8 @@ async fn import_github_issue(
 
     // A failed child write must leave no parent row that would prevent an
     // idempotent retry of this source number.
-    let txn = db.begin().await?;
-    let saved = issue_ops::create(&txn, model).await?;
+    let txn = crate::issue::relations::begin_graph_write(db, repo_id).await?;
+    let saved = issue_ops::insert_claimed(&txn, model).await?;
 
     // Import comments
     for comment in comments {
@@ -2738,7 +2738,9 @@ async fn import_gitlab_issue(
         original_number: Set(None),
     };
 
-    let saved = issue_ops::create(db, model).await?;
+    let txn = crate::issue::relations::begin_graph_write(db, repo_id).await?;
+    let saved = issue_ops::insert_claimed(&txn, model).await?;
+    txn.commit().await?;
 
     // Import notes (skip system notes)
     for note in notes {

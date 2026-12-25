@@ -30,7 +30,8 @@ pub async fn create_issue(
         ensure_milestone_in_repo(db, repo_id, mid).await?;
     }
 
-    let number = issue_ops::next_number(db, repo_id).await?;
+    let txn = super::relations::begin_graph_write(db, repo_id).await?;
+    let number = issue_ops::next_number(&txn, repo_id).await?;
     let labels_json = labels
         .as_ref()
         .map(|l| serde_json::to_string(l).unwrap_or_else(|_| "[]".into()));
@@ -57,9 +58,7 @@ pub async fn create_issue(
     };
 
     // FTS sync is handled by database triggers created in the migration chain.
-    let (txn, issue) = rg_db::insert_in_transaction(db, model)
-        .await
-        .context("db: create issue")?;
+    let issue = issue_ops::insert_claimed(&txn, model).await?;
 
     // Trigger issue.opened webhook. The event is written on the **same**
     // transaction as the issue (#15, step 1), so the two commit or roll back
