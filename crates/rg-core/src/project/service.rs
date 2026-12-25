@@ -15,6 +15,7 @@
 //! reuse (a new repository row with the same name), and revoked access hide
 //! the item, its title and its contribution to every count.
 
+use sea_orm::{ConnectionTrait, DatabaseBackend, QuerySelect};
 use std::collections::HashMap;
 
 use chrono::Utc;
@@ -580,7 +581,8 @@ pub async fn add_item(
     let (object_id, object_number, object_title, object_state) = match object_type.as_str() {
         "issue" => {
             let issue = issue_ops::find_by_repo_and_number(db, repo.id, number)
-                .await?
+                .await
+                .map_err(crate::error::CoreError::from)?
                 .filter(|issue| issue.deleted_at.is_none())
                 .ok_or_else(|| {
                     ProjectError::NotFound(format!(
@@ -617,6 +619,22 @@ pub async fn add_item(
         ..Default::default()
     };
     let tx = begin_item_write(db, &project).await?;
+    if object_type == "issue" {
+        // A transfer can commit between the initial lookup and this write.
+        // Lock its row until commit, or use the writer lock already held on SQLite.
+        let mut query = issue::Entity::find_by_id(object_id)
+            .filter(issue::Column::RepoId.eq(repo.id))
+            .filter(issue::Column::Number.eq(number))
+            .filter(issue::Column::DeletedAt.is_null());
+        if tx.get_database_backend() != DatabaseBackend::Sqlite {
+            query = query.lock_shared();
+        }
+        if query.one(&tx).await?.is_none() {
+            return Err(ProjectError::NotFound(
+                "issue moved or no longer visible".into(),
+            ));
+        }
+    }
     let item = match project_ops::create_item(&tx, model).await {
         Ok(item) => item,
         Err(error) => {

@@ -15,6 +15,8 @@ use rg_db::entities::{
 };
 
 use super::service::get_issue;
+use rg_db::entities::project_item;
+use rg_db::ops::issue_ops;
 
 /// Outcome of a successful issue transfer.
 #[derive(Debug, Clone)]
@@ -218,15 +220,22 @@ pub async fn transfer_issue(
         ));
     }
 
-    let txn = super::relations::begin_graph_write(db, source.id).await?;
-    let existing = issue::Entity::find()
-        .filter(issue::Column::RepoId.eq(source.id))
-        .filter(issue::Column::Number.eq(number))
-        .filter(issue::Column::DeletedAt.is_null())
-        .one(&txn)
-        .await
-        .context("db: find issue for transfer")?
+    // Always lock both repositories in the same order, including for
+    // simultaneous A -> B and B -> A moves. Do this before any blob I/O.
+    let txn = super::relations::begin_graph_write(db, source.id.min(target.id)).await?;
+    super::relations::lock_repository(&txn, source.id.max(target.id)).await?;
+    let existing = issue_ops::find_by_repo_and_number(&txn, source.id, number)
+        .await?
+        .filter(|i| i.deleted_at.is_none())
         .ok_or_else(|| CoreError::not_found("issue not found"))?;
+    let new_number = issue_ops::next_number(&txn, target.id).await?;
+    // Retain the source URL even for a row inserted outside the usual paths.
+    if issue_ops::number_owner(&txn, source.id, number)
+        .await?
+        .is_none()
+    {
+        issue_ops::claim_number(&txn, &existing).await?;
+    }
 
     // Associations that cannot cross repositories.
     if super::relations::has_links(&txn, &existing).await? {
@@ -413,15 +422,6 @@ pub async fn transfer_issue(
         moved_blobs.push((row, old_key.to_string(), new_key.to_string()));
     }
 
-    // Allocate the next number in the target repository.
-    let new_number = issue::Entity::find()
-        .filter(issue::Column::RepoId.eq(target.id))
-        .order_by_desc(issue::Column::Number)
-        .one(&txn)
-        .await
-        .context("db: read target issue number")?
-        .map_or(1, |row| row.number + 1);
-
     let now = Utc::now();
     let mut active: issue::ActiveModel = existing.clone().into();
     active.repo_id = sea_orm::Set(target.id);
@@ -475,6 +475,22 @@ pub async fn transfer_issue(
                 .await
                 .context("db: move attachment ownership")?;
         }
+        issue_ops::claim_number(&txn, &updated).await?;
+        // Rebinding is part of transfer, not an edit of the owner's project.
+        // Keep private notes, status and identity, even for closed projects.
+        use sea_orm::{sea_query::Expr, ExprTrait};
+        project_item::Entity::update_many()
+            .filter(project_item::Column::ObjectType.eq("issue"))
+            .filter(project_item::Column::ObjectId.eq(updated.id))
+            .col_expr(project_item::Column::SourceRepoId, Expr::value(target.id))
+            .col_expr(
+                project_item::Column::Version,
+                Expr::col(project_item::Column::Version).add(1),
+            )
+            .col_expr(project_item::Column::UpdatedAt, Expr::value(now))
+            .exec(&txn)
+            .await
+            .context("db: rebind project issue after transfer")?;
         issue_transfer::ActiveModel {
             id: sea_orm::NotSet,
             issue_id: sea_orm::Set(updated.id),
@@ -527,22 +543,38 @@ pub struct IssueTransferTarget {
     pub to_number: i64,
 }
 
-/// Resolve the latest transfer for a source `(repo_id, number)`.
+/// Resolve an old reference directly to the current live location. Never
+/// follow a chain of mutable coordinates or redirect a number to itself.
 pub async fn find_transfer_target(
     db: &sea_orm::DatabaseConnection,
     from_repo_id: i64,
     from_number: i64,
 ) -> CoreResult<Option<IssueTransferTarget>> {
-    let row = issue_transfer::Entity::find()
-        .filter(issue_transfer::Column::FromRepoId.eq(from_repo_id))
-        .filter(issue_transfer::Column::FromNumber.eq(from_number))
-        .order_by_desc(issue_transfer::Column::Id)
-        .one(db)
-        .await
-        .context("db: find issue transfer")?;
-    Ok(row.map(|row| IssueTransferTarget {
-        to_repo_id: row.to_repo_id,
-        to_number: row.to_number,
+    let Some(id) = issue_ops::number_owner(db, from_repo_id, from_number).await? else {
+        return Ok(None);
+    };
+    let Some(row) = issue_ops::find_by_id(db, id)
+        .await?
+        .filter(|row| row.deleted_at.is_none())
+    else {
+        return Ok(None);
+    };
+    if (row.repo_id, row.number) == (from_repo_id, from_number) {
+        return Ok(None);
+    }
+    if issue_ops::number_owner(db, row.repo_id, row.number)
+        .await?
+        .is_some_and(|other| other != id)
+    {
+        return Err(CoreError::coded(
+            409,
+            "ISSUE_NUMBER_AMBIGUOUS",
+            "ambiguous destination issue number",
+        ));
+    }
+    Ok(Some(IssueTransferTarget {
+        to_repo_id: row.repo_id,
+        to_number: row.number,
     }))
 }
 

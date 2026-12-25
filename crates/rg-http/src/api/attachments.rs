@@ -596,7 +596,7 @@ async fn resolve(
             let issue =
                 rg_db::ops::issue_ops::find_by_repo_and_number(&state.db, repo.id, target_id)
                     .await
-                    .map_err(AppError::internal)?
+                    .map_err(rg_core::error::CoreError::from)?
                     .ok_or_else(|| AppError::not_found("issue not found"))?;
             ResolvedTarget {
                 target: AttachmentTarget::Issue(issue.id),

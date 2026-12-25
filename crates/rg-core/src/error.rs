@@ -114,6 +114,9 @@ impl CoreError {
 // to migrate services to `CoreResult` one at a time.
 impl From<anyhow::Error> for CoreError {
     fn from(e: anyhow::Error) -> Self {
+        if e.is::<rg_db::ops::issue_ops::AmbiguousIssueNumber>() {
+            return Self::coded(409, "ISSUE_NUMBER_AMBIGUOUS", e.to_string());
+        }
         match e.downcast::<CoreError>() {
             Ok(core) => core,
             Err(other) => CoreError::Internal(other),

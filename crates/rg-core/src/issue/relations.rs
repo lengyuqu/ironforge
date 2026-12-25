@@ -62,7 +62,7 @@ pub(super) async fn lock_repository(tx: &DatabaseTransaction, repo: i64) -> Core
 /// Acquire the graph lock before any reads, database changes or attachment
 /// copies. A deferred SQLite transaction can return BUSY even with a busy
 /// timeout. Start a fresh transaction after contention so we see the winner.
-pub(super) async fn begin_graph_write(
+pub(crate) async fn begin_graph_write(
     db: &DatabaseConnection,
     repo: i64,
 ) -> CoreResult<DatabaseTransaction> {

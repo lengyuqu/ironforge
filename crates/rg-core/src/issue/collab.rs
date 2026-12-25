@@ -5,8 +5,8 @@ use std::collections::{BTreeSet, HashMap};
 
 use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::{
-    ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    EntityTrait, QueryFilter, QueryOrder, Set, TransactionTrait,
+    ColumnTrait, DatabaseBackend, DatabaseConnection, EntityTrait, QueryFilter, Set,
+    TransactionTrait,
 };
 
 use crate::error::{CoreError, CoreResult};
@@ -161,15 +161,6 @@ pub async fn create_issue_with_assignees(
     .await
 }
 
-async fn next_issue_number<C: ConnectionTrait>(db: &C, repo_id: i64) -> CoreResult<i64> {
-    let max = issue::Entity::find()
-        .filter(issue::Column::RepoId.eq(repo_id))
-        .order_by_desc(issue::Column::Number)
-        .one(db)
-        .await?;
-    Ok(max.map(|row| row.number + 1).unwrap_or(1))
-}
-
 async fn touch_issue_versions(
     tx: &sea_orm::DatabaseTransaction,
     backend: DatabaseBackend,
@@ -282,7 +273,7 @@ pub async fn create_issue_with_relations(
             }
         }
         let created = async {
-            let number = next_issue_number(&txn, repo_id).await?;
+            let number = issue_ops::next_number(&txn, repo_id).await?;
             let model = issue::ActiveModel {
                 id: sea_orm::NotSet,
                 repo_id: Set(repo_id),
@@ -303,7 +294,7 @@ pub async fn create_issue_with_relations(
                 original_repo_id: Set(None),
                 original_number: Set(None),
             };
-            let issue = model.insert(&txn).await?;
+            let issue = issue_ops::insert_claimed(&txn, model).await?;
             if labels.is_some() && !label_ids.is_empty() {
                 issue_label_ops::set_labels_in(&txn, issue.id, &label_ids).await?;
             }

@@ -1,8 +1,8 @@
 //! Project item entity — maps to the `project_items` table.
 //!
-//! An item's stable identity is `(project_id, source_repo_id, object_type,
+//! An item's stable identity is `(project_id, object_type,
 //! object_id)`. `object_type` is `issue` or `pr`; `object_id` is the database
-//! id of that issue or pull request, never its mutable per-repository number.
+//! id of that issue or pull request. The repository follows issue transfers.
 
 use sea_orm::entity::prelude::*;
 use serde::{Deserialize, Serialize};

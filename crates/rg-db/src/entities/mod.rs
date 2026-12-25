@@ -58,6 +58,7 @@ pub mod issue_branch;
 pub mod issue_comment;
 pub mod issue_dependency;
 pub mod issue_label;
+pub mod issue_number_claim;
 pub mod issue_relation;
 pub mod issue_transfer;
 pub mod label;
