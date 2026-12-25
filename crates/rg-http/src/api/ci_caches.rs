@@ -42,7 +42,15 @@ pub struct CacheEntryResponse {
 pub struct CacheInventoryResponse {
     pub inventory_version: u8,
     pub repo_id: i64,
-    pub entries: Vec<CacheEntryResponse>,
+    pub entries: Vec<CacheInventoryEntry>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CacheInventoryEntry {
+    #[serde(flatten)]
+    pub entry: CacheEntryResponse,
+    /// Null denotes unknown history, otherwise every observed ref.
+    pub refs: Option<Vec<String>>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -56,6 +64,8 @@ pub enum CacheListResponse {
 pub struct CacheListQuery {
     #[serde(default)]
     inventory: bool,
+    #[serde(rename = "ref")]
+    reference: Option<String>,
 }
 
 pub(crate) fn cache_root(state: &AppState) -> PathBuf {
@@ -139,17 +149,23 @@ pub async fn list(
     if query.inventory {
         // Do not reconcile or silently omit rows: deletion validates every
         // archive path independently and reports failures to the caller.
-        let inventory: Vec<_> = entries
-            .into_iter()
-            .map(|entry| {
-                let size = entry.size;
-                response(entry, size)
-            })
-            .collect();
+        let mut inventory = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let refs = match ci_retention_ops::cache_refs(&state.db, entry.id).await {
+                Ok(refs) if !refs.is_empty() && !refs.iter().any(String::is_empty) => Some(refs),
+                Ok(_) => None,
+                Err(error) => return AppError::internal(error).into_response(),
+            };
+            let size = entry.size;
+            inventory.push(CacheInventoryEntry {
+                entry: response(entry, size),
+                refs,
+            });
+        }
         return (
             StatusCode::OK,
             Json(CacheInventoryResponse {
-                inventory_version: 1,
+                inventory_version: 2,
                 repo_id: repo.id,
                 entries: inventory,
             }),
@@ -237,6 +253,43 @@ pub async fn delete(
     Path((owner, name, cache_id)): Path<(String, String, i64)>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
+    delete_impl(state, owner, name, cache_id, headers, None).await
+}
+
+#[utoipa::path(
+    delete,
+    path = "/repos/{owner}/{name}/actions/caches/{cache_id}/ref-exclusive",
+    tag = "CI/CD",
+    params(("owner" = String, Path), ("name" = String, Path), ("cache_id" = i64, Path), ("ref" = String, Query)),
+    responses((status = 204), (status = 400), (status = 401), (status = 403), (status = 404), (status = 409)),
+)]
+pub async fn delete_exclusive(
+    State(state): State<AppState>,
+    Path((owner, name, cache_id)): Path<(String, String, i64)>,
+    Query(query): Query<CacheListQuery>,
+    headers: HeaderMap,
+) -> impl IntoResponse {
+    let Some(reference) = query.reference else {
+        return AppError::bad_request("ref is required").into_response();
+    };
+    if !(reference.starts_with("refs/heads/") || reference.starts_with("refs/tags/"))
+        || reference.ends_with('/')
+        || reference.len() > 255
+    {
+        return AppError::bad_request("a fully qualified branch or tag ref is required")
+            .into_response();
+    }
+    delete_impl(state, owner, name, cache_id, headers, Some(reference)).await
+}
+
+async fn delete_impl(
+    state: AppState,
+    owner: String,
+    name: String,
+    cache_id: i64,
+    headers: HeaderMap,
+    reference: Option<String>,
+) -> axum::response::Response {
     let (repo, _) = match require_admin(&state, &headers, &owner, &name).await {
         Ok(value) => value,
         Err(error) => return error.into_response(),
@@ -252,6 +305,16 @@ pub async fn delete(
         Ok(_) => return AppError::not_found("cache entry not found").into_response(),
         Err(error) => return AppError::internal(error).into_response(),
     };
+    if let Some(reference) = reference.as_deref() {
+        let refs = match ci_retention_ops::cache_refs(&state.db, cache_id).await {
+            Ok(refs) => refs,
+            Err(error) => return AppError::internal(error).into_response(),
+        };
+        if refs.len() != 1 || refs[0] != reference {
+            return AppError::conflict("cache ref ownership changed, is shared, or is unknown")
+                .into_response();
+        }
+    }
     if let Err(error) = remove_entry_archive(&state, repo.id, &current).await {
         tracing::error!(cache_id, %error, "refused to delete cache entry");
         return AppError::internal(error).into_response();

@@ -13,6 +13,7 @@ pub mod board;
 pub mod board_card;
 pub mod board_column;
 pub mod ci_cache_entry;
+pub mod ci_cache_entry_ref;
 pub mod ci_environment;
 pub mod ci_environment_approval;
 pub mod ci_retention_policy;

@@ -429,6 +429,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/actions/variables/{variable_name}"),
     repo("/repos/{owner}/{name}/actions/caches"),
     repo("/repos/{owner}/{name}/actions/caches/{cache_id}"),
+    repo("/repos/{owner}/{name}/actions/caches/{cache_id}/ref-exclusive"),
     repo("/repos/{owner}/{name}/archive/{archive}"),
     repo("/repos/{owner}/{name}/branches/protection").idem(),
     repo("/repos/{owner}/{name}/branches/protection/{id}").idem(),

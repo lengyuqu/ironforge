@@ -439,6 +439,7 @@ pub struct PaginatedRepoResponse {
         crate::api::ci_variables::delete,
         crate::api::ci_caches::list,
         crate::api::ci_caches::delete,
+        crate::api::ci_caches::delete_exclusive,
         // Collaborators
         crate::api::collaborators::list_collaborators,
         crate::api::collaborators::add_collaborator,
@@ -720,6 +721,7 @@ pub struct PaginatedRepoResponse {
             crate::api::ci_variables::VariableResponse,
             crate::api::ci_caches::CacheEntryResponse,
             crate::api::ci_caches::CacheInventoryResponse,
+            crate::api::ci_caches::CacheInventoryEntry,
             crate::api::ci_caches::CacheListResponse,
             crate::api::ci_retention::RetentionPreviewResponse,
             crate::api::ci_retention::ExpiredArtifactPreview,

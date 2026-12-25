@@ -1589,6 +1589,10 @@ fn build_routes(
             "/repos/{owner}/{name}/actions/caches/{cache_id}",
             axum::routing::delete(api::ci_caches::delete),
         )
+        .route(
+            "/repos/{owner}/{name}/actions/caches/{cache_id}/ref-exclusive",
+            axum::routing::delete(api::ci_caches::delete_exclusive),
+        )
         // Repository archive download
         .route(
             "/repos/{owner}/{name}/archive/{archive}",
