@@ -127,6 +127,7 @@ pub mod m20261224_140001_add_release_latest_marker;
 pub mod m20261224_140002_create_release_attestations;
 pub mod m20261225_000001_issue_transfer_identity;
 pub mod m20261225_180001_create_ci_cache_refs;
+pub mod m20261225_190001_repo_event_retention_generation;
 
 use sea_orm_migration::prelude::*;
 
@@ -267,6 +268,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261224_140002_create_release_attestations::Migration),
             Box::new(m20261225_000001_issue_transfer_identity::Migration),
             Box::new(m20261225_180001_create_ci_cache_refs::Migration),
+            Box::new(m20261225_190001_repo_event_retention_generation::Migration),
         ]
     }
 }

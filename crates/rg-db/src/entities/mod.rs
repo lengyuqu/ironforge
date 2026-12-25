@@ -103,6 +103,7 @@ pub mod release_attestation;
 pub mod remote_credential;
 pub mod repo_collaborator;
 pub mod repo_event;
+pub mod repo_event_retention_state;
 pub mod repo_star;
 pub mod repo_watch;
 pub mod repository;
