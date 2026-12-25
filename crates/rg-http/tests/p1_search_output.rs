@@ -393,6 +393,7 @@ async fn search_pr_conditions_use_real_pr_data() {
     )
     .await;
     assert_eq!(historical["total"], 2, "{historical}");
+    let decision_time = Utc::now();
     pr_review::ActiveModel {
         id: sea_orm::NotSet,
         pr_id: Set(pr_body_mention),
@@ -401,7 +402,7 @@ async fn search_pr_conditions_use_real_pr_data() {
         action: Set("approve".to_string()),
         body: Set(None),
         commit_id: Set(Some("sha-1".to_string())),
-        created_at: Set(Utc::now()),
+        created_at: Set(decision_time),
     }
     .insert(&db)
     .await
@@ -414,7 +415,7 @@ async fn search_pr_conditions_use_real_pr_data() {
         action: Set("request_changes".to_string()),
         body: Set(None),
         commit_id: Set(Some("sha-1".to_string())),
-        created_at: Set(Utc::now()),
+        created_at: Set(decision_time),
     }
     .insert(&db)
     .await
