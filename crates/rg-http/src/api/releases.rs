@@ -63,7 +63,16 @@ pub struct UpdateReleaseRequest {
     pub is_latest: Option<bool>,
 }
 
-/// GET /api/v1/repos/:owner/:name/releases
+#[derive(serde::Serialize)]
+struct ReleasePage {
+    #[serde(flatten)]
+    page: PaginatedResponse<rg_db::entities::release::Model>,
+    effective_latest_id: Option<i64>,
+}
+
+/// List releases. The response includes effective_latest_id across all pages,
+/// or null if no published stable release exists. Each row's is_latest flag
+/// records explicit selection only.
 #[utoipa::path(
     get,
     path = "/repos/{owner}/{name}/releases",
@@ -92,10 +101,20 @@ pub async fn list_releases(
         Err(e) => return e.into_response(),
     };
 
+    let effective_latest_id =
+        match rg_db::ops::release_ops::effective_latest_id(&state.db, repo.id).await {
+            Ok(id) => id,
+            Err(error) => {
+                return AppError::from(rg_core::error::CoreError::from(error)).into_response()
+            }
+        };
     match rg_core::release::service::list_releases(&state.db, repo.id, offset, limit).await {
         Ok((releases, total)) => (
             StatusCode::OK,
-            Json(PaginatedResponse::new(releases, &pagination, total as u64)),
+            Json(ReleasePage {
+                page: PaginatedResponse::new(releases, &pagination, total as u64),
+                effective_latest_id,
+            }),
         )
             .into_response(),
         Err(e) => AppError::from(e).into_response(),

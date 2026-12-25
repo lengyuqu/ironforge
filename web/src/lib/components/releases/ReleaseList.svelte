@@ -12,6 +12,7 @@
     owner: string;
     repo: string;
     releases: Release[];
+    effectiveLatestId?: number | null;
     assets: Record<number, ReleaseAsset[]>;
     currentPage: number;
     totalPages: number;
@@ -19,9 +20,18 @@
     onPageChange: (page: number) => void;
   }
 
-  let { owner, repo, releases, assets, currentPage, totalPages, onReload, onPageChange }: Props =
+  let { owner, repo, releases, effectiveLatestId, assets, currentPage, totalPages, onReload, onPageChange }: Props =
     $props();
-  let latestStable = $derived(currentPage === 1 ? releases.find((release) => !release.is_draft && !release.is_prerelease) : undefined);
+  let latestId = $derived.by(() => {
+    if (effectiveLatestId !== undefined) return effectiveLatestId;
+    // Older servers have no page-level selection. A partial list cannot
+    // establish which stable release wins if explicit selection is possible.
+    const stable = releases.filter((release) => !release.is_draft && !release.is_prerelease);
+    const pinned = stable.find((release) => release.is_latest);
+    if (pinned) return pinned.id;
+    if (totalPages > 1 && releases.some((release) => release.is_latest !== undefined)) return null;
+    return currentPage === 1 ? stable[0]?.id : null;
+  });
 </script>
 
 <div class="release-list">
@@ -31,7 +41,7 @@
       {repo}
       release={release}
       assets={assets[release.id] || []}
-      isLatest={release.id === latestStable?.id}
+      isLatest={!release.is_draft && !release.is_prerelease && release.id === latestId}
       onChanged={onReload}
     />
   {/each}
