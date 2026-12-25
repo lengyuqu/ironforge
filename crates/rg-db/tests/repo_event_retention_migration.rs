@@ -97,6 +97,10 @@ async fn generation_survives_upgrade_rollback_restart_and_concurrent_deletes() {
         2
     );
     assert_eq!(
+        repo_event_ops::retention_state(&db, repo.id).await.unwrap(),
+        (2, one.max(two))
+    );
+    assert_eq!(
         repo_event_ops::retention_generation(&db, other_repo.id)
             .await
             .unwrap(),
@@ -171,6 +175,10 @@ async fn generation_survives_upgrade_rollback_restart_and_concurrent_deletes() {
                 .await
                 .unwrap(),
             3
+        );
+        assert_eq!(
+            repo_event_ops::retention_state(&db, repo.id).await.unwrap(),
+            (3, restored_event)
         );
         db.close().await.unwrap();
     }

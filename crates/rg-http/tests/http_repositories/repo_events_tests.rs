@@ -151,6 +151,8 @@ async fn the_type_filter_only_returns_those_events() {
         "?since=-1",
         "?since=0&generation=-1",
         "?generation=0",
+        "?since=0&generation=0",
+        "?since=0&deleted_through=0",
         &format!(
             "?since=0&types={}",
             (0..21)
@@ -254,7 +256,10 @@ async fn expired_events_are_deleted_and_a_large_payload_is_kept_as_a_stub() {
     .unwrap();
     assert_eq!(deleted, 1);
     let (_, after_cleanup) = f
-        .events(&f.jwt, &format!("?since=0&generation={generation}"))
+        .events(
+            &f.jwt,
+            &format!("?since=0&generation={generation}&deleted_through=0"),
+        )
         .await;
     assert_eq!(after_cleanup["cursor_expired"], true);
     let left = rg_db::entities::repo_event::Entity::find()
@@ -299,10 +304,14 @@ async fn retention_generation_distinguishes_first_event_from_a_deleted_gap() {
     let (_, start) = f.events(&f.jwt, "").await;
     let cursor = start["next_cursor"].as_i64().unwrap();
     let generation = start["retention_generation"].as_i64().unwrap();
+    let watermark = start["retention_deleted_through_id"].as_i64().unwrap();
     assert_eq!(start["cursor_expired"], false);
     f.open_issue("first event").await;
     let (_, first) = f
-        .events(&f.jwt, &format!("?since={cursor}&generation={generation}"))
+        .events(
+            &f.jwt,
+            &format!("?since={cursor}&generation={generation}&deleted_through={watermark}"),
+        )
         .await;
     assert_eq!(first["cursor_expired"], false, "{first}");
     let id = first["events"][0]["id"].as_i64().unwrap();
@@ -311,8 +320,64 @@ async fn retention_generation_distinguishes_first_event_from_a_deleted_gap() {
         .await
         .unwrap();
     let (_, after) = f
-        .events(&f.jwt, &format!("?since={cursor}&generation={generation}"))
+        .events(
+            &f.jwt,
+            &format!("?since={cursor}&generation={generation}&deleted_through={watermark}"),
+        )
         .await;
     assert_eq!(after["cursor_expired"], true, "{after}");
     assert!(after["retention_generation"].as_i64().unwrap() > generation);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deletion_of_consumed_events_advances_watermark_without_stopping() {
+    use rg_db::sea_orm::EntityTrait;
+    let (base, db) = spawn_test_app_on_env_db().await;
+    let f = Fixture::on(base, "events_consumed", true).await;
+    let (_, start) = f.events(&f.jwt, "").await;
+    let cursor = start["next_cursor"].as_i64().unwrap();
+    let generation = start["retention_generation"].as_i64().unwrap();
+    let watermark = start["retention_deleted_through_id"].as_i64().unwrap();
+    f.open_issue("consumed").await;
+    let (_, first) = f
+        .events(
+            &f.jwt,
+            &format!("?since={cursor}&generation={generation}&deleted_through={watermark}"),
+        )
+        .await;
+    let id = first["events"][0]["id"].as_i64().unwrap();
+    rg_db::entities::repo_event::Entity::delete_by_id(id)
+        .exec(&db)
+        .await
+        .unwrap();
+    let (_, safe) = f
+        .events(
+            &f.jwt,
+            &format!("?since={id}&generation={generation}&deleted_through={watermark}"),
+        )
+        .await;
+    assert_eq!(safe["cursor_expired"], false, "{safe}");
+    assert_eq!(safe["retention_deleted_through_id"], id);
+    let (_, fresh) = f.events(&f.jwt, "").await;
+    assert!(fresh["next_cursor"].as_i64().unwrap() >= id);
+    let newer_generation = safe["retention_generation"].as_i64().unwrap();
+    f.open_issue("unconsumed").await;
+    let (_, next) = f
+        .events(
+            &f.jwt,
+            &format!("?since={id}&generation={newer_generation}&deleted_through={id}"),
+        )
+        .await;
+    let next_id = next["events"][0]["id"].as_i64().unwrap();
+    rg_db::entities::repo_event::Entity::delete_by_id(next_id)
+        .exec(&db)
+        .await
+        .unwrap();
+    let (_, lost) = f
+        .events(
+            &f.jwt,
+            &format!("?since={id}&generation={newer_generation}&deleted_through={id}"),
+        )
+        .await;
+    assert_eq!(lost["cursor_expired"], true, "{lost}");
 }

@@ -191,11 +191,19 @@ pub async fn delete_older_than(
         .rows_affected)
 }
 
-/// Zero when this repository has never had a deletion since migration.
-pub async fn retention_generation(db: &DatabaseConnection, repo_id: i64) -> Result<i64, DbErr> {
+/// Zero values when this repository has never had a deletion since migration.
+pub async fn retention_state(db: &DatabaseConnection, repo_id: i64) -> Result<(i64, i64), DbErr> {
     use crate::entities::repo_event_retention_state;
-    Ok(repo_event_retention_state::Entity::find_by_id(repo_id)
+    let state = repo_event_retention_state::Entity::find_by_id(repo_id)
         .one(db)
         .await?
-        .map_or(0, |row| row.generation))
+        .map_or((0, 0), |row| (row.generation, row.deleted_through_id));
+    if state.0 < 0 || state.1 < 0 {
+        return Err(DbErr::Custom("invalid event retention state".into()));
+    }
+    Ok(state)
+}
+
+pub async fn retention_generation(db: &DatabaseConnection, repo_id: i64) -> Result<i64, DbErr> {
+    Ok(retention_state(db, repo_id).await?.0)
 }
