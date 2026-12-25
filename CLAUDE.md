@@ -1,7 +1,7 @@
 # IronForge — AI 协作上下文
 
 > 所有 AI 工具的统一深度入口。**当前状态以本文件与 `docs/design/` 为准**；实现细节以代码为准。
-> 状态：维护中 ｜ 最后更新：2026-12-23（0.7.0）｜ 来源：仓库代码 / 运行结果
+> 状态：维护中 ｜ 最后更新：2026-12-25（0.8.0）｜ 来源：仓库代码 / 运行结果
 
 ---
 
@@ -73,7 +73,7 @@ cargo test -p <crate>      # 单 crate
 
 ---
 
-## 当前实现（0.7.0）
+## 当前实现（0.8.0）
 
 | 领域 | 模块 | 说明 |
 |---|---|---|
@@ -85,6 +85,8 @@ cargo test -p <crate>      # 单 crate
 | CI | `rg-ci` + `rg-runner` + `rg-ci-isolation` | 工作流发现与手动触发、Pipeline、Docker/外部 Runner、运行时条件与输出、取消和重试、composite action、缓存/矩阵/环境/OIDC/保留、容器加固 |
 | 前端 | `web/` | Svelte 5 + SvelteKit 3 SPA，中英双语（key 一致性由 `scripts/i18n-key-check.mjs` 校验） |
 | MCP | `rg-mcp` | Tools + Resources，stdio 与 streamable HTTP |
+
+跨仓项目使用稳定对象 ID，并按当前权限过滤条目与计数。发布列表以 `effective_latest_id` 标识实际默认版本，`is_latest` 仅表示显式指定。
 
 细节见 [ARCHITECTURE.md](ARCHITECTURE.md) 与 `docs/design/`。
 
