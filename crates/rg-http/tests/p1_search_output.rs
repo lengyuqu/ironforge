@@ -520,7 +520,7 @@ async fn scoped_git_search_rechecks_access_after_waiting_for_lifecycle_guard() {
 async fn scoped_search_lock_timeout_returns_no_repository_data() {
     let (base, _db) = spawn_test_app_on_env_db().await;
     let suffix = suffix("locktimeout");
-    let owner = format!("timeout-owner-{suffix}");
+    let owner = format!("to-{suffix}");
     let (token, _) = register_full(&base, &owner, &format!("{owner}@example.com")).await;
     let repo = format!("timeout-private-{suffix}");
     create_org_repo(&base, &token, &owner, &repo, None, true).await;
