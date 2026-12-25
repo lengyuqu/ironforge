@@ -276,6 +276,10 @@ async fn commit_search_walks_an_explicit_ref() {
         "walking from the first commit sees only it"
     );
     assert_eq!(messages(&body), vec!["needle 0"]);
+    let (status, path_page) = get(&env, &format!("/api/v1/repos/commit_owner/commit-ref/search/commits?q=needle&ref={oldest}&path=src/m0.txt&bounded=true")).await;
+    assert_eq!(status, 200, "{path_page}");
+    assert_eq!(path_page["commit_sha"], oldest);
+    assert_eq!(messages(&path_page), vec!["needle 0"]);
 
     let (status, _) = get(
         &env,

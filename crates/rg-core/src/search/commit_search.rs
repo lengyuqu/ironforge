@@ -71,6 +71,9 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
         .rev_parse_single(commit_spec.as_str())
         .map_err(|error| CoreError::not_found(format!("unknown ref '{}': {error}", query.git_ref)))?
         .detach();
+    // The branch or tag can move while a path-filtered walk starts. Resolve
+    // once and pass the immutable commit to the separate history helper.
+    let tip_sha = tip.to_string();
 
     // A path filter walks history with git's simplification rules; the whole
     // walk stays in gix so it matches `git log -- <path>`.
@@ -79,7 +82,7 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
             if let Some(max_examined) = query.max_examined {
                 rg_git::history::commits_touching_path_bounded(
                     repo_path,
-                    &query.git_ref,
+                    &tip_sha,
                     path,
                     MAX_WALK,
                     max_examined,
@@ -87,13 +90,8 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
                 .map_err(|error| CoreError::internal(error.to_string()))?
             } else {
                 (
-                    rg_git::history::commits_touching_path(
-                        repo_path,
-                        &query.git_ref,
-                        path,
-                        MAX_WALK,
-                    )
-                    .map_err(|error| CoreError::internal(error.to_string()))?,
+                    rg_git::history::commits_touching_path(repo_path, &tip_sha, path, MAX_WALK)
+                        .map_err(|error| CoreError::internal(error.to_string()))?,
                     false,
                 )
             }
