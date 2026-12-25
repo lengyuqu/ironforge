@@ -34,7 +34,7 @@ for (const route of [
 }
 
 for (const [label, pattern] of [
-  ['PUT /star', /\.route\(\s*"\/repos\/\{owner\}\/\{name\}\/star",\s*put\(api::repos::star_repo\)\s*\)/],
+  ['PUT and DELETE /star', /\.route\(\s*"\/repos\/\{owner\}\/\{name\}\/star",\s*put\(api::repos::star_repo\)\s*\.delete\(api::repos::unstar_repo\),?\s*\)/],
   ['GET /starred', /\.route\(\s*"\/repos\/\{owner\}\/\{name\}\/starred",\s*get\(api::repos::get_starred_status\),?\s*\)/],
   ['GET /watch', /"\/repos\/\{owner\}\/\{name\}\/watch"[\s\S]*get\(api::repos::get_watch_status\)/],
   ['PUT /watch', /"\/repos\/\{owner\}\/\{name\}\/watch"[\s\S]*\.put\(api::repos::watch_repo\)/],
@@ -80,18 +80,11 @@ for (const clientPath of clientPaths) {
     failures.push(`${name} must model repo delete as the backend JSON deleted envelope`);
   }
 
-  const unstarBlock = source.match(/unstar:\s*async\s*\([^)]*\)\s*=>\s*\{[\s\S]*?\n\s*\},/);
-  if (!unstarBlock) {
-    failures.push(`${name} must expose async repos.unstar`);
-    continue;
+  if (!/\bstar:\s*\([^)]*\)\s*=>\s*request<[^>]*>\(`\/repos\/\$\{owner\}\/\$\{repo\}\/star\?starred=true`,\s*\{\s*method:\s*'PUT'/.test(source)) {
+    failures.push(`${name} must request the explicit starred state rather than toggling`);
   }
-
-  if (!/repos\.starred\(owner,\s*repo\)/.test(unstarBlock[0])) {
-    failures.push(`${name} repos.unstar must check GET /starred before toggling`);
-  }
-
-  if (!/if\s*\(!status\.starred\)\s*return\s*\{\s*starred:\s*false\s*\}/.test(unstarBlock[0])) {
-    failures.push(`${name} repos.unstar must be idempotent when already unstarred`);
+  if (!/\bunstar:\s*\([^)]*\)\s*=>\s*request<[^>]*>\(`\/repos\/\$\{owner\}\/\$\{repo\}\/star`,\s*\{\s*method:\s*'DELETE'/.test(source)) {
+    failures.push(`${name} must remove a star with DELETE /star`);
   }
 }
 

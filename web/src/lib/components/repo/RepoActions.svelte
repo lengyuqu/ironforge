@@ -165,10 +165,11 @@
     starsLocalCount = Math.max(0, prevCount + (starred ? 1 : -1));
 
     try {
-      const res = await repos.star(owner, repo);
+      // Another tab or the CLI may already have applied this action.
+      const res = prevStarred ? await repos.unstar(owner, repo) : await repos.star(owner, repo);
       if (!isCurrent()) return;
       starred = res.starred;
-      starsLocalCount = Math.max(0, prevCount + (starred ? 1 : -1));
+      starsLocalCount = Math.max(0, prevCount + Number(starred) - Number(prevStarred));
       repoContext?.onStarChange();
     } catch (e: unknown) {
       if (!isCurrent()) return;

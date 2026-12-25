@@ -20,6 +20,7 @@
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
 
+  let effectiveLatestId = $state<number | null | undefined>();
   let releaseList = $state<Release[]>([]);
   let loading = $state(true);
   let error = $state('');
@@ -44,6 +45,7 @@
       const res = await releases.list(reqOwner, reqRepo, reqPage, 20);
       if (!isCurrent()) return;
       releaseList = res.data;
+      effectiveLatestId = res.effective_latest_id;
       totalPages = res.pagination?.total_pages ?? 1;
       await loadReleaseAssets(reqOwner, reqRepo, releaseList, isCurrent);
     } catch (e: unknown) {
@@ -111,6 +113,7 @@
     {owner}
     {repo}
     releases={releaseList}
+    {effectiveLatestId}
     assets={releaseAssets}
     {currentPage}
     {totalPages}

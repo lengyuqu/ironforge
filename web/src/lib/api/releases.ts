@@ -18,7 +18,7 @@ function contentDispositionAttachment(filename: string): string {
 
 export const releases = {
   list: (owner: string, repo: string, page?: number, perPage?: number) =>
-    request<PaginatedResponse<Release>>(`/repos/${owner}/${repo}/releases${qs({ page, per_page: perPage })}`),
+    request<PaginatedResponse<Release> & { effective_latest_id?: number | null }>(`/repos/${owner}/${repo}/releases${qs({ page, per_page: perPage })}`),
   get: (owner: string, repo: string, id: number) =>
     request<Release>(`/repos/${owner}/${repo}/releases/${id}`),
   publishedByTag: (owner: string, repo: string, tag: string, options?: RequestOptions) =>

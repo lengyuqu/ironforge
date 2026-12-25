@@ -179,6 +179,21 @@ async fn explicit_latest_lifecycle_validation_and_fallback() {
     create_repo_init(&base, &owner, &repo_name, false).await;
     let client = Client::new();
 
+    let empty = client
+        .get(format!(
+            "{base}/api/v1/repos/{owner_name}/{repo_name}/releases"
+        ))
+        .bearer_auth(&owner)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(empty.get("effective_latest_id"), Some(&Value::Null));
+
     let (status, v1) = create_release(
         &client,
         &base,
@@ -234,6 +249,25 @@ async fn explicit_latest_lifecycle_validation_and_fallback() {
     .await;
     assert_eq!(status, 200, "{pinned}");
     assert_eq!(pinned["is_latest"], true);
+    for page in [1, 2] {
+        let result: Value = client
+            .get(format!(
+                "{base}/api/v1/repos/{owner_name}/{repo_name}/releases?per_page=2&page={page}"
+            ))
+            .bearer_auth(&owner)
+            .send()
+            .await
+            .unwrap()
+            .error_for_status()
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(result["effective_latest_id"], v1["id"]);
+        let items = result["data"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        assert_eq!(items.iter().any(|r| r["id"] == v1["id"]), page == 2);
+    }
     let (status, newer) = patch_release(
         &client,
         &base,
@@ -284,6 +318,7 @@ async fn explicit_latest_lifecycle_validation_and_fallback() {
         .json()
         .await
         .unwrap();
+    assert_eq!(list["effective_latest_id"], v2["id"]);
     assert!(list["data"]
         .as_array()
         .unwrap()

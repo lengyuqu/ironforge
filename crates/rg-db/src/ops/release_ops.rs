@@ -56,6 +56,24 @@ pub async fn list_by_repo(
     Ok((releases, total))
 }
 
+/// Resolve the default across the entire repository, independently of the
+/// requested page. The explicit marker wins, with stable ordering for ties.
+pub async fn effective_latest_id(db: &DatabaseConnection, repo_id: i64) -> Result<Option<i64>> {
+    ReleaseEntity::find()
+        .select_only()
+        .column(release::Column::Id)
+        .filter(release::Column::RepoId.eq(repo_id))
+        .filter(release::Column::IsDraft.eq(false))
+        .filter(release::Column::IsPrerelease.eq(false))
+        .order_by_desc(release::Column::LatestRepoId.is_not_null())
+        .order_by_desc(release::Column::CreatedAt)
+        .order_by_desc(release::Column::Id)
+        .into_tuple::<i64>()
+        .one(db)
+        .await
+        .context("db: select default stable release")
+}
+
 /// Create a new release.
 ///
 /// Generic over the connection so the caller can pass a transaction and write

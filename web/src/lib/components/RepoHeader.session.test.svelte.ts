@@ -10,6 +10,7 @@ const api = vi.hoisted(() => ({
   starred: vi.fn(),
   watchStatus: vi.fn(),
   star: vi.fn(),
+  unstar: vi.fn(),
   fork: vi.fn(),
   watch: vi.fn(),
   unwatch: vi.fn(),
@@ -24,6 +25,7 @@ vi.mock('$lib/api/client.svelte', () => ({
     starred: (...a: unknown[]) => api.starred(...a),
     watchStatus: (...a: unknown[]) => api.watchStatus(...a),
     star: (...a: unknown[]) => api.star(...a),
+    unstar: (...a: unknown[]) => api.unstar(...a),
     fork: (...a: unknown[]) => api.fork(...a),
     watch: (...a: unknown[]) => api.watch(...a),
     unwatch: (...a: unknown[]) => api.unwatch(...a),
@@ -119,13 +121,25 @@ describe('RepoHeader.svelte (signed in)', () => {
       expect(starCount()).toBe('6');
     });
 
+    it('does not decrement the previous count if starring leaves the state unchanged', async () => {
+      api.star.mockResolvedValue({ starred: false });
+      render(RepoHeader, { owner: 'alice', repo: 'demo', starsCount: 5 });
+      await waitFor(() => expect(api.watchStatus).toHaveBeenCalled());
+      await fireEvent.click(screen.getByLabelText('repo.star'));
+      await waitFor(() => expect(api.star).toHaveBeenCalledWith('alice', 'demo'));
+      await waitFor(() => expect(starState()).toBe('false'));
+      expect(starCount()).toBe('5');
+    });
+
     it('unstarring decrements the count', async () => {
       api.starred.mockResolvedValue({ starred: true });
-      api.star.mockResolvedValue({ starred: false });
+      api.unstar.mockResolvedValue({ starred: false });
       render(RepoHeader, { owner: 'alice', repo: 'demo', starsCount: 5 });
       await waitFor(() => expect(starState()).toBe('true'));
 
       await fireEvent.click(screen.getByLabelText('repo.unstar'));
+      expect(api.unstar).toHaveBeenCalledWith('alice', 'demo');
+      expect(api.star).not.toHaveBeenCalled();
       await waitFor(() => expect(starState()).toBe('false'));
       expect(starCount()).toBe('4');
     });

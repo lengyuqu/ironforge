@@ -81,6 +81,18 @@ describe('ReleaseList.svelte', () => {
     expect(screen.queryByText('releases.latest')).toBeNull();
   });
 
+  it('shows the global default only on its own page and respects an explicit null', async () => {
+    const { rerender } = render(ReleaseList, {
+      owner: 'alice', repo: 'demo', releases, assets, effectiveLatestId: 5,
+      currentPage: 1, totalPages: 2, onReload: () => {}, onPageChange: () => {},
+    });
+    expect(screen.queryByText('releases.latest')).toBeNull();
+    await rerender({ currentPage: 2, releases: [{ ...releases[0], id: 5, title: 'Older pinned' }] });
+    expect(screen.getByText('releases.latest').closest('.release-card')).toHaveTextContent('Older pinned');
+    await rerender({ currentPage: 1, releases, effectiveLatestId: null });
+    expect(screen.queryByText('releases.latest')).toBeNull();
+  });
+
   it('shows pagination controls only when there is more than one page', () => {
     const { rerender } = render(ReleaseList, {
       owner: 'alice',

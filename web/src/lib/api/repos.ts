@@ -290,14 +290,11 @@ export const repos = {
   commitDiff: (owner: string, repo: string, sha: string, parent?: number, signal?: AbortSignal) =>
     request<CommitDiff>(`/repos/${owner}/${repo}/commits/${encodeURIComponent(sha)}/diff${qs({ parent })}`, { signal }),
   star: (owner: string, repo: string) =>
-    request<{ starred: boolean }>(`/repos/${owner}/${repo}/star`, { method: 'PUT' }),
+    request<{ starred: boolean }>(`/repos/${owner}/${repo}/star?starred=true`, { method: 'PUT' }),
   starred: (owner: string, repo: string) =>
     request<{ starred: boolean }>(`/repos/${owner}/${repo}/starred`, { method: 'GET' }),
-  unstar: async (owner: string, repo: string) => {
-    const status = await repos.starred(owner, repo);
-    if (!status.starred) return { starred: false };
-    return repos.star(owner, repo);
-  },
+  unstar: (owner: string, repo: string) =>
+    request<{ starred: boolean }>(`/repos/${owner}/${repo}/star`, { method: 'DELETE' }),
   stargazers: (owner: string, repo: string, page?: number, perPage?: number, options?: RequestOptions) =>
     request<PaginatedResponse<Stargazer>>(`/repos/${owner}/${repo}/stargazers${qs({ page, per_page: perPage })}`, options),
   watchers: (owner: string, repo: string, page?: number, perPage?: number, options?: RequestOptions) =>

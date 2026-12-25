@@ -456,6 +456,7 @@ export interface PackageSummary {
 // ── Release ─────────────────────────────────────────────────────────────────
 
 export interface Release {
+  is_latest?: boolean;
   id: number;
   repo_id?: number;
   tag_name: string;
