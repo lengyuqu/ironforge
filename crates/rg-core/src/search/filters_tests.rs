@@ -252,7 +252,12 @@ fn review_requested_checks_and_missing_filters_parse_for_their_kinds() {
     let pulls = parse("no-label:yes", Kind::Pulls);
     assert!(pulls.no_label);
     assert!(!pulls.no_assignee);
-    assert!(SearchFilters::parse("no-assignee:true", Kind::Pulls).is_err());
+    assert!(parse("no-assignee:true", Kind::Pulls).no_assignee);
+    assert_eq!(
+        parse("assignee:alice", Kind::Pulls).assignee.as_deref(),
+        Some("alice")
+    );
+    assert!(SearchFilters::parse("no-assignee:true assignee:alice", Kind::Pulls).is_err());
     assert!(SearchFilters::parse("no-assignee:true assignee:alice", Kind::Issues).is_err());
     assert!(SearchFilters::parse("no-label:true label:bug", Kind::Issues).is_err());
 }

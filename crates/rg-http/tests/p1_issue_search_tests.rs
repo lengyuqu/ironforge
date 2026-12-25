@@ -698,6 +698,27 @@ async fn search_pr_conditions_use_real_pr_data() {
         None,
     )
     .await;
+    let assigned = search(
+        &base,
+        Some(&assignee_token),
+        &format!("type=prs&assignee=@me&repo={owner}/{repo_name}&per_page=1"),
+    )
+    .await;
+    assert_eq!(assigned["total"], 1, "{assigned}");
+    assert_eq!(assigned["results"][0]["number"], 1);
+    assert!(assigned["applied_filters"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|v| v == "pr_assignee"));
+    let unassigned = search(
+        &base,
+        Some(&owner_token),
+        &format!("type=prs&no_assignee=true&repo={owner}/{repo_name}&per_page=1"),
+    )
+    .await;
+    assert_eq!(unassigned["total"], 1, "{unassigned}");
+    assert_eq!(unassigned["results"][0]["number"], 2);
     // A maintained reviewer comment on PR 2 and a requested reviewer on PR 1.
     let now = Utc::now();
     json_response(

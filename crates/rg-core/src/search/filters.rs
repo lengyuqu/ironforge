@@ -431,10 +431,10 @@ impl SearchFilters {
             "author" | "user" if kind.has_author() => {
                 set_once(&mut self.author, value.to_string(), "author")?;
             }
-            "assignee" if kind == Kind::Issues => {
+            "assignee" if matches!(kind, Kind::Issues | Kind::Pulls) => {
                 set_once(&mut self.assignee, value.to_string(), "assignee")?;
             }
-            "no-assignee" | "no_assignee" if kind == Kind::Issues => {
+            "no-assignee" | "no_assignee" if matches!(kind, Kind::Issues | Kind::Pulls) => {
                 self.no_assignee = parse_bool(value, "no-assignee")?;
             }
             "no-label" | "no_label" if kind.has_labels() => {
@@ -664,7 +664,9 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
                 false
             }
             "author" | "user" => !kind.has_author(),
-            "assignee" | "no-assignee" | "no_assignee" => kind != Kind::Issues,
+            "assignee" | "no-assignee" | "no_assignee" => {
+                !matches!(kind, Kind::Issues | Kind::Pulls)
+            }
             "no-label" | "no_label" => !kind.has_labels(),
             "milestone" | "mentions" | "mention" | "participant" | "involves" => !kind.has_state(),
             "review-requested" | "review_requested" | "checks" | "check" => kind != Kind::Pulls,

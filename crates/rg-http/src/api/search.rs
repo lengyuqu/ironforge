@@ -36,10 +36,10 @@ pub struct SearchQuery {
     /// Author filter, a username or `@me` (same as `author:`).
     #[serde(default)]
     pub author: Option<String>,
-    /// Issue assignee filter, a username or `@me` (same as `assignee:`).
+    /// Issue or PR assignee filter, a username or `@me` (same as `assignee:`).
     #[serde(default)]
     pub assignee: Option<String>,
-    /// Issues only: match issues without any assignee.
+    /// Issues or PRs without any assignee.
     #[serde(default)]
     pub no_assignee: Option<bool>,
     /// Issues/PRs: milestone title, `none` or `*`.
@@ -298,11 +298,12 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
         ("per_page" = Option<u64>, Query, description = "Items per page (default 20, max 100)"),
         ("repo" = Option<String>, Query, description = "Repository filter, owner/name"),
         ("author" = Option<String>, Query, description = "Author filter: a username, or @me for the caller"),
+        ("assignee" = Option<String>, Query, description = "Issue or pull request assignee username or @me"),
         ("state" = Option<String>, Query, description = "Issue/PR state: open, closed or merged"),
         ("label" = Option<Vec<String>>, Query, description = "Label filter; repeat for several"),
         ("review_requested" = Option<String>, Query, description = "Pull requests only: reviewer username or @me with a pending review request"),
         ("checks" = Option<String>, Query, description = "Pull requests only: combined head-commit CI state: pending, success or failure"),
-        ("no_assignee" = Option<bool>, Query, description = "Issues only: match issues without any assignee"),
+        ("no_assignee" = Option<bool>, Query, description = "Issues or pull requests without an assignee"),
         ("no_label" = Option<bool>, Query, description = "Issues/PRs: match items without any label"),
         ("milestone" = Option<String>, Query, description = "Issues/PRs: milestone title, none or *"),
         ("mentions" = Option<String>, Query, description = "Issues/PRs: username (or @me) mentioned in the title, body or comments"),
@@ -377,6 +378,10 @@ pub async fn search(
             // conditions the search service actually parsed and applied.
             let applied: Vec<_> = [
                 ("no_assignee", filters.no_assignee),
+                (
+                    "pr_assignee",
+                    kinds == [Kind::Pulls] && filters.assignee.is_some(),
+                ),
                 ("no_label", filters.no_label),
                 ("review_requested", filters.review_requested.is_some()),
                 ("checks", filters.checks.is_some()),

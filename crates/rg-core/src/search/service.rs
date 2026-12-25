@@ -813,6 +813,15 @@ async fn search_pulls(
     push_state_pull(&mut where_, filters);
     push_label_pull(&mut where_, filters);
     push_milestone(&mut where_, filters, "p.milestone_id", "p.repo_id");
+    if let Some(assignee) = &filters.assignee {
+        where_.bind(
+            "EXISTS (SELECT 1 FROM pull_request_assignees pa JOIN users u ON u.id = pa.user_id WHERE pa.pr_id = p.id AND u.username = ?)",
+            Value::from(assignee.clone()),
+        );
+    }
+    if filters.no_assignee {
+        where_.push("NOT EXISTS (SELECT 1 FROM pull_request_assignees pa WHERE pa.pr_id = p.id)");
+    }
     if let Some(user) = &filters.mentions {
         push_mentions_pull(&mut where_, user);
     }
