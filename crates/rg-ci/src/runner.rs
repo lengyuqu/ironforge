@@ -1417,7 +1417,17 @@ mod tests {
         .unwrap();
         let repo_path = temp.path().join("repos/owner/repo.git");
         std::fs::create_dir_all(&repo_path).unwrap();
-        let mut runner = PipelineRunner::new_local_only(db, &repo_path, 77);
+        let pipeline = rg_db::ops::pipeline_ops::create_pipeline(
+            &db,
+            repository.id,
+            "abc123",
+            "refs/heads/main",
+            "manual",
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+        let mut runner = PipelineRunner::new_local_only(db, &repo_path, pipeline.id);
         runner.set_repo_id(repository.id);
         let workspace = runner.workspace_path();
         std::fs::create_dir_all(workspace.join("target")).unwrap();
