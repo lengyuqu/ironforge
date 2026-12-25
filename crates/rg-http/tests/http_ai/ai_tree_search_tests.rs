@@ -423,16 +423,41 @@ async fn code_filters_precede_paging_and_explicit_git_refs_use_their_own_tree() 
         Some(work.path()),
     );
     git(&["push", "origin", "topic"], Some(work.path()));
-    let hits = search("q=branchonly&ref=topic&source=git&language=Rust")
+    let response = search("q=branchonly&ref=topic&source=git&language=Rust")
         .send()
         .await
         .unwrap()
         .error_for_status()
-        .unwrap()
-        .json::<serde_json::Value>()
-        .await
         .unwrap();
+    let commit = response.headers()["x-code-search-commit"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(commit.len(), 40);
+    let hits = response.json::<serde_json::Value>().await.unwrap();
     assert_eq!(hits[0]["file_path"], "only.rs");
+    git(
+        &[
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "tag",
+            "-a",
+            "p1-search-tag",
+            "-m",
+            "tag",
+        ],
+        Some(work.path()),
+    );
+    git(&["push", "origin", "p1-search-tag"], Some(work.path()));
+    let tagged = search("q=branchonly&ref=p1-search-tag&source=git")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(tagged.headers()["x-code-search-commit"], commit);
     for q in [
         "q=branchonly&ref=main&source=git",
         "q=branchonly",

@@ -807,7 +807,7 @@ pub struct CodeSearchResult {
         ("offset" = Option<i64>, Query, description = "Results to skip (default 0); total in the x-total-count header"),
     ),
     responses(
-        (status = 200, description = "Code search results; x-total-count carries the total match count", body = Vec<CodeSearchResult>),
+        (status = 200, description = "Code search results; x-total-count carries the total match count and Git source returns x-code-search-commit", body = Vec<CodeSearchResult>),
         (status = 400, description = "Repository not indexed, or ref is not the indexed branch"),
         (status = 404, description = "Repository not found"),
     ),
@@ -836,7 +836,7 @@ pub async fn ai_search_code(
         Some("git") => {
             let root = crate::api::repo_content::existing_repo_path(&state, &owner, &name)?;
             let git_ref = params.r#ref.unwrap_or(repo.default_branch);
-            let (results, total) = crate::api::repo_content::run_blocking(move || {
+            let (results, total, commit_sha) = crate::api::repo_content::run_blocking(move || {
                 rg_core::search::code_indexer::search_git_tree(
                     &root, repo.id, &git_ref, &params.q, &filters, limit, offset,
                 )
@@ -846,6 +846,7 @@ pub async fn ai_search_code(
                 [
                     ("x-total-count", total.to_string()),
                     ("x-code-search-source", "git".to_owned()),
+                    ("x-code-search-commit", commit_sha),
                 ],
                 Json(results),
             )

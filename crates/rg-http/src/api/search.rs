@@ -60,6 +60,10 @@ pub struct SearchQuery {
     /// Pull requests only: a user or `@me` with a pending review request.
     #[serde(default)]
     pub review_requested: Option<String>,
+    #[serde(default)]
+    pub reviewed_by: Option<String>,
+    #[serde(default)]
+    pub review_status: Option<String>,
     /// Pull requests only: combined CI check state (pending/success/failure).
     #[serde(default)]
     pub checks: Option<String>,
@@ -105,6 +109,10 @@ pub struct SearchQuery {
     /// Code search only: language label.
     #[serde(default)]
     pub language: Option<String>,
+    #[serde(default)]
+    pub stars: Option<String>,
+    #[serde(default)]
+    pub topic: Option<String>,
     /// Code search only: file name filter.
     #[serde(default)]
     pub filename: Option<String>,
@@ -176,6 +184,8 @@ impl SearchQuery {
             owner: Vec::new(),
             no_label: None,
             review_requested: None,
+            reviewed_by: None,
+            review_status: None,
             checks: None,
             state: None,
             label: Vec::new(),
@@ -191,6 +201,8 @@ impl SearchQuery {
             archived: None,
             path: None,
             language: None,
+            stars: None,
+            topic: None,
             filename: None,
         };
         if raw.trim().is_empty() {
@@ -233,6 +245,8 @@ impl SearchQuery {
                     );
                 }
                 "review_requested" => params.review_requested = Some(value),
+                "reviewed_by" => params.reviewed_by = Some(value),
+                "review_status" => params.review_status = Some(value),
                 "checks" => params.checks = Some(value),
                 "state" => params.state = Some(value),
                 "label" => params.label.push(value),
@@ -248,6 +262,8 @@ impl SearchQuery {
                 "archived" => params.archived = Some(value),
                 "path" => params.path = Some(value),
                 "language" => params.language = Some(value),
+                "stars" => params.stars = Some(value),
+                "topic" => params.topic = Some(value),
                 "filename" => params.filename = Some(value),
                 // Unknown keys are ignored, like a serde struct without
                 // `deny_unknown_fields`.
@@ -298,10 +314,15 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
         ("per_page" = Option<u64>, Query, description = "Items per page (default 20, max 100)"),
         ("repo" = Option<String>, Query, description = "Repository filter, owner/name"),
         ("author" = Option<String>, Query, description = "Author filter: a username, or @me for the caller"),
+        ("stars" = Option<String>, Query, description = "Repository star count or inclusive range"),
+        ("topic" = Option<String>, Query, description = "Repository topic"),
+        ("language" = Option<String>, Query, description = "Repository language in the code index"),
         ("assignee" = Option<String>, Query, description = "Issue or pull request assignee username or @me"),
         ("state" = Option<String>, Query, description = "Issue/PR state: open, closed or merged"),
         ("label" = Option<Vec<String>>, Query, description = "Label filter; repeat for several"),
         ("review_requested" = Option<String>, Query, description = "Pull requests only: reviewer username or @me with a pending review request"),
+        ("reviewed_by" = Option<String>, Query, description = "Pull requests previously reviewed by this user, including subsequently dismissed reviews"),
+        ("review_status" = Option<String>, Query, description = "Current human review status: approved, changes_requested or review_required"),
         ("checks" = Option<String>, Query, description = "Pull requests only: combined head-commit CI state: pending, success or failure"),
         ("no_assignee" = Option<bool>, Query, description = "Issues or pull requests without an assignee"),
         ("no_label" = Option<bool>, Query, description = "Issues/PRs: match items without any label"),
@@ -345,6 +366,17 @@ pub async fn search(
         Err(error) => return AppError::bad_request(error).into_response(),
     };
 
+    if kinds != [Kind::Repos]
+        && (filters.topic.is_some()
+            || filters.stars.is_some()
+            || (filters.language.is_some() && kinds != [Kind::Code]))
+    {
+        return AppError::bad_request(
+            "topic, stars and repository language filters require repository search",
+        )
+        .into_response();
+    }
+
     if !filters.has_filters() && !filters.has_text() {
         return AppError::bad_request("search query 'q' parameter is required").into_response();
     }
@@ -377,6 +409,12 @@ pub async fn search(
             // Older servers ignore unknown query keys. Acknowledge only
             // conditions the search service actually parsed and applied.
             let applied: Vec<_> = [
+                ("stars", filters.stars.is_some()),
+                ("topic", filters.topic.is_some()),
+                (
+                    "repo_language",
+                    kinds == [Kind::Repos] && filters.language.is_some(),
+                ),
                 ("no_assignee", filters.no_assignee),
                 (
                     "pr_assignee",
@@ -384,6 +422,8 @@ pub async fn search(
                 ),
                 ("no_label", filters.no_label),
                 ("review_requested", filters.review_requested.is_some()),
+                ("reviewed_by", filters.reviewed_by.is_some()),
+                ("review_status", filters.review_status.is_some()),
                 ("checks", filters.checks.is_some()),
                 ("milestone", filters.milestone.is_some()),
                 ("mentions", filters.mentions.is_some()),
@@ -461,6 +501,8 @@ async fn build_filters(
             params.no_label.filter(|v| *v).map(|_| "true".to_string()),
         ),
         ("review-requested", params.review_requested.clone()),
+        ("reviewed-by", params.reviewed_by.clone()),
+        ("review-status", params.review_status.clone()),
         ("checks", params.checks.clone()),
         ("milestone", params.milestone.clone()),
         ("mentions", params.mentions.clone()),
@@ -478,6 +520,8 @@ async fn build_filters(
         ("archived", params.archived.clone()),
         ("path", params.path.clone()),
         ("language", params.language.clone()),
+        ("stars", params.stars.clone()),
+        ("topic", params.topic.clone()),
         ("filename", params.filename.clone()),
     ] {
         if let Some(value) = value {
@@ -515,8 +559,15 @@ async fn build_filters(
         } else {
             kind
         };
-        let parsed =
-            SearchFilters::parse(&format!("{name}:{value}"), owner).map_err(|error| error.0)?;
+        let token = if name == "language" {
+            if value.contains('"') {
+                return Err("language cannot contain a quote".to_string());
+            }
+            format!("{name}:\"{value}\"")
+        } else {
+            format!("{name}:{value}")
+        };
+        let parsed = SearchFilters::parse(&token, owner).map_err(|error| error.0)?;
         merge_parameter(&mut filters, &parsed, name)?;
     }
     filters.validate(kind).map_err(|error| error.0)?;
@@ -582,6 +633,18 @@ fn merge_parameter(
         if !filters.owners.iter().any(|existing| existing == owner) {
             filters.owners.push(owner.clone());
         }
+    }
+    if parsed.review_status.is_some() {
+        if filters.review_status.is_some() && filters.review_status != parsed.review_status {
+            return Err(conflict(name));
+        }
+        filters.review_status = parsed.review_status.clone();
+    }
+    if parsed.reviewed_by.is_some() {
+        if filters.reviewed_by.is_some() && filters.reviewed_by != parsed.reviewed_by {
+            return Err(conflict(name));
+        }
+        filters.reviewed_by = parsed.reviewed_by.clone();
     }
     if parsed.review_requested.is_some() {
         if filters.review_requested.is_some() && filters.review_requested != parsed.review_requested
@@ -661,6 +724,18 @@ fn merge_parameter(
         }
         filters.language = parsed.language.clone();
     }
+    if parsed.topic.is_some() {
+        if filters.topic.is_some() && filters.topic != parsed.topic {
+            return Err(conflict(name));
+        }
+        filters.topic = parsed.topic.clone();
+    }
+    if parsed.stars.is_some() {
+        if filters.stars.is_some() && filters.stars != parsed.stars {
+            return Err(conflict(name));
+        }
+        filters.stars = parsed.stars.clone();
+    }
     if parsed.filename.is_some() {
         if filters.filename.is_some() && filters.filename != parsed.filename {
             return Err(conflict(name));
@@ -702,6 +777,7 @@ async fn resolve_me(
     let needs_me = filters.author.as_deref() == Some("@me")
         || filters.assignee.as_deref() == Some("@me")
         || filters.review_requested.as_deref() == Some("@me")
+        || filters.reviewed_by.as_deref() == Some("@me")
         || filters.mentions.as_deref() == Some("@me")
         || filters.participant.as_deref() == Some("@me");
     if !needs_me {
@@ -722,6 +798,9 @@ async fn resolve_me(
     }
     if filters.review_requested.as_deref() == Some("@me") {
         filters.review_requested = Some(user.username.clone());
+    }
+    if filters.reviewed_by.as_deref() == Some("@me") {
+        filters.reviewed_by = Some(user.username.clone());
     }
     if filters.mentions.as_deref() == Some("@me") {
         filters.mentions = Some(user.username.clone());

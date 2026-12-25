@@ -215,7 +215,7 @@ pub fn search_git_tree(
     filters: &CodeFilters,
     limit: u64,
     offset: u64,
-) -> crate::error::CoreResult<(Vec<CodeSearchResult>, i64)> {
+) -> crate::error::CoreResult<(Vec<CodeSearchResult>, i64, String)> {
     use crate::error::CoreError;
     use rg_git::ops::{self, TreeFileKind};
     let needle = query.trim().to_lowercase();
@@ -224,7 +224,9 @@ pub fn search_git_tree(
             "a Git ref and a search term are required",
         ));
     }
-    let sha = ops::try_rev_parse(root, git_ref)?
+    // Peel annotated tags so the response identifies the commit whose tree
+    // was searched rather than the tag object.
+    let sha = ops::try_rev_parse(root, &format!("{git_ref}^{{commit}}"))?
         .ok_or_else(|| CoreError::not_found("unknown Git ref"))?;
     let listing = ops::list_tree_files(root, &sha, "", 10_000)?
         .ok_or_else(|| CoreError::not_found("Git tree not found"))?;
@@ -278,7 +280,7 @@ pub fn search_git_tree(
             }
         }
     }
-    Ok((hits, total as i64))
+    Ok((hits, total as i64, sha))
 }
 
 /// Code indexer service.

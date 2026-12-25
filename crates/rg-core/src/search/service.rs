@@ -382,6 +382,30 @@ async fn search_repos(
             Visibility::Private => where_.push("r.is_private"),
         }
     }
+    if let Some(stars) = &filters.stars {
+        where_.bind("r.stars_count >= ?", Value::from(stars.min));
+        where_.bind("r.stars_count <= ?", Value::from(stars.max));
+    }
+    if let Some(language) = &filters.language {
+        where_.bind("EXISTS (SELECT 1 FROM code_fts cf WHERE cf.repo_id = r.id AND LOWER(cf.language) = LOWER(?))", Value::from(language.clone()));
+    }
+    if let Some(topic) = &filters.topic {
+        // Topics use a JSON string array today; older rows may be comma-separated.
+        // Topic names cannot contain JSON metacharacters or whitespace.
+        let normalized = "LOWER(REPLACE(REPLACE(REPLACE(REPLACE(COALESCE(r.topics, ''), ' ', ''), '[', ''), ']', ''), '\"', ''))";
+        let padded = match backend {
+            sea_orm::DatabaseBackend::MySql => format!("CONCAT(',', {normalized}, ',')"),
+            _ => format!("(',' || {normalized} || ',')"),
+        };
+        let escaped = topic
+            .replace('!', "!!")
+            .replace('_', "!_")
+            .replace('%', "!%");
+        where_.bind(
+            format!("{padded} LIKE ? ESCAPE '!'"),
+            Value::from(format!("%,{escaped},%")),
+        );
+    }
     // On a repository, `author:` is its owner: the original behaviour, kept so
     // an existing query keeps meaning what it meant.
     push_author(&mut where_, filters, "r.owner_id");
@@ -813,6 +837,30 @@ async fn search_pulls(
     push_state_pull(&mut where_, filters);
     push_label_pull(&mut where_, filters);
     push_milestone(&mut where_, filters, "p.milestone_id", "p.repo_id");
+    if let Some(status) = &filters.review_status {
+        // A dismissal row and its timeline event are written separately by the
+        // legacy writer. Incomplete histories are unknown, not approvals.
+        where_.push("(SELECT COUNT(*) FROM pr_reviews rd WHERE rd.pr_id = p.id AND rd.action = 'dismiss') = (SELECT COUNT(*) FROM pr_events ed WHERE ed.pr_id = p.id AND ed.event_type = 'review_dismiss')");
+        let target = match backend {
+            sea_orm::DatabaseBackend::Postgres => {
+                "(ed.metadata::jsonb ->> 'review_id') = CAST(rv.id AS TEXT)"
+            }
+            sea_orm::DatabaseBackend::MySql => {
+                "JSON_UNQUOTE(JSON_EXTRACT(ed.metadata, '$.review_id')) = CAST(rv.id AS CHAR)"
+            }
+            _ => "CAST(json_extract(ed.metadata, '$.review_id') AS TEXT) = CAST(rv.id AS TEXT)",
+        };
+        let votes = |action: &str| {
+            format!("EXISTS (SELECT 1 FROM pr_reviews rv JOIN users ru ON ru.id = rv.reviewer_id WHERE rv.pr_id = p.id AND ru.kind = 'human' AND rv.action = '{action}' AND (rv.commit_id = p.head_sha OR (rv.commit_id IS NULL AND p.head_sha IS NULL)) AND NOT EXISTS (SELECT 1 FROM pr_reviews newer WHERE newer.pr_id = rv.pr_id AND newer.reviewer_id = rv.reviewer_id AND newer.action IN ('approve', 'request_changes') AND (newer.created_at > rv.created_at OR (newer.created_at = rv.created_at AND newer.id > rv.id))) AND NOT EXISTS (SELECT 1 FROM pr_events ed WHERE ed.pr_id = rv.pr_id AND ed.event_type = 'review_dismiss' AND {target}))")
+        };
+        let approvals = votes("approve");
+        let changes = votes("request_changes");
+        where_.push(match status.as_str() {
+            "approved" => format!("({approvals} AND NOT {changes})"),
+            "changes_requested" => changes,
+            _ => format!("(NOT {approvals} AND NOT {changes})"),
+        });
+    }
     if let Some(assignee) = &filters.assignee {
         where_.bind(
             "EXISTS (SELECT 1 FROM pull_request_assignees pa JOIN users u ON u.id = pa.user_id WHERE pa.pr_id = p.id AND u.username = ?)",
@@ -832,6 +880,9 @@ async fn search_pulls(
         where_.push(
             "(p.labels IS NULL OR TRIM(p.labels) = '' OR TRIM(p.labels) = '[]' OR TRIM(p.labels) = 'null')",
         );
+    }
+    if let Some(reviewer) = &filters.reviewed_by {
+        where_.bind("EXISTS (SELECT 1 FROM pr_reviews rv JOIN users ru ON ru.id = rv.reviewer_id WHERE rv.pr_id = p.id AND ru.username = ? AND rv.action IN ('comment', 'approve', 'request_changes'))", Value::from(reviewer.clone()));
     }
     if let Some(reviewer) = &filters.review_requested {
         let review_created = crate::search::dialect::date_text_expr(backend, "pr.created_at");

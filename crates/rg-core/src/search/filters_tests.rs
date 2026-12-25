@@ -263,6 +263,30 @@ fn review_requested_checks_and_missing_filters_parse_for_their_kinds() {
 }
 
 #[test]
+fn repository_star_ranges_are_inclusive_and_validate_bounds() {
+    let exact = parse("stars:7", Kind::Repos).stars.unwrap();
+    assert_eq!((exact.min, exact.max), (7, 7));
+    let range = parse("stars:2..9", Kind::Repos).stars.unwrap();
+    assert_eq!((range.min, range.max), (2, 9));
+    let range = parse("stars:>2", Kind::Repos).stars.unwrap();
+    assert_eq!(range.min, 3);
+    for input in [
+        "stars:<0",
+        "stars:9..2",
+        "stars:-1",
+        "stars:..",
+        "stars:9223372036854775808",
+    ] {
+        assert!(SearchFilters::parse(input, Kind::Repos).is_err(), "{input}");
+    }
+    assert!(SearchFilters::parse("stars:3", Kind::Issues).is_err());
+    let filters = parse("topic:Rust_Lang language:Rust", Kind::Repos);
+    assert_eq!(filters.topic.as_deref(), Some("rust_lang"));
+    assert_eq!(filters.language.as_deref(), Some("rust"));
+    assert!(SearchFilters::parse("topic:bad!value", Kind::Repos).is_err());
+}
+
+#[test]
 fn milestone_mentions_participant_owner_and_archived_parse_for_issue_and_pr_searches() {
     use crate::search::filters::MilestoneFilter;
     let issues = parse(
