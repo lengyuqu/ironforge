@@ -928,7 +928,7 @@ pub async fn star_repo(
 /// DELETE /api/v1/repos/:owner/:name/star
 ///
 /// Remove the caller's star (idempotent: an unstarred repository stays
-/// unstarred). The older `PUT` route toggles the star for the web UI.
+/// unstarred). A `PUT` without a target state still toggles for older clients.
 #[utoipa::path(
     delete,
     path = "/repos/{owner}/{name}/star",
