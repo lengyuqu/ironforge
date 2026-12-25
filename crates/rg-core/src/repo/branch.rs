@@ -39,6 +39,8 @@ pub enum DeleteBranchError {
     },
     /// The repository is archived and read-only.
     Archived,
+    /// The route resolved a repository that was renamed or transferred.
+    RepositoryChanged,
     Other(anyhow::Error),
 }
 
@@ -55,13 +57,14 @@ pub fn delete_branch_message(error: &DeleteBranchError) -> String {
         DeleteBranchError::Protected(pattern) => {
             format!("the branch is protected by rule {pattern}")
         }
-        DeleteBranchError::OpenPullRequests(prs) => {
-            format!("{} open pull request(s) still use this branch", prs.len())
+        DeleteBranchError::OpenPullRequests(_) => {
+            "open pull requests still use this branch".to_string()
         }
         DeleteBranchError::RefAdvanced { current, .. } => {
             format!("the branch is now at {current}")
         }
         DeleteBranchError::Archived => "the repository is archived".to_string(),
+        DeleteBranchError::RepositoryChanged => "the repository identity changed".to_string(),
         DeleteBranchError::Other(error) => {
             tracing::warn!(%error, "deleting a branch failed");
             "the branch could not be deleted".to_string()
@@ -104,6 +107,18 @@ pub async fn delete_branch(
     expected_sha: Option<&str>,
     dry_run: bool,
 ) -> Result<DeleteBranchReport, DeleteBranchError> {
+    let _guard = super::ref_safety::lock_repositories(&[repo.id]).await;
+    let current_repo = rg_db::ops::repo_ops::find_by_id(db, repo.id)
+        .await?
+        .filter(|current| current.deleted_at.is_none())
+        .ok_or(DeleteBranchError::NotFound)?;
+    if current_repo.owner_id != repo.owner_id
+        || current_repo.org_id != repo.org_id
+        || current_repo.name != repo.name
+    {
+        return Err(DeleteBranchError::RepositoryChanged);
+    }
+    let repo = &current_repo;
     if repo.archived {
         return Err(DeleteBranchError::Archived);
     }

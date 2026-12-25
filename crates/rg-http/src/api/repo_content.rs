@@ -683,6 +683,7 @@ pub(crate) fn delete_branch_error(error: rg_core::repo::branch::DeleteBranchErro
         E::InvalidName(message) => AppError::bad_request(message),
         E::NotFound => AppError::not_found("branch not found"),
         E::Archived => AppError::forbidden("repository is archived"),
+        E::RepositoryChanged => AppError::conflict("repository identity changed; resolve it again"),
         E::DefaultBranch => AppError::conflict_because(
             "DEFAULT_BRANCH",
             false,
@@ -697,16 +698,11 @@ pub(crate) fn delete_branch_error(error: rg_core::repo::branch::DeleteBranchErro
             serde_json::json!({ "rule": pattern }),
             "remove or relax the branch protection rule first",
         ),
-        E::OpenPullRequests(prs) => AppError::conflict_because(
+        E::OpenPullRequests(_) => AppError::conflict_because(
             "OPEN_PULL_REQUESTS",
             false,
             "open pull requests still use this branch",
-            serde_json::json!({
-                "pull_requests": prs
-                    .iter()
-                    .map(|(repo_id, number)| serde_json::json!({ "repo_id": repo_id, "number": number }))
-                    .collect::<Vec<_>>(),
-            }),
+            serde_json::json!({}),
             "merge or close those pull requests, then delete the branch",
         ),
         E::RefAdvanced { current, expected } => AppError::conflict_because(

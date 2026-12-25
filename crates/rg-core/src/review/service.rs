@@ -67,6 +67,12 @@ pub async fn submit_review(
     let pr = pull_request_ops::find_by_repo_and_number(db, repo_id, pr_number)
         .await?
         .ok_or_else(|| CoreError::not_found("pull request not found"))?;
+    let txn =
+        crate::pull_request::discussion::begin_discussion_write(db, repo_id, pr.id, reviewer_id)
+            .await?;
+    let pr = pull_request_ops::find_by_id_for_update(&txn, pr.id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("pull request not found"))?;
 
     if pr.state != "open" {
         return Err(CoreError::conflict(format!(
@@ -101,9 +107,9 @@ pub async fn submit_review(
         created_at: Set(Utc::now()),
     };
 
-    let review = pr_review_ops::create(db, model).await?;
+    let review = pr_review_ops::create(&txn, model).await?;
     rg_db::ops::pr_event_ops::record(
-        db,
+        &txn,
         repo_id,
         pr.id,
         Some(reviewer_id),
@@ -112,6 +118,7 @@ pub async fn submit_review(
         serde_json::json!({"review_id": review.id, "commit_id": review.commit_id}),
     )
     .await?;
+    txn.commit().await?;
     Ok(review)
 }
 
@@ -194,23 +201,101 @@ pub async fn create_review_comment(
     commit_id: Option<String>,
     reply_to_id: Option<i64>,
 ) -> CoreResult<ReviewComment> {
+    create_review_comment_with_optional_review(
+        db,
+        repo_id,
+        pr_number,
+        Some(review_id),
+        author_id,
+        path,
+        line,
+        start_line,
+        side,
+        start_side,
+        body,
+        suggestion,
+        commit_id,
+        reply_to_id,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_review_comment_with_optional_review(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    pr_number: i64,
+    review_id: Option<i64>,
+    author_id: i64,
+    path: String,
+    line: Option<i64>,
+    start_line: Option<i64>,
+    side: Option<String>,
+    start_side: Option<String>,
+    body: String,
+    suggestion: Option<String>,
+    commit_id: Option<String>,
+    reply_to_id: Option<i64>,
+) -> CoreResult<ReviewComment> {
     // Validate PR
     let pr = pull_request_ops::find_by_repo_and_number(db, repo_id, pr_number)
         .await?
         .ok_or_else(|| CoreError::not_found("pull request not found"))?;
 
-    // Validate review exists
-    let review = pr_review_ops::find_by_id(db, review_id)
-        .await?
-        .ok_or_else(|| CoreError::not_found("review not found"))?;
-    if review.repo_id != repo_id || review.pr_id != pr.id {
-        return Err(CoreError::not_found("review not found"));
-    }
+    let txn =
+        crate::pull_request::discussion::begin_discussion_write(db, repo_id, pr.id, author_id)
+            .await?;
+    let review = match review_id {
+        Some(id) => {
+            let review = pr_review::Entity::find_by_id(id)
+                .one(&txn)
+                .await?
+                .ok_or_else(|| CoreError::not_found("review not found"))?;
+            if review.repo_id != repo_id || review.pr_id != pr.id {
+                return Err(CoreError::not_found("review not found"));
+            }
+            review
+        }
+        None => {
+            let current = pull_request_ops::find_by_id_for_update(&txn, pr.id)
+                .await?
+                .ok_or_else(|| CoreError::not_found("pull request not found"))?;
+            if current.state != "open" {
+                return Err(CoreError::conflict(
+                    "cannot review a pull request that is not open",
+                ));
+            }
+            let review = pr_review::ActiveModel {
+                id: sea_orm::NotSet,
+                pr_id: Set(pr.id),
+                repo_id: Set(repo_id),
+                reviewer_id: Set(author_id),
+                action: Set("comment".into()),
+                body: Set(None),
+                commit_id: Set(commit_id.clone().or(current.head_sha)),
+                created_at: Set(Utc::now()),
+            }
+            .insert(&txn)
+            .await?;
+            rg_db::ops::pr_event_ops::record(
+                &txn,
+                repo_id,
+                pr.id,
+                Some(author_id),
+                "review_comment",
+                None,
+                serde_json::json!({"review_id": review.id, "commit_id": review.commit_id}),
+            )
+            .await?;
+            review
+        }
+    };
 
     // Validate reply_to if specified. It is a reference carried in the request
     // body (not the addressed resource), so a bad one is invalid input.
     if let Some(rtid) = reply_to_id {
-        review_comment_ops::find_by_id(db, rtid)
+        review_comment::Entity::find_by_id(rtid)
+            .one(&txn)
             .await?
             .filter(|parent| parent.pr_id == pr.id)
             .ok_or_else(|| CoreError::invalid_input("parent comment not found on this PR"))?;
@@ -237,7 +322,7 @@ pub async fn create_review_comment(
 
     let model = review_comment::ActiveModel {
         id: sea_orm::NotSet,
-        review_id: Set(review_id),
+        review_id: Set(review.id),
         pr_id: Set(pr.id),
         author_id: Set(author_id),
         path: Set(path),
@@ -259,7 +344,7 @@ pub async fn create_review_comment(
         updated_at: Set(Utc::now()),
     };
 
-    let comment = review_comment_ops::create(db, model).await?;
+    let comment = review_comment_ops::create(&txn, model).await?;
     let event_type = if comment.reply_to_id.is_some() {
         "review_reply"
     } else if comment.suggestion.is_some() {
@@ -268,7 +353,7 @@ pub async fn create_review_comment(
         "review_comment"
     };
     rg_db::ops::pr_event_ops::record(
-        db,
+        &txn,
         repo_id,
         pr.id,
         Some(author_id),
@@ -284,6 +369,7 @@ pub async fn create_review_comment(
         }),
     )
     .await?;
+    txn.commit().await?;
     Ok(comment)
 }
 

@@ -561,10 +561,10 @@ pub async fn get_issue(
     };
 
     match rg_core::issue::get_issue(&state.db, &owner, &repo, number).await {
-        Ok(issue) => {
-            let issue = issue_with_author(&state.db, issue).await;
-            (StatusCode::OK, Json(issue)).into_response()
-        }
+        Ok(issue) => match issue_close_detail(&state, &headers, issue).await {
+            Ok(issue) => (StatusCode::OK, Json(issue)).into_response(),
+            Err(error) => error.into_response(),
+        },
         Err(rg_core::error::CoreError::NotFound(message)) => {
             // A transferred issue keeps its old reference alive: redirect the
             // old repository/number to the issue's new location.
@@ -2483,5 +2483,173 @@ pub async fn get_issue_labels(
             Err(e) => AppError::from(e).into_response(),
         },
         Err(e) => AppError::from(e).into_response(),
+    }
+}
+
+async fn issue_close_detail(
+    state: &AppState,
+    headers: &HeaderMap,
+    issue: rg_db::entities::issue::Model,
+) -> Result<Value, AppError> {
+    use sea_orm::EntityTrait;
+    let metadata = rg_db::entities::issue_close_metadata::Entity::find_by_id(issue.id)
+        .one(&state.db)
+        .await
+        .map_err(AppError::internal)?;
+    let mut result = serde_json::to_value(issue_with_author(&state.db, issue.clone()).await)
+        .map_err(AppError::internal)?;
+    result["supports_issue_close_metadata"] = serde_json::json!(true);
+    if let Some(metadata) = metadata.filter(|_| issue.state == "closed") {
+        result["close_reason"] = serde_json::json!(metadata.reason);
+        if let Some(target_id) = metadata.duplicate_issue_id {
+            if let Some(target) = rg_db::ops::issue_ops::find_by_id(&state.db, target_id)
+                .await
+                .map_err(AppError::internal)?
+                .filter(|row| row.deleted_at.is_none())
+            {
+                if let Some(repo) = rg_db::ops::repo_ops::find_by_id(&state.db, target.repo_id)
+                    .await
+                    .map_err(AppError::internal)?
+                {
+                    let owner = rg_core::repo::service::repo_namespace(&state.db, &repo)
+                        .await
+                        .map_err(AppError::from)?;
+                    let actor = super::auth::extract_user_id(headers, &state.jwt_secret);
+                    if token_allows_destination(state, headers, &owner, &repo.name)
+                        .await
+                        .map_err(AppError::from)?
+                        && rg_core::repo::service::can_read_repo(&state.db, &repo, actor)
+                            .await
+                            .map_err(AppError::from)?
+                        && rg_db::ops::issue_ops::find_by_repo_and_number(
+                            &state.db,
+                            repo.id,
+                            target.number,
+                        )
+                        .await
+                        .ok()
+                        .flatten()
+                        .is_some_and(|row| row.id == target.id)
+                    {
+                        result["duplicate_of"] = serde_json::json!({"owner":owner,"repo":repo.name,"number":target.number});
+                    }
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct CloseIssueTarget {
+    pub owner: String,
+    pub repo: String,
+    pub number: i64,
+}
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct CloseIssueRequest {
+    pub expected_updated_at: String,
+    #[schema(value_type = Object)]
+    pub expected_snapshot: Value,
+    pub reason: String,
+    pub duplicate_of: Option<CloseIssueTarget>,
+    pub comment: Option<String>,
+}
+
+#[utoipa::path(post, path = "/repos/{owner}/{name}/issues/{number}/close", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    request_body = CloseIssueRequest,
+    responses((status = 200, description = "Issue closed atomically", body = serde_json::Value), (status = 409, description = "Version or state conflict")))]
+pub async fn close_issue_with_metadata(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+    Json(req): Json<CloseIssueRequest>,
+) -> impl IntoResponse {
+    let (source, actor) =
+        match super::repo_access::require_authenticated_read(&state, &headers, &owner, &repo).await
+        {
+            Ok(value) => value,
+            Err(error) => return error.into_response(),
+        };
+    let current = match rg_core::issue::get_issue(&state.db, &owner, &repo, number).await {
+        Ok(value) => value,
+        Err(error) => return AppError::from(error).into_response(),
+    };
+    let writer = match rg_core::repo::service::can_write_repo(&state.db, &source, Some(actor)).await
+    {
+        Ok(value) => value,
+        Err(error) => return AppError::from(error).into_response(),
+    };
+    if source.archived {
+        return AppError::forbidden("repository is archived").into_response();
+    }
+    if current.author_id != actor && !writer {
+        return AppError::forbidden("only the author or a repository writer may close this issue")
+            .into_response();
+    }
+    if current.is_locked && req.comment.is_some() && !writer {
+        return AppError::forbidden("issue is locked; only users with write access can comment")
+            .into_response();
+    }
+    if let Err(error) = super::validation::validate_optional_text(
+        &req.comment,
+        super::validation::MAX_BODY_LEN,
+        "comment body",
+    ) {
+        return error.into_response();
+    }
+    let target = if let Some(target) = req.duplicate_of {
+        if !matches!(
+            token_allows_destination(&state, &headers, &target.owner, &target.repo).await,
+            Ok(true)
+        ) {
+            return AppError::not_found("duplicate target not found").into_response();
+        }
+        let target_repo =
+            match super::repo_access::require_read(&state, &headers, &target.owner, &target.repo)
+                .await
+            {
+                Ok(value) => value,
+                Err(_) => return AppError::not_found("duplicate target not found").into_response(),
+            };
+        Some((target_repo.id, target.number))
+    } else {
+        None
+    };
+    match rg_core::issue::close::close_issue(
+        &state.db,
+        source.id,
+        number,
+        actor,
+        writer,
+        &req.expected_updated_at,
+        &req.expected_snapshot,
+        &req.reason,
+        target,
+        req.comment.as_deref(),
+    )
+    .await
+    {
+        Ok((issue, changed)) => {
+            if changed {
+                crate::api::audit::record_write(
+                    &state.db,
+                    actor,
+                    "issue.close",
+                    "issue",
+                    Some(issue.id),
+                    &format!("{owner}/{repo}#{number}"),
+                    &headers,
+                    serde_json::json!({"reason":req.reason}),
+                )
+                .await;
+            }
+            match issue_close_detail(&state, &headers, issue).await {
+                Ok(value) => (StatusCode::OK, Json(value)).into_response(),
+                Err(error) => error.into_response(),
+            }
+        }
+        Err(error) => AppError::from(error).into_response(),
     }
 }

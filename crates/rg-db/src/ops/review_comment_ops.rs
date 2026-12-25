@@ -16,7 +16,10 @@ pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<Revie
 }
 
 /// List all comments for a review, ordered by creation time.
-pub async fn list_by_review(db: &DatabaseConnection, review_id: i64) -> Result<Vec<ReviewComment>> {
+pub async fn list_by_review<C: ConnectionTrait>(
+    db: &C,
+    review_id: i64,
+) -> Result<Vec<ReviewComment>> {
     CommentEntity::find()
         .filter(review_comment::Column::ReviewId.eq(review_id))
         .order_by_asc(review_comment::Column::CreatedAt)
@@ -36,7 +39,7 @@ pub async fn list_by_pr(db: &DatabaseConnection, pr_id: i64) -> Result<Vec<Revie
 }
 
 /// Create a new review comment.
-pub async fn create(db: &DatabaseConnection, model: ActiveModel) -> Result<ReviewComment> {
+pub async fn create<C: ConnectionTrait>(db: &C, model: ActiveModel) -> Result<ReviewComment> {
     model.insert(db).await.context("db: create review comment")
 }
 

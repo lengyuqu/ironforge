@@ -29,11 +29,12 @@ struct Fixture {
     owner: &'static str,
     client: Client,
     db: rg_db::DatabaseConnection,
+    root: std::path::PathBuf,
 }
 
 impl Fixture {
     async fn new(owner: &'static str) -> Fixture {
-        let (base, db, _root) = spawn_test_app_on_env_db_with_root().await;
+        let (base, db, root) = spawn_test_app_on_env_db_with_root().await;
         let jwt = register_user(&base, owner, &format!("{owner}@example.com"), PW).await;
         let client = Client::new();
         let resp = client
@@ -50,6 +51,7 @@ impl Fixture {
             owner,
             client,
             db,
+            root,
         }
     }
 
@@ -161,8 +163,23 @@ async fn a_branch_with_an_open_pull_request_is_kept_and_a_closed_one_leaves_its_
     let (status, body) = f.delete(Some(&f.jwt), "agent/a", "").await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["reason"], "OPEN_PULL_REQUESTS", "{body}");
-    assert_eq!(body["error"]["details"]["pull_requests"][0]["number"], 1);
+    assert!(
+        body["error"]["details"].get("pull_requests").is_none(),
+        "branch errors must not reveal private PR coordinates"
+    );
     assert!(f.branches().await.contains(&"agent/a".to_string()));
+
+    // A merge claim is still using the branch and must block deletion.
+    let pr_id = pr["id"].as_i64().unwrap();
+    assert!(rg_db::ops::pull_request_ops::claim_merge(&f.db, pr_id)
+        .await
+        .unwrap());
+    let (status, body) = f.delete(Some(&f.jwt), "agent/a", "").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["reason"], "OPEN_PULL_REQUESTS");
+    rg_db::ops::pull_request_ops::restore_merge_claim(&f.db, pr_id)
+        .await
+        .unwrap();
 
     // Closed: the branch can go, and the pull request keeps its head.
     let (status, v) = f
@@ -185,6 +202,24 @@ async fn a_branch_with_an_open_pull_request_is_kept_and_a_closed_one_leaves_its_
         listed.starts_with(&tip),
         "the pull request must keep its head after the branch is deleted: {listed}"
     );
+    let (status, body) = f
+        .call(
+            reqwest::Method::PATCH,
+            "/pulls/1",
+            Some(&f.jwt),
+            Some(json!({"state":"open"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    let (status, body) = f
+        .call(
+            reqwest::Method::POST,
+            "/pulls",
+            Some(&f.jwt),
+            Some(json!({"title":"missing head", "head":"agent/a", "base":"main"})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
     // Gone is gone.
     let (status, _) = f.delete(Some(&f.jwt), "agent/a", "").await;
@@ -323,4 +358,113 @@ async fn a_branch_limited_token_deletes_only_inside_its_limit_and_is_audited() {
     let details: Value = serde_json::from_str(&row.details.unwrap()).unwrap();
     assert_eq!(details["branch"], "agent/ok");
     assert_eq!(details["access_token_id"], json!(token_id));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn protection_and_pr_creation_serialize_with_branch_deletion() {
+    let f = Fixture::new("bd_serial").await;
+    f.commit(&f.jwt, "race-rule", "rule.txt").await;
+    f.commit(&f.jwt, "race-pr", "pr.txt").await;
+    let (_, repo) = f.call(reqwest::Method::GET, "", Some(&f.jwt), None).await;
+    let repo_id = repo["id"].as_i64().unwrap();
+
+    let held = rg_core::repo::ref_safety::lock_repositories(&[repo_id]).await;
+    let client = f.client.clone();
+    let token = f.jwt.clone();
+    let url = f.api("/branches/protection");
+    let mut protect = tokio::spawn(async move {
+        client
+            .post(url)
+            .bearer_auth(token)
+            .json(&json!({"branch_name":"race-rule", "require_pr":true}))
+            .send()
+            .await
+            .unwrap()
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut protect)
+            .await
+            .is_err()
+    );
+    drop(held);
+    let protected = tokio::time::timeout(std::time::Duration::from_secs(10), protect)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(protected.status().is_success());
+    let (status, body) = f.delete(Some(&f.jwt), "race-rule", "").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["reason"], "BRANCH_PROTECTED");
+
+    let held = rg_core::repo::ref_safety::lock_repositories(&[repo_id]).await;
+    let client = f.client.clone();
+    let token = f.jwt.clone();
+    let url = f.api("/pulls");
+    let mut create = tokio::spawn(async move {
+        client
+            .post(url)
+            .bearer_auth(token)
+            .json(&json!({"title":"race", "head":"race-pr", "base":"main"}))
+            .send()
+            .await
+            .unwrap()
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut create)
+            .await
+            .is_err()
+    );
+    drop(held);
+    let created = tokio::time::timeout(std::time::Duration::from_secs(10), create)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(created.status(), StatusCode::CREATED);
+    let (status, body) = f.delete(Some(&f.jwt), "race-pr", "").await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"]["reason"], "OPEN_PULL_REQUESTS");
+    assert!(f.branches().await.contains(&"race-pr".to_string()));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn default_branch_change_waiting_for_git_lock_does_not_block_delete() {
+    let f = Fixture::new("bd_order").await;
+    f.commit(&f.jwt, "candidate", "candidate.txt").await;
+    let (_, repo) = f.call(reqwest::Method::GET, "", Some(&f.jwt), None).await;
+    let version = repo["settings_version"].as_str().unwrap().to_string();
+    let path = f.root.join(format!("{}/work.git", f.owner));
+    let held = rg_git::ref_updates::RefUpdateGuard::acquire(&path).await;
+    let client = f.client.clone();
+    let token = f.jwt.clone();
+    let url = f.api("");
+    let mut change = tokio::spawn(async move {
+        client
+            .patch(url)
+            .bearer_auth(token)
+            .json(&json!({"default_branch":"candidate", "expected_version":version}))
+            .send()
+            .await
+            .unwrap()
+    });
+    assert!(
+        tokio::time::timeout(std::time::Duration::from_millis(200), &mut change)
+            .await
+            .is_err()
+    );
+    let deleted = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        f.delete(Some(&f.jwt), "candidate", ""),
+    )
+    .await
+    .expect("delete must not deadlock");
+    assert_eq!(deleted.0, StatusCode::OK, "{}", deleted.1);
+    drop(held);
+    let changed = tokio::time::timeout(std::time::Duration::from_secs(10), change)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        !changed.status().is_success(),
+        "cannot set a deleted branch as default"
+    );
 }

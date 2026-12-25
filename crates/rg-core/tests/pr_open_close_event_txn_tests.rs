@@ -67,8 +67,7 @@ struct Fixture {
 }
 
 /// A fresh migrated database, the owner/repository the PR belongs to, and the
-/// directory the repository's bare git directory would live under (absent here:
-/// `create_pr` tolerates an unresolvable head).
+/// directory the repository's bare git directory lives under.
 async fn test_db() -> Fixture {
     std::env::set_var("IRONFORGE_ALLOW_LOCAL_OUTBOUND", "1");
     let template = migrated_template().await;
@@ -333,6 +332,37 @@ async fn logged_events(db: &DatabaseConnection, repo_id: i64, kind: &str) -> Vec
 async fn a_created_pr_logs_and_delivers_pull_request_opened_exactly_once() {
     let fixture = test_db().await;
     let db = &fixture.db;
+    let work = fixture._dir.path().join("work");
+    let bare = fixture.repo_root.join(format!("{OWNER}/{REPO}.git"));
+    std::fs::create_dir_all(bare.parent().unwrap()).unwrap();
+    let git = |args: &[&str]| {
+        rg_git::cli_gateway::global_gateway()
+            .as_ref()
+            .unwrap()
+            .run(args, None)
+            .unwrap()
+            .ensure_success()
+            .unwrap();
+    };
+    git(&["init", "--initial-branch=main", work.to_str().unwrap()]);
+    git(&["-C", work.to_str().unwrap(), "config", "user.name", "test"]);
+    git(&[
+        "-C",
+        work.to_str().unwrap(),
+        "config",
+        "user.email",
+        "test@example.invalid",
+    ]);
+    std::fs::write(work.join("README"), "fixture\n").unwrap();
+    git(&["-C", work.to_str().unwrap(), "add", "README"]);
+    git(&["-C", work.to_str().unwrap(), "commit", "-m", "initial"]);
+    git(&["-C", work.to_str().unwrap(), "branch", "feature"]);
+    git(&[
+        "clone",
+        "--bare",
+        work.to_str().unwrap(),
+        bare.to_str().unwrap(),
+    ]);
     let mut receiver = Receiver::spawn(200).await;
     subscribe(db, fixture.repo_id, &receiver.url(), "pull_request.opened").await;
 

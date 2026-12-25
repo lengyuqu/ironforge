@@ -129,7 +129,7 @@ mod legacy {
                 if parts
                     .iter()
                     .all(|part| !part.is_empty() && *part != "." && *part != "..")
-                    && matches!(parts.as_slice(), [_, _, "issues", _, "transfer"])
+                    && matches!(parts.as_slice(), [_, _, "issues", _, "transfer" | "close"])
                 {
                     return true;
                 }
@@ -165,6 +165,12 @@ mod legacy {
         let ["repos", _owner, _name, rest @ ..] = segments.as_slice() else {
             return false;
         };
+        if matches!(
+            rest,
+            ["issues", _, "close"] | ["pulls", _, "close" | "lock"]
+        ) {
+            return false;
+        }
         if rest == ["pulls", "compare"] {
             return false;
         }
@@ -662,7 +668,7 @@ fn legacy_in_allowlist(path: &str) -> bool {
         ["ai", "repos", owner, name, rest @ ..] if listed(owner, name) => rest,
         _ => return false,
     };
-    if path.starts_with("/repos/") && matches!(rest, ["issues", _, "transfer"]) {
+    if path.starts_with("/repos/") && matches!(rest, ["issues", _, "transfer" | "close"]) {
         return false;
     }
     !matches!(

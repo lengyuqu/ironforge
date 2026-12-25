@@ -3,6 +3,7 @@ pub mod branch;
 pub mod draft;
 pub mod patch;
 pub mod pick;
+pub mod ref_safety;
 pub mod refs;
 pub mod service;
 pub mod templates;

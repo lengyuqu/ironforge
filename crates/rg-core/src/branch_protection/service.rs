@@ -26,6 +26,7 @@ pub async fn create_protection(
     allowed_push_user_ids: Option<Vec<i64>>,
 ) -> CoreResult<ProtectedBranch> {
     let repo = resolve_repo(db, owner, repo_name).await?;
+    let _guard = crate::repo::ref_safety::lock_repositories(&[repo.id]).await;
 
     if branch_name.trim().is_empty() {
         return Err(CoreError::invalid_input("branch_name cannot be empty"));
@@ -127,6 +128,10 @@ pub async fn update_protection(
     let protection = protected_branch_ops::find_by_id(db, protection_id)
         .await?
         .ok_or_else(|| CoreError::not_found("protection rule not found"))?;
+    let _guard = crate::repo::ref_safety::lock_repositories(&[protection.repo_id]).await;
+    let protection = protected_branch_ops::find_by_id(db, protection_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("protection rule not found"))?;
 
     // SeaORM 2 converts a Model into an ActiveModel with every column marked
     // Unchanged, so only the fields explicitly set here are written. This is
@@ -196,6 +201,10 @@ pub async fn update_protection_for_repo(
 
 /// Delete a branch protection rule.
 pub async fn delete_protection(db: &DatabaseConnection, protection_id: i64) -> CoreResult<()> {
+    let protection = protected_branch_ops::find_by_id(db, protection_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("protection rule not found"))?;
+    let _guard = crate::repo::ref_safety::lock_repositories(&[protection.repo_id]).await;
     Ok(protected_branch_ops::delete_by_id(db, protection_id).await?)
 }
 

@@ -1,6 +1,8 @@
 //! Pull request service — create, diff, merge strategies, fork PR support.
+pub mod close_comment;
 mod collab;
 mod commit_diff;
+pub mod discussion;
 pub mod gix_patch;
 pub mod head_sync;
 pub mod merge_queue;
