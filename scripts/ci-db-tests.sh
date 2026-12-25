@@ -88,6 +88,9 @@ run() {
 }
 
 if [ "$suite" = all ]; then
+  # The transfer upgrade needs its own pre-migration fixture.
+  run cargo test -p rg-db --test issue_transfer_identity
+  run cargo test -p rg-http --test projects_tests -- --test-threads=1
   run cargo test -p rg-core --test multi_backend_smoke -- --ignored --nocapture
 
   for f in crates/rg-db/tests/collab_*.rs; do

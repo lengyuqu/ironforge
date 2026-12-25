@@ -15,7 +15,7 @@
 
 ## 数据模型
 
-迁移 `m20261224_120001_create_projects` 只新增两张表，不改已有表。
+迁移 `m20261224_120001_create_projects` 创建项目与条目。后续迁移 `m20261225_000001_issue_transfer_identity` 修复跨仓转移的稳定身份。
 
 ### `projects`
 
@@ -37,7 +37,7 @@
 |---|---|---|
 | `id` | BIGINT PK | 条目 ID |
 | `project_id` | BIGINT NOT NULL | FK `projects(id)` ON DELETE CASCADE |
-| `source_repo_id` | BIGINT NOT NULL | 源仓库稳定 ID，FK `repositories(id)` ON DELETE CASCADE |
+| `source_repo_id` | BIGINT NOT NULL | 对象当前所在仓库 ID，FK `repositories(id)` ON DELETE CASCADE |
 | `object_type` | VARCHAR(16) NOT NULL | `issue` / `pr` |
 | `object_id` | BIGINT NOT NULL | 源对象的数据库稳定 ID（不是仓库内编号） |
 | `status` | VARCHAR(16) NOT NULL | `todo` / `in_progress` / `done`，默认 `todo` |
@@ -48,18 +48,24 @@
 
 索引与约束：
 
-- `uq_project_items_source (project_id, source_repo_id, object_type, object_id)` 唯一：条目身份与并发去重都由数据库裁决，仓库改名、转移、编号变化都不影响关联。
+- `uq_project_item_object (project_id, object_type, object_id)` 保证同一项目只能收录同一对象一次。保留原 `uq_project_items_source` 索引，新增约束覆盖跨仓去重。
 - `idx_project_items_project_status (project_id, status)`。
 - `idx_project_items_source_repo (source_repo_id)`。
 
 ### 关联与删除语义
 
-- 关联由 `project_id + source_repo_id + object_type + object_id` 确定，不存仓库名、`owner/name` 或 Issue/PR 编号作为身份。
+- 关联由 `project_id + object_type + object_id` 确定，不存仓库名、`owner/name` 或 Issue/PR 编号作为身份。
 - Issue/PR 引用是多态的，因此不加外键；每次读取都会核对源对象仍存在、`repo_id == source_repo_id`，Issue 还需 `deleted_at IS NULL`，不满足则视为不可见（不出现在列表，也不计入任何计数）。
 - 仓库软删除只是设置 `repositories.deleted_at`：条目不删除，但动态可见性过滤将其隐藏；原路径被新仓库重用时新仓库是新的 `repositories.id`，旧条目不会挂到新仓库上。
 - 账号硬删除：`projects`、`project_items` 随用户外键级联删除，不阻断删除。
 - 仓库硬删除（含账号删除时的仓库级联）：`project_items` 随 `source_repo_id` 级联删除，不阻断删除。
 - 项目不提供删除 API；账号删除时随所有者级联。
+
+### Issue 跨仓转移
+
+- 转移在同一事务内改变所有关联条目的 `source_repo_id`、更新时间和版本，保留条目 ID、项目、状态和备注。关闭项目也随源对象重新定位，关闭状态不变。PR 与 Issue 使用不同的对象类型。
+- 添加条目在写事务中再次锁定并检查 Issue 位置。转移前取得的条目版本无法覆盖转移后的新位置。旧仓库权限不足以读取转移后的条目。
+- 升级时对同项目同 Issue 的多行按编辑时间、条目 ID 降序确定保留行。所有冲突行的原始状态、备注、来源和时间都写入 `project_item_transfer_conflicts`，随后保留行指向当前仓库。参见[运维说明](../operations.md)。
 
 ## 授权边界
 
@@ -98,7 +104,7 @@
 
 - 完全新增路由与表，不改 `/repos/{owner}/{name}/boards`、`ifg board`、`ifg project` 的行为、输出或 -R 语义。
 - 能力接口 `GET /collaboration/capabilities` 的 `api_capabilities` 追加 `projects.v1`，旧服务端没有该项，`ifg projects` 据此提示升级而不回退到创建仓库看板。
-- OpenAPI：新增路由与 DTO 均注册在 `openapi.rs`；`ifg` 的固定快照未更新，`fixtures/openapi/uncovered.txt` 中以 `p2-projects` 注释登记精确方法+路径，待快照刷新后移除。
+- OpenAPI：新增路由与 DTO 均注册在 `openapi.rs`。
 
 ## 后续
 

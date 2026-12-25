@@ -76,6 +76,18 @@
 
 ### Release 制品的存储升级
 
+**从 0.8.0 升级的 Issue 转移修复**。先停写并备份数据库、仓库、配置、附件和 Blob 存储，再启动单个新实例。新迁移 `m20261225_000001_issue_transfer_identity` 扫描当前和原始编号、转移日志两端，重建保留记录并修复项目引用。大库应预留排序、索引和冲突归档空间。旧服务端不维护这些记录，不能混写。需要回退时用原版本程序和成套备份恢复。
+
+升级后可在受控运维环境执行以下只读检查。项目备注属于私有数据，不要在公共日志中输出。
+
+```sql
+SELECT repo_id, number FROM issue_number_claims WHERE issue_id IS NULL;
+SELECT project_id, object_id, winner_id, COUNT(*) AS saved_rows
+FROM project_item_transfer_conflicts GROUP BY project_id, object_id, winner_id;
+```
+
+第一项表示历史同号冲突。需核对当前 Issue ID、`issue_transfers` 的来源及去向和原始引用，不要直接清空保留记录或盲选最后一跳。核实身份前读写该编号会被拒绝。第二项为项目冲突快照，保留最新编辑（同时编辑时取较大 ID），如需恢复不同备注，由项目所有者核对 `item_id` 与 `winner_id` 后通过正常项目编辑接口合并。删除项目会级联清理其归档。
+
 0.8.0 从 0.7.0 升级会自动应用六条迁移。停写后同时备份数据库、仓库、附件、Blob 后端和配置。只启动一个新实例，核对原发布附件下载、PR 指派、流水线历史和个人项目。旧流水线的尝试来源及旧队列的 SHA 绑定保持未知。旧发布沿用自动选择规则。回退时停机并使用成套备份和原版本程序恢复。
 
 其中迁移 `m20261224_000001_release_asset_keys` 在 `release_assets` 添加 `storage_key` 与 `name_key`，按发布和文件名摘要建立唯一索引。旧记录只冻结原位置，迁移不移动文件。同一发布的历史重名记录全保留，按 ID 分辨。新对象使用 `releases/v2/<repo_id>/<release_id>/<uuid>`，不依赖仓库路径。禁止混用旧写入端。若需回滚，使用升级前成套备份，勿直接丢弃存储键。
