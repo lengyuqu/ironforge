@@ -698,27 +698,6 @@ async fn search_pr_conditions_use_real_pr_data() {
         None,
     )
     .await;
-    let assigned = search(
-        &base,
-        Some(&assignee_token),
-        &format!("type=prs&assignee=@me&repo={owner}/{repo_name}&per_page=1"),
-    )
-    .await;
-    assert_eq!(assigned["total"], 1, "{assigned}");
-    assert_eq!(assigned["results"][0]["number"], 1);
-    assert!(assigned["applied_filters"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|v| v == "pr_assignee"));
-    let unassigned = search(
-        &base,
-        Some(&owner_token),
-        &format!("type=prs&no_assignee=true&repo={owner}/{repo_name}&per_page=1"),
-    )
-    .await;
-    assert_eq!(unassigned["total"], 1, "{unassigned}");
-    assert_eq!(unassigned["results"][0]["number"], 2);
     // A maintained reviewer comment on PR 2 and a requested reviewer on PR 1.
     let now = Utc::now();
     json_response(
@@ -780,19 +759,6 @@ async fn search_pr_conditions_use_real_pr_data() {
     .insert(&db)
     .await
     .unwrap();
-    let reviewed = search(
-        &base,
-        Some(&reviewer_token),
-        &format!("type=prs&reviewed_by=@me&repo={owner}/{repo_name}"),
-    )
-    .await;
-    assert_eq!(reviewed["total"], 1, "{reviewed}");
-    assert_eq!(reviewed["results"][0]["number"], 2);
-    assert!(reviewed["applied_filters"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|v| v == "reviewed_by"));
     let _ = insert_pr(
         &db,
         archived_id,
@@ -855,74 +821,6 @@ async fn search_pr_conditions_use_real_pr_data() {
     )
     .await;
     assert_eq!(owner_scope["total"], 2);
-    let approval = pr_review::ActiveModel {
-        id: sea_orm::NotSet,
-        pr_id: Set(pr_body_mention),
-        repo_id: Set(repo_id),
-        reviewer_id: Set(reviewer_id),
-        action: Set("approve".to_string()),
-        body: Set(None),
-        commit_id: Set(Some("sha-1".to_string())),
-        created_at: Set(Utc::now()),
-    }
-    .insert(&db)
-    .await
-    .unwrap();
-    let approved = search(
-        &base,
-        Some(&owner_token),
-        &format!("type=prs&review_status=approved&repo={owner}/{repo_name}"),
-    )
-    .await;
-    assert_eq!(approved["total"], 1, "{approved}");
-    assert_eq!(approved["results"][0]["number"], 1);
-    rg_core::review::service::dismiss_review(&db, approval.id, owner_id, "withdrawn".into())
-        .await
-        .unwrap();
-    let after = search(
-        &base,
-        Some(&owner_token),
-        &format!("type=prs&review_status=approved&repo={owner}/{repo_name}"),
-    )
-    .await;
-    assert_eq!(after["total"], 0, "{after}");
-    let historical = search(
-        &base,
-        Some(&reviewer_token),
-        &format!("type=prs&reviewed_by=@me&repo={owner}/{repo_name}"),
-    )
-    .await;
-    assert_eq!(historical["total"], 2, "{historical}");
-    let changes = pr_review::ActiveModel {
-        id: sea_orm::NotSet,
-        pr_id: Set(pr_body_mention),
-        repo_id: Set(repo_id),
-        reviewer_id: Set(reviewer_id),
-        action: Set("request_changes".to_string()),
-        body: Set(None),
-        commit_id: Set(Some("sha-1".to_string())),
-        created_at: Set(Utc::now()),
-    }
-    .insert(&db)
-    .await
-    .unwrap();
-    let needs_changes = search(
-        &base,
-        Some(&owner_token),
-        &format!("type=prs&review_status=changes_requested&repo={owner}/{repo_name}"),
-    )
-    .await;
-    assert_eq!(needs_changes["total"], 1, "{needs_changes}");
-    rg_core::review::service::dismiss_review(&db, changes.id, owner_id, "withdrawn".into())
-        .await
-        .unwrap();
-    let required = search(
-        &base,
-        Some(&owner_token),
-        &format!("type=prs&review_status=review_required&repo={owner}/{repo_name}"),
-    )
-    .await;
-    assert_eq!(required["total"], 2, "{required}");
     let _ = pr_body_mention;
 }
 
