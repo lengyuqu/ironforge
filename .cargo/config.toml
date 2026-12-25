@@ -2,8 +2,6 @@
 # Safe defaults: avoids sccache+incremental conflict and hardcoding Linux-only linkers.
 
 [build]
-# Resolve sccache from PATH so this config stays portable across machines and CI runners.
-rustc-wrapper = "sccache"
 # Cargo reads [build].incremental itself; [env] CARGO_INCREMENTAL alone still leaves
 # `-C incremental=...` in rustc invocations, which makes sccache treat all calls as non-cacheable.
 incremental = false
