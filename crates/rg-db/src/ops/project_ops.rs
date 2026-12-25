@@ -153,6 +153,7 @@ pub async fn update_item_if_version<C: ConnectionTrait>(
     expected_version: i64,
     status: Option<String>,
     note: Option<Option<String>>,
+    archived: Option<bool>,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<ProjectItem>> {
     let mut update = ItemEntity::update_many()
@@ -168,6 +169,9 @@ pub async fn update_item_if_version<C: ConnectionTrait>(
     }
     if let Some(note) = note {
         update = update.col_expr(project_item::Column::Note, Expr::value(note));
+    }
+    if let Some(archived) = archived {
+        update = update.col_expr(project_item::Column::Archived, Expr::value(archived));
     }
     let result = update
         .exec(db)

@@ -608,6 +608,15 @@ async fn cross_repo_projects_visibility_versions_and_compatibility() {
     assert_eq!(bob_items["pagination"]["total"], 0);
     assert!(bob_items["data"].as_array().unwrap().is_empty());
     assert_eq!(bob_items["item_count"], 0);
+    let bob_filtered = list_items(
+        &base,
+        &bob,
+        bob_project_id,
+        "?archived=false&object_state=open",
+    )
+    .await;
+    assert_eq!(bob_filtered["pagination"]["total"], 0);
+    assert_eq!(bob_filtered["item_count"], 0);
     check(
         Client::new()
             .get(format!(
@@ -889,6 +898,18 @@ async fn cross_repo_projects_visibility_versions_and_compatibility() {
     assert_eq!(limited_items["pagination"]["total"], 1);
     assert_eq!(limited_items["item_count"], 1);
     assert_eq!(limited_items["data"][0]["title"], "Fresh issue");
+    let limited_filtered = check(
+        Client::new()
+            .get(format!(
+                "{api}/projects/{project_id}/items?archived=false&object_state=open&per_page=100"
+            ))
+            .bearer_auth(&limited_pat),
+        200,
+    )
+    .await;
+    assert_eq!(limited_filtered["pagination"]["total"], 1);
+    assert_eq!(limited_filtered["item_count"], 1);
+    assert_eq!(limited_filtered["data"][0]["title"], "Fresh issue");
     // Items from other repositories are 404 to the limited token...
     check(
         Client::new()
@@ -1163,6 +1184,14 @@ async fn transfer_preserves_logical_project_items_and_reserves_every_hop() {
         "repo":format!("{name}/src"),"type":"issue","number":1,"note":"important","status":"in_progress"
     })),201).await;
     let iurl = format!("{purl}/items/{}", item["id"]);
+    check(
+        client
+            .patch(&iurl)
+            .bearer_auth(&token)
+            .json(&json!({"archived":true,"expected_version":1})),
+        200,
+    )
+    .await;
     let pr = check(
         add_item(&base, &token, project, &format!("{name}/src"), "pr", 1).await,
         201,
@@ -1222,7 +1251,8 @@ async fn transfer_preserves_logical_project_items_and_reserves_every_hop() {
     assert_eq!(current["object_id"], id);
     assert_eq!(current["status"], "in_progress");
     assert_eq!(current["note"], "important");
-    assert_eq!(current["version"], 2);
+    assert_eq!(current["archived"], true);
+    assert_eq!(current["version"], 3);
     check(
         client
             .post(format!("{purl}/reopen"))
@@ -1243,7 +1273,7 @@ async fn transfer_preserves_logical_project_items_and_reserves_every_hop() {
             .json(&json!({"expected_version":v,"note":"updated","status":"done"}))
     };
     check(change(1), 409).await;
-    check(change(2), 200).await;
+    check(change(3), 200).await;
     let returned = check(transfer("dest", 2, "src"), 200).await;
     assert_eq!(returned["number"], 3);
     for (r, n) in [("src", 1), ("dest", 2)] {
@@ -1260,7 +1290,8 @@ async fn transfer_preserves_logical_project_items_and_reserves_every_hop() {
         );
     }
     let after = check(client.get(&iurl).bearer_auth(&token), 200).await;
-    assert_eq!(after["version"], 4);
+    assert_eq!(after["version"], 5);
+    assert_eq!(after["archived"], true);
     assert_eq!(after["note"], "updated");
     assert_eq!(after["status"], "done");
     assert_eq!(after["source_repo_id"], a.id);
@@ -1348,6 +1379,16 @@ async fn ambiguous_legacy_number_cannot_select_or_mutate_an_issue() {
         let error = check(req.bearer_auth(&token), 409).await;
         assert_eq!(error["error"]["code"], "ISSUE_NUMBER_AMBIGUOUS");
     }
+    let project_id = create_project(&base, &token, "ambiguous item").await["id"]
+        .as_i64()
+        .unwrap();
+    let request = Client::new().post(format!("{base}/api/v1/projects/{project_id}/items")).bearer_auth(&token).json(&json!({"repo":format!("{name}/src"),"type":"issue","number":number,"expected_object_id":id}));
+    let error = check(request, 409).await;
+    assert_eq!(error["error"]["code"], "ISSUE_NUMBER_AMBIGUOUS");
+    assert_eq!(
+        list_items(&base, &token, project_id, "").await["pagination"]["total"],
+        0
+    );
     let issue = rg_db::ops::issue_ops::find_by_id(&db, id)
         .await
         .unwrap()
@@ -1358,4 +1399,183 @@ async fn ambiguous_legacy_number_cannot_select_or_mutate_an_issue() {
         create_issue(&base, &token, &name, "src", "after").await.1,
         number + 1
     );
+}
+
+#[tokio::test]
+async fn item_archive_preserves_identity_and_obeys_version_and_project_state() {
+    let (base, _db) = spawn_test_app_on_env_db().await;
+    let name = format!("ar-{}", tag());
+    let (token, _) = register_full(&base, &name, &format!("{name}@example.test")).await;
+    create_repo(&base, &token, "source", true, None).await;
+    create_issue(&base, &token, &name, "source", "Archived work").await;
+    let project = create_project(&base, &token, "archive test").await;
+    let project_id = project["id"].as_i64().unwrap();
+    let item = check(
+        add_item(
+            &base,
+            &token,
+            project_id,
+            &format!("{name}/source"),
+            "issue",
+            1,
+        )
+        .await,
+        201,
+    )
+    .await;
+    assert_eq!(item["archived"], false);
+    let item_id = item["id"].as_i64().unwrap();
+    let url = format!("{base}/api/v1/projects/{project_id}/items/{item_id}");
+    let archived = check(
+        Client::new()
+            .patch(&url)
+            .bearer_auth(&token)
+            .json(&json!({"archived":true,"expected_version":1})),
+        200,
+    )
+    .await;
+    assert_eq!(archived["archived"], true);
+    assert_eq!(archived["id"], item["id"]);
+    assert_eq!(archived["object_id"], item["object_id"]);
+    assert_eq!(archived["version"], 2);
+    check(
+        Client::new()
+            .patch(&url)
+            .bearer_auth(&token)
+            .json(&json!({"archived":false,"expected_version":1})),
+        409,
+    )
+    .await;
+    let restored = check(
+        Client::new()
+            .patch(&url)
+            .bearer_auth(&token)
+            .json(&json!({"archived":false,"expected_version":2})),
+        200,
+    )
+    .await;
+    assert_eq!(restored["archived"], false);
+    assert_eq!(restored["version"], 3);
+    let first = Client::new()
+        .patch(&url)
+        .bearer_auth(&token)
+        .json(&json!({"archived":true,"expected_version":3}));
+    let second = Client::new()
+        .patch(&url)
+        .bearer_auth(&token)
+        .json(&json!({"archived":true,"expected_version":3}));
+    let (first, second) = tokio::join!(first.send(), second.send());
+    let mut statuses = vec![
+        first.unwrap().status().as_u16(),
+        second.unwrap().status().as_u16(),
+    ];
+    statuses.sort_unstable();
+    assert_eq!(statuses, vec![200, 409]);
+    check(
+        Client::new()
+            .post(format!("{base}/api/v1/projects/{project_id}/close"))
+            .bearer_auth(&token)
+            .json(&json!({"expected_version":1})),
+        200,
+    )
+    .await;
+    check(
+        Client::new()
+            .patch(&url)
+            .bearer_auth(&token)
+            .json(&json!({"archived":true,"expected_version":4})),
+        409,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn item_filters_apply_before_pagination_and_counts() {
+    let (base, _db) = spawn_test_app_on_env_db().await;
+    let name = format!("fl-{}", tag());
+    let (token, _) = register_full(&base, &name, &format!("{name}@example.test")).await;
+    create_repo(&base, &token, "source", true, None).await;
+    let root = format!("{base}/api/v1/repos/{name}/source");
+    check(
+        Client::new()
+            .post(format!("{root}/labels"))
+            .bearer_auth(&token)
+            .json(&json!({"name":"bug","color":"#3874de"})),
+        201,
+    )
+    .await;
+    for title in ["matching one", "matching two", "unmatched"] {
+        let wanted = title.starts_with("matching");
+        let issue = check(Client::new().post(format!("{root}/issues")).bearer_auth(&token).json(&json!({"title":title,"labels":if wanted {vec!["bug"]} else {vec![]},"assignees":if wanted {vec![name.as_str()]} else {vec![]}})), 201).await;
+        if wanted {
+            check(
+                Client::new()
+                    .patch(format!("{root}/issues/{}", issue["number"]))
+                    .bearer_auth(&token)
+                    .json(&json!({"state":"closed"})),
+                200,
+            )
+            .await;
+        }
+    }
+    let project_id = create_project(&base, &token, "filter test").await["id"]
+        .as_i64()
+        .unwrap();
+    for number in 1..=3 {
+        check(
+            add_item(
+                &base,
+                &token,
+                project_id,
+                &format!("{name}/source"),
+                "issue",
+                number,
+            )
+            .await,
+            201,
+        )
+        .await;
+    }
+    let page = list_items(
+        &base,
+        &token,
+        project_id,
+        "?assignee=%40me&label=bug&object_state=closed&archived=false&per_page=1&page=2",
+    )
+    .await;
+    assert_eq!(page["pagination"]["total"], 2);
+    assert_eq!(page["data"].as_array().unwrap().len(), 1);
+    assert_eq!(page["item_count"], 2);
+    assert_eq!(page["status_counts"]["todo"], 2);
+}
+
+#[tokio::test]
+async fn item_add_rejects_stale_object_identity_before_write() {
+    let (base, _db) = spawn_test_app_on_env_db().await;
+    let name = format!("st-{}", tag());
+    let (token, _) = register_full(&base, &name, &format!("{name}@example.test")).await;
+    create_repo(&base, &token, "source", true, None).await;
+    let (issue_id, _) = create_issue(&base, &token, &name, "source", "Stable identity").await;
+    let p = create_project(&base, &token, "stable").await;
+    assert_eq!(p["supports_stable_item_write"], true);
+    let project_id = p["id"].as_i64().unwrap();
+    let url = format!("{base}/api/v1/projects/{project_id}/items");
+    let body = json!({"repo":format!("{name}/source"),"type":"issue","number":1,"expected_object_id":issue_id + 1});
+    check(
+        Client::new().post(&url).bearer_auth(&token).json(&body),
+        409,
+    )
+    .await;
+    assert_eq!(
+        list_items(&base, &token, project_id, "").await["pagination"]["total"],
+        0
+    );
+    let mut body = body;
+    body["expected_object_id"] = json!(issue_id);
+    let item = check(
+        Client::new().post(&url).bearer_auth(&token).json(&body),
+        201,
+    )
+    .await;
+    assert_eq!(item["object_id"], issue_id);
 }

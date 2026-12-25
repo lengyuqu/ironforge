@@ -78,6 +78,9 @@ pub struct AddProjectItemRequest {
     pub object_type: String,
     /// Issue or pull-request number in that repository.
     pub number: i64,
+    /// Stable object ID expected at this number; mismatch refuses the write.
+    #[serde(default)]
+    pub expected_object_id: Option<i64>,
     /// `todo` (default), `in_progress` or `done`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
@@ -97,6 +100,8 @@ pub struct UpdateProjectItemRequest {
     )]
     pub note: Option<Option<String>>,
     pub expected_version: i64,
+    #[serde(default)]
+    pub archived: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -119,6 +124,14 @@ pub struct ListProjectItemsQuery {
     /// Current `owner/name` of a source repository
     #[serde(default)]
     pub repo: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub object_state: Option<String>,
+    #[serde(default)]
+    pub archived: Option<bool>,
     #[serde(flatten)]
     pub pagination: PaginationParams,
 }
@@ -153,6 +166,9 @@ pub struct ProjectResponse {
     pub item_count: u64,
     /// Visible item counts per built-in status.
     pub status_counts: StatusCountsDto,
+    pub supports_item_filters: bool,
+    pub supports_stable_item_write: bool,
+    pub supports_item_archive: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -177,6 +193,7 @@ pub struct ProjectItemResponse {
     /// Built-in project status: `todo`, `in_progress` or `done`.
     pub status: String,
     pub note: Option<String>,
+    pub archived: bool,
     pub version: i64,
     pub created_by: i64,
     pub created_at: String,
@@ -270,6 +287,9 @@ fn project_response(
         updated_at: rfc3339(project.updated_at),
         item_count,
         status_counts: counts_dto(counts),
+        supports_item_filters: true,
+        supports_stable_item_write: true,
+        supports_item_archive: true,
     }
 }
 
@@ -287,6 +307,7 @@ fn item_response(entry: rg_core::project::VisibleItem) -> ProjectItemResponse {
         object_state: entry.object_state,
         status: entry.item.status,
         note: entry.item.note,
+        archived: entry.item.archived,
         version: entry.item.version,
         created_by: entry.item.created_by,
         created_at: rfc3339(entry.item.created_at),
@@ -549,6 +570,10 @@ pub async fn reopen_project(
         ("status" = Option<String>, Query, description = "todo, in_progress or done"),
         ("type" = Option<String>, Query, description = "issue or pr"),
         ("repo" = Option<String>, Query, description = "Current owner/name of a source repository"),
+        ("assignee" = Option<String>, Query, description = "Assignee username or @me"),
+        ("label" = Option<String>, Query, description = "Exact label name"),
+        ("object_state" = Option<String>, Query, description = "open, closed or merged"),
+        ("archived" = Option<bool>, Query, description = "Project item archive flag"),
         ("page" = Option<u64>, Query, description = "Page number (1-based, default 1)"),
         ("per_page" = Option<u64>, Query, description = "Items per page (default 20, max 100)"),
     ),
@@ -591,6 +616,18 @@ pub async fn list_project_items(
             None => None,
             Some(raw) => Some(split_repo(raw)?),
         },
+        assignee: query.assignee.filter(|v| !v.is_empty()),
+        label: query.label.filter(|v| !v.is_empty()),
+        object_state: match query.object_state.as_deref() {
+            None | Some("all") => None,
+            Some("open" | "closed" | "merged") => query.object_state.clone(),
+            Some(_) => {
+                return Err(AppError::bad_request(
+                    "object_state must be open, closed, merged or all".to_string(),
+                ))
+            }
+        },
+        archived: query.archived,
     };
     let page = rg_core::project::service::list_items(
         &state.db,
@@ -642,6 +679,7 @@ pub async fn add_project_item(
         &name,
         &body.object_type,
         body.number,
+        body.expected_object_id,
         body.status.as_deref(),
         body.note.as_deref(),
     )
@@ -714,6 +752,7 @@ pub async fn update_project_item(
         item_id,
         body.status.as_deref(),
         body.note.as_ref().map(|value| value.as_deref()),
+        body.archived,
         body.expected_version,
     )
     .await?;
