@@ -16,12 +16,12 @@ use super::repo_access::require_admin;
 use crate::error::AppError;
 use crate::AppState;
 use axum::{
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::{Path as FsPath, PathBuf};
 use utoipa::ToSchema;
 
@@ -36,6 +36,26 @@ pub struct CacheEntryResponse {
     pub created_at: chrono::DateTime<chrono::Utc>,
     pub last_accessed_at: chrono::DateTime<chrono::Utc>,
     pub expires_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct CacheInventoryResponse {
+    pub inventory_version: u8,
+    pub repo_id: i64,
+    pub entries: Vec<CacheEntryResponse>,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum CacheListResponse {
+    Entries(Vec<CacheEntryResponse>),
+    Inventory(CacheInventoryResponse),
+}
+
+#[derive(Default, Deserialize)]
+pub struct CacheListQuery {
+    #[serde(default)]
+    inventory: bool,
 }
 
 pub(crate) fn cache_root(state: &AppState) -> PathBuf {
@@ -94,9 +114,9 @@ fn response(entry: rg_db::entities::ci_cache_entry::Model, size: i64) -> CacheEn
     get,
     path = "/repos/{owner}/{name}/actions/caches",
     tag = "CI/CD",
-    params(("owner" = String, Path), ("name" = String, Path)),
+    params(("owner" = String, Path), ("name" = String, Path), ("inventory" = Option<bool>, Query, description = "Return a complete metadata inventory for bulk deletion")),
     responses(
-        (status = 200, body = [CacheEntryResponse]),
+        (status = 200, description = "Cache entries; inventory=true returns the versioned metadata inventory", body = CacheListResponse),
         (status = 401, body = serde_json::Value),
         (status = 403, body = serde_json::Value),
         (status = 404, body = serde_json::Value),
@@ -105,6 +125,7 @@ fn response(entry: rg_db::entities::ci_cache_entry::Model, size: i64) -> CacheEn
 pub async fn list(
     State(state): State<AppState>,
     Path((owner, name)): Path<(String, String)>,
+    Query(query): Query<CacheListQuery>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
     let (repo, _) = match require_admin(&state, &headers, &owner, &name).await {
@@ -115,6 +136,26 @@ pub async fn list(
         Ok(entries) => entries,
         Err(error) => return AppError::internal(error).into_response(),
     };
+    if query.inventory {
+        // Do not reconcile or silently omit rows: deletion validates every
+        // archive path independently and reports failures to the caller.
+        let inventory: Vec<_> = entries
+            .into_iter()
+            .map(|entry| {
+                let size = entry.size;
+                response(entry, size)
+            })
+            .collect();
+        return (
+            StatusCode::OK,
+            Json(CacheInventoryResponse {
+                inventory_version: 1,
+                repo_id: repo.id,
+                entries: inventory,
+            }),
+        )
+            .into_response();
+    }
     let mut listed = Vec::new();
     let now = chrono::Utc::now();
     for entry in entries {

@@ -582,6 +582,28 @@ async fn cache_management_enforces_admin_repo_scope_and_reconciles_files() {
         .unwrap();
     assert_eq!(listed.len(), 1);
     let cache_id = listed[0]["id"].as_i64().unwrap();
+    let inventory: Value = client
+        .get(format!("{list_a_url}?inventory=true"))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inventory["inventory_version"], 1);
+    assert_eq!(inventory["repo_id"], repo_a);
+    assert_eq!(inventory["entries"][0]["id"], cache_id);
+    assert_eq!(
+        client
+            .get(format!("{list_a_url}?inventory=true"))
+            .bearer_auth(&writer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
     assert_eq!(listed[0]["key_hash"], cache_hash("shared-key"));
     assert_eq!(listed[0]["size"], 12);
     assert_eq!(
