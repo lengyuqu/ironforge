@@ -94,6 +94,12 @@ pub struct CommitSearchPage {
     pub truncated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scan_bounded: Option<bool>,
+    /// Stable repository identity for opt-in bounded scans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<i64>,
+    /// Repository identity and read access were guarded and rechecked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_guarded: Option<bool>,
 }
 
 /// GET /api/v1/repos/{owner}/{name}/search/commits
@@ -109,7 +115,7 @@ pub struct CommitSearchPage {
         ("path" = Option<String>, Query, description = "Only commits touching this repository-relative path"),
         ("limit" = Option<u64>, Query, description = "Max rows (default 20, max 100)"),
         ("offset" = Option<u64>, Query, description = "Rows to skip (default 0)"),
-        ("bounded" = Option<bool>, Query, description = "Bound examined path-history commits to 2000"),
+        ("bounded" = Option<bool>, Query, description = "Guard repository identity, recheck read access, and bound examined path-history commits to 2000"),
     ),
     responses(
         (status = 200, description = "Matching commits, newest first unless sort says otherwise", body = CommitSearchPage),
@@ -123,6 +129,31 @@ pub async fn search_commits(
     Path((owner, name)): Path<(String, String)>,
     headers: HeaderMap,
     Query(params): Query<CommitSearchQuery>,
+) -> Result<Json<CommitSearchPage>, AppError> {
+    if params.bounded == Some(true) {
+        return tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+            let _guard = rg_core::repo::service::lock_repository_lifecycle().await;
+            search_commits_inner(state, owner, name, headers, params, true).await
+        })
+        .await
+        .map_err(|_| {
+            AppError::coded(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "SCOPED_SEARCH_TIMEOUT",
+                "scoped search exceeded its server time budget",
+            )
+        })?;
+    }
+    search_commits_inner(state, owner, name, headers, params, false).await
+}
+
+async fn search_commits_inner(
+    state: AppState,
+    owner: String,
+    name: String,
+    headers: HeaderMap,
+    params: CommitSearchQuery,
+    scoped: bool,
 ) -> Result<Json<CommitSearchPage>, AppError> {
     let repo = repo_access::require_read(&state, &headers, &owner, &name).await?;
     let repo_path = existing_repo_path(&state, &owner, &name)?;
@@ -214,6 +245,13 @@ pub async fn search_commits(
     .await
     .map_err(AppError::from)?;
 
+    if scoped {
+        let current = repo_access::require_read(&state, &headers, &owner, &name).await?;
+        if current.id != repo.id {
+            return Err(AppError::not_found("repository no longer available"));
+        }
+    }
+
     Ok(Json(CommitSearchPage {
         r#ref: page.git_ref,
         commit_sha: page.commit_sha,
@@ -234,6 +272,8 @@ pub async fn search_commits(
         offset,
         truncated: page.truncated,
         scan_bounded: params.bounded.filter(|value| *value),
+        repository_id: params.bounded.filter(|value| *value).map(|_| repo.id),
+        scope_guarded: scoped.then_some(true),
     }))
 }
 

@@ -446,3 +446,96 @@ async fn search_pr_conditions_use_real_pr_data() {
     assert_eq!(required["total"], 2, "{required}");
     let _ = pr_body_mention;
 }
+
+#[tokio::test]
+async fn scoped_git_search_rechecks_access_after_waiting_for_lifecycle_guard() {
+    let (base, _db) = spawn_test_app_on_env_db().await;
+    let suffix = suffix("guard");
+    let owner = format!("guard-owner-{suffix}");
+    let reader = format!("guard-reader-{suffix}");
+    let (owner_token, _) = register_full(&base, &owner, &format!("{owner}@example.com")).await;
+    let (reader_token, reader_id) =
+        register_full(&base, &reader, &format!("{reader}@example.com")).await;
+    let repo = format!("guard-private-{suffix}");
+    create_org_repo(&base, &owner_token, &owner, &repo, None, true).await;
+    json_response(
+        Client::new()
+            .post(format!("{base}/api/v1/repos/{owner}/{repo}/collaborators"))
+            .bearer_auth(&owner_token)
+            .json(&json!({"username":reader,"permission":"read"})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let guard = rg_core::repo::service::lock_repository_lifecycle().await;
+    let code_url = format!(
+        "{base}/api/v1/ai/repos/{owner}/{repo}/search/code?q=secret&source=git&scoped=true"
+    );
+    let commit_url =
+        format!("{base}/api/v1/repos/{owner}/{repo}/search/commits?q=secret&bounded=true");
+    let token = reader_token.clone();
+    let code = tokio::spawn(async move {
+        Client::new()
+            .get(code_url)
+            .bearer_auth(token)
+            .send()
+            .await
+            .unwrap()
+    });
+    let commit = tokio::spawn(async move {
+        Client::new()
+            .get(commit_url)
+            .bearer_auth(reader_token)
+            .send()
+            .await
+            .unwrap()
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(
+        !code.is_finished() && !commit.is_finished(),
+        "guarded requests must wait"
+    );
+    let revoked = Client::new()
+        .delete(format!(
+            "{base}/api/v1/repos/{owner}/{repo}/collaborators/{reader_id}"
+        ))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert!(revoked.status().is_success());
+    drop(guard);
+    for response in [code.await.unwrap(), commit.await.unwrap()] {
+        assert!(matches!(
+            response.status(),
+            StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+        ));
+        let body = response.text().await.unwrap();
+        assert!(!body.contains(&repo));
+        assert!(!body.contains("secret"));
+    }
+}
+
+#[tokio::test]
+#[ignore = "exercises the full 30-second scoped server deadline"]
+async fn scoped_search_lock_timeout_returns_no_repository_data() {
+    let (base, _db) = spawn_test_app_on_env_db().await;
+    let suffix = suffix("locktimeout");
+    let owner = format!("timeout-owner-{suffix}");
+    let (token, _) = register_full(&base, &owner, &format!("{owner}@example.com")).await;
+    let repo = format!("timeout-private-{suffix}");
+    create_org_repo(&base, &token, &owner, &repo, None, true).await;
+    let guard = rg_core::repo::service::lock_repository_lifecycle().await;
+    let response = Client::new()
+        .get(format!(
+            "{base}/api/v1/repos/{owner}/{repo}/search/commits?q=secret&bounded=true"
+        ))
+        .bearer_auth(token)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let body = response.text().await.unwrap();
+    assert!(!body.contains(&repo));
+    assert!(!body.contains("secret"));
+    drop(guard);
+}

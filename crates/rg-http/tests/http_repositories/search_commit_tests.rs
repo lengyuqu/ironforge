@@ -134,6 +134,7 @@ async fn commit_search_matches_the_subject_and_reports_the_ref() {
         body.get("scan_bounded").is_none(),
         "legacy envelope stays unchanged"
     );
+    assert!(body.get("repository_id").is_none());
     // Newest first by default.
     assert_eq!(
         messages(&body),
@@ -146,6 +147,8 @@ async fn commit_search_matches_the_subject_and_reports_the_ref() {
     .await;
     assert_eq!(status, 200, "{bounded}");
     assert_eq!(bounded["scan_bounded"], true);
+    assert_eq!(bounded["scope_guarded"], true);
+    assert!(bounded["repository_id"].as_i64().is_some());
 }
 
 #[tokio::test]

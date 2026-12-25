@@ -433,9 +433,23 @@ async fn code_filters_precede_paging_and_explicit_git_refs_use_their_own_tree() 
         .to_str()
         .unwrap()
         .to_owned();
+    let repository_id = response.headers()["x-code-search-repo-id"]
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert!(response.headers().get("x-code-search-scoped").is_none());
     assert_eq!(commit.len(), 40);
     let hits = response.json::<serde_json::Value>().await.unwrap();
     assert_eq!(hits[0]["file_path"], "only.rs");
+    assert_eq!(hits[0]["repo_id"].to_string(), repository_id);
+    let scoped = search("q=branchonly&ref=topic&source=git&scoped=true")
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert_eq!(scoped.headers()["x-code-search-scoped"], "true");
+    assert_eq!(scoped.headers()["x-code-search-repo-id"], repository_id);
     git(
         &[
             "-c",
