@@ -15,6 +15,8 @@ export interface PackageSummaryResponse {
 interface PackageRegistry {
   package_type: string;
   enabled: boolean;
+  /** What this package type can do beyond publish/delete (server-declared). */
+  capabilities?: { yank?: boolean };
 }
 
 interface PackageListByTypeResponse {
@@ -109,6 +111,14 @@ function filterPackagesByQuery(packages: PackageSummaryResponse[], query?: strin
 }
 
 export const packages = {
+  /**
+   * Which package types this repository has enabled, and what each can do.
+   * The web client asks instead of keeping its own copy of the list: the
+   * withdrawal endpoint refuses types whose protocol has no meaning for the
+   * flag, and a client-side list drifts as soon as an adapter changes.
+   */
+  registries: (owner: string, repo: string) =>
+    request<RegistryListResponse>(`/repos/${owner}/${repo}/packages`),
   containerTags: (owner: string, repo: string, signal?: AbortSignal) =>
     request<{ image: string; tags: string[] }>(`/repos/${owner}/${repo}/packages/container-tags`, { signal }),
   list: async (owner: string, repo: string, pkg_type?: string, page?: number, perPage?: number, query?: string) => {

@@ -4,6 +4,7 @@
 //! account out for good.
 
 use crate::common::spawn_test_app_with_db;
+use sea_orm::ActiveModelTrait;
 
 const JWT_SECRET: &str = "test-secret-key";
 
@@ -40,16 +41,27 @@ async fn link_provider(db: &rg_db::DatabaseConnection, user_id: i64, slug: &str)
 }
 
 /// Turning MFA off must work for an account whose only credential is the
-/// identity provider: there is no local password to ask for.
+/// identity provider: there is no local password to ask for, so it proves
+/// possession of the second factor instead.
 #[tokio::test]
 async fn an_sso_account_can_disable_mfa_without_a_local_password() {
     let (base, db) = spawn_test_app_with_db().await;
     let (user_id, token) = sso_user(&db, "ssomfa").await;
     link_provider(&db, user_id, "corp").await;
+
+    // The code an authenticator would show, from the secret stored for MFA.
+    let (secret, _url, _qr) =
+        rg_core::auth::totp::generate_secret("ssomfa", "IronForge").expect("generate a secret");
+    let enc_key = rg_core::auth::encryption::derive_key(JWT_SECRET);
+    let stored = rg_core::auth::encryption::encrypt(&secret, &enc_key).expect("encrypt");
+    rg_db::ops::user_ops::update_totp_secret(&db, user_id, &stored)
+        .await
+        .expect("store the secret");
     rg_db::ops::user_ops::enable_mfa(&db, user_id, "totp")
         .await
         .expect("enable mfa");
 
+    // A bare session is not enough: the second factor has to be proved.
     let resp = reqwest::Client::new()
         .post(format!("{base}/api/v1/users/mfa/disable"))
         .bearer_auth(&token)
@@ -59,8 +71,30 @@ async fn an_sso_account_can_disable_mfa_without_a_local_password() {
         .unwrap();
     assert_eq!(
         resp.status(),
+        400,
+        "a bare session must not remove the second factor"
+    );
+
+    use totp_rs::Secret;
+    let parsed = Secret::try_from_base32(&secret).expect("base32 secret");
+    let code = totp_rs::Builder::new()
+        .with_secret(parsed)
+        .build()
+        .expect("build a TOTP")
+        .generate_current()
+        .to_string();
+
+    let resp = reqwest::Client::new()
+        .post(format!("{base}/api/v1/users/mfa/disable"))
+        .bearer_auth(&token)
+        .json(&serde_json::json!({ "code": code }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status(),
         200,
-        "an SSO account must be able to turn MFA off, got {}: {}",
+        "an SSO account must be able to turn MFA off with a code, got {}: {}",
         resp.status(),
         resp.text().await.unwrap_or_default()
     );
@@ -93,8 +127,23 @@ async fn the_only_sign_in_method_cannot_be_unlinked() {
         resp.status()
     );
 
-    // A second provider makes the first removable.
+    // A second provider that is *enabled* makes the first removable: a link
+    // alone is not an entrance, the provider has to be switched on.
     link_provider(&db, user_id, "other").await;
+    let now = chrono::Utc::now();
+    rg_db::entities::sso_provider::ActiveModel {
+        name: sea_orm::Set("other".to_string()),
+        slug: sea_orm::Set("other".to_string()),
+        provider_type: sea_orm::Set("oauth2".to_string()),
+        enabled: sea_orm::Set(true),
+        created_at: sea_orm::Set(now),
+        updated_at: sea_orm::Set(now),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .expect("insert the second provider");
+
     let resp = reqwest::Client::new()
         .delete(format!("{base}/api/v1/auth/sso/corp/unlink"))
         .bearer_auth(&token)
@@ -104,7 +153,7 @@ async fn the_only_sign_in_method_cannot_be_unlinked() {
     assert_eq!(
         resp.status(),
         200,
-        "a second provider keeps the account reachable"
+        "a second enabled provider keeps the account reachable"
     );
 }
 

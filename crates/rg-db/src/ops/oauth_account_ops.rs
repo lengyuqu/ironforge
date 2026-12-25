@@ -1,4 +1,5 @@
 //! OAuth account operations.
+use anyhow::Context;
 use sea_orm::*;
 
 use crate::entities::oauth_account;
@@ -82,6 +83,63 @@ pub async fn upsert(
     }
 }
 
+/// Delete a link **unless it is the account's last usable way in**, in one
+/// statement.
+///
+/// The caller has already decided what "usable" means (a local password, or a
+/// link to a provider that is enabled). Putting that condition in the `DELETE`
+/// closes the window between the check and the write: two concurrent unlinks of
+/// two different providers would each see the other and both succeed.
+///
+/// `enabled_providers` is the list of provider slugs that can actually sign
+/// somebody in; an empty list means only a local password counts.
+///
+/// Returns `true` when the row was removed.
+pub async fn delete_by_id_guarding_sign_in<C: ConnectionTrait>(
+    db: &C,
+    id: i64,
+    user_id: i64,
+    enabled_providers: &[String],
+) -> std::result::Result<bool, anyhow::Error> {
+    let backend = db.get_database_backend();
+
+    // Another enabled link, if any remain.
+    let other_link = if enabled_providers.is_empty() {
+        "0 = 1".to_string()
+    } else {
+        let placeholders = vec!["?"; enabled_providers.len()].join(", ");
+        format!(
+            "EXISTS (SELECT 1 FROM oauth_accounts AS other \
+                       WHERE other.user_id = ? AND other.id <> ? \
+                         AND other.provider IN ({placeholders}))"
+        )
+    };
+    let sql = format!(
+        "DELETE FROM oauth_accounts \
+           WHERE id = ? AND user_id = ? \
+             AND (EXISTS (SELECT 1 FROM users \
+                          WHERE id = ? AND auth_provider = 'local' \
+                            AND password_hash <> '') \
+                  OR {other_link})"
+    );
+
+    let mut values: Vec<sea_orm::Value> = vec![id.into(), user_id.into(), user_id.into()];
+    if !enabled_providers.is_empty() {
+        values.push(user_id.into());
+        values.push(id.into());
+        for provider in enabled_providers {
+            values.push(provider.as_str().into());
+        }
+    }
+
+    let statement =
+        sea_orm::Statement::from_sql_and_values(backend, crate::prepare_sql(backend, &sql), values);
+    let result = db
+        .execute_raw(statement)
+        .await
+        .context("db: guarded oauth unlink")?;
+    Ok(result.rows_affected() > 0)
+}
 /// Delete an OAuth account by id (must belong to user).
 pub async fn delete_by_id(db: &DatabaseConnection, id: i64, user_id: i64) -> Result<(), DbErr> {
     let some = Entity::find()

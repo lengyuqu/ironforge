@@ -15,6 +15,7 @@
   import { createT, formatDate } from '$lib/i18n';
   import { toErrorMessage } from '$lib/utils/error';
   import { createLatest } from '$lib/utils/latest';
+  import { downloadApiFile } from '$lib/api/_base.svelte';
 
   const t = createT();
   const latest = createLatest();
@@ -48,6 +49,7 @@
   let resolved = $state<ResolvedSkill | null>(null);
   let resolveError = $state('');
   let resolving = $state(false);
+  let downloading = $state<string | null>(null);
   $effect(() => {
     void load(owner, repo);
     return latest.invalidate;
@@ -141,6 +143,27 @@
       detailError = toErrorMessage(e, t('registry.file_failed'));
     } finally {
       fileLoading = false;
+    }
+  }
+
+  /**
+   * Download the bundle through the API client rather than a bare link: a
+   * plain href skipped both the `/api/v1` prefix and the session header, so a
+   * private repository's archive could not be fetched.
+   */
+  async function downloadArchive(version: string) {
+    if (!detail) return;
+    try {
+      downloading = version;
+      detailError = '';
+      await downloadApiFile(
+        skillRegistry.archivePath(owner, repo, detail.name, version),
+        `${detail.name}-${version}.tar.gz`,
+      );
+    } catch (e) {
+      detailError = toErrorMessage(e, t('registry.download_failed'));
+    } finally {
+      downloading = null;
     }
   }
 
@@ -269,9 +292,16 @@
                 <button type="button" class="btn btn-sm btn-secondary" onclick={() => openVersion(version.version)}>
                   {t('common.view')}
                 </button>
-                <a class="btn btn-sm btn-outline" href={skillRegistry.archiveUrl(owner, repo, detail.name, version.version)}>
-                  {t('registry.download_archive')}
-                </a>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline"
+                  disabled={downloading === version.version}
+                  onclick={() => downloadArchive(version.version)}
+                >
+                  {downloading === version.version
+                    ? t('registry.downloading')
+                    : t('registry.download_archive')}
+                </button>
               </td>
             </tr>
           {/each}

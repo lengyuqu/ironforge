@@ -1102,6 +1102,16 @@ pub(crate) fn lifecycle_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
+/// The lifecycle lock, for account deletion.
+///
+/// Deleting an account removes the directories of the repositories it owns,
+/// which is the same kind of namespace change a create or delete makes: it has
+/// to hold the same lock or a concurrent create can slip a directory in
+/// between reading the rows and removing the directories.
+pub fn lifecycle_lock_for_user_deletion() -> &'static tokio::sync::Mutex<()> {
+    lifecycle_lock()
+}
+
 /// Directory a deleted repository's data is moved to.
 ///
 /// It lives next to the live path (same filesystem, so the move is an atomic
@@ -1294,6 +1304,127 @@ pub async fn purge_deleted_repositories(
     Ok(purged)
 }
 
+/// Remove the Git data of every repository a user owns, as part of deleting
+/// the account.
+///
+/// The account's *rows* cascade with the user; the directories do not. This
+/// removes exactly the directories the database says belong to the account —
+/// `<repo_root>/<username>/<name>.git` for each repository row, soft-deleted
+/// ones included (their tombstone is `<name>.git.deleted-<id>`) — and never the
+/// namespace directory itself.
+///
+/// That distinction is load-bearing: a user and an organization may share a
+/// name (nothing prevents it), and both then resolve to the same
+/// `<repo_root>/<name>` directory. Removing the directory wholesale took the
+/// organization's repositories with it, which is unrecoverable data loss.
+///
+/// Runs under the same lifecycle lock as repository creation and deletion, so
+/// a concurrent create cannot slip a directory in after the rows were read and
+/// have it removed as an orphan.
+///
+/// Returns the number of directories removed. A failure to remove one is
+/// logged with its path and does not abort the rest: the account row is gone
+/// and cannot be restored, so the remaining cleanup is still worth doing.
+pub async fn purge_owned_repository_directories(
+    repo_root: &std::path::Path,
+    namespace: &str,
+    repos: &[rg_db::entities::repository::Model],
+) -> CoreResult<usize> {
+    let _guard = lifecycle_lock().lock().await;
+    purge_owned_repository_directories_locked(repo_root, namespace, repos).await
+}
+
+/// The directory removal of [`purge_owned_repository_directories`], for a caller
+/// that already holds the lifecycle lock.
+///
+/// The repository rows are passed in rather than read here: the caller deletes
+/// the account row (which cascades them away) under the same lock, so by the
+/// time this runs there is nothing left in the database to derive paths from.
+pub async fn purge_owned_repository_directories_locked(
+    repo_root: &std::path::Path,
+    namespace: &str,
+    repos: &[rg_db::entities::repository::Model],
+) -> CoreResult<usize> {
+    let namespace = namespace.to_string();
+    let mut removed = 0;
+    for repo in repos {
+        let live = repo_root.join(format!("{namespace}/{}.git", repo.name));
+        let tombstone = tombstone_path(repo_root, &namespace, &repo.name, repo.id);
+        for path in [live, tombstone] {
+            if !path.exists() {
+                continue;
+            }
+            if !is_inside_root(repo_root, &path) {
+                tracing::error!(
+                    path = %path.display(),
+                    root = %repo_root.display(),
+                    "refusing to remove a path outside the repository root"
+                );
+                continue;
+            }
+            let target = path.clone();
+            match tokio::task::spawn_blocking(move || std::fs::remove_dir_all(target)).await {
+                Ok(Ok(())) => removed += 1,
+                Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Ok(Err(error)) => tracing::error!(
+                    path = %path.display(),
+                    %error,
+                    "failed to remove a deleted account's repository; manual cleanup required"
+                ),
+                Err(error) => tracing::error!(
+                    path = %path.display(),
+                    %error,
+                    "repository cleanup task failed; manual cleanup required"
+                ),
+            }
+        }
+    }
+
+    // Only now, and only if nothing else lives there, drop the directory. An
+    // organization sharing the name keeps its own repositories, so the
+    // directory is not empty and stays.
+    let namespace_dir = repo_root.join(&namespace);
+    if namespace_dir.exists() && is_inside_root(repo_root, &namespace_dir) {
+        let is_empty = std::fs::read_dir(&namespace_dir)
+            .map(|mut entries| entries.next().is_none())
+            .unwrap_or(false);
+        if is_empty {
+            if let Err(error) = std::fs::remove_dir(&namespace_dir) {
+                tracing::warn!(
+                    path = %namespace_dir.display(),
+                    %error,
+                    "failed to remove an empty account namespace directory"
+                );
+            }
+        }
+    }
+
+    Ok(removed)
+}
+
+/// Whether `path` stays inside `root`, judged on the paths as written.
+///
+/// Both sides are built from validated components (username, repository name),
+/// so the check is a belt-and-braces guard against a future caller passing
+/// something it did not validate: no component may be `..`, and the result
+/// must be a strict descendant of the root.
+fn is_inside_root(root: &std::path::Path, path: &std::path::Path) -> bool {
+    if path
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return false;
+    }
+    // The root exists (repositories live under it), so the parent must
+    // canonicalize to the root or a directory beneath it. A path that cannot be
+    // resolved is not removed.
+    let (Ok(root), Some(Ok(parent))) =
+        (root.canonicalize(), path.parent().map(|p| p.canonicalize()))
+    else {
+        return false;
+    };
+    parent == root || parent.starts_with(&root)
+}
 /// A directory sits at a path about to be used by a new repository although no
 /// live repository owns it: the leftover of a `delete_repo` from before
 /// tombstones existed. Move it aside instead of deleting it, so no data is lost

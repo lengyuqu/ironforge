@@ -13,6 +13,7 @@ use sea_orm::*;
 use crate::entities::agent_draft_namespace::{
     self, ActiveModel, Entity, Model, STATE_ACTIVE, STATE_DELETED, STATE_EXPIRING,
 };
+use anyhow::Context;
 
 /// Register a prefix. The unique `(repo_id, prefix)` key is the only
 /// concurrency control needed: two simultaneous creates leave one row and the
@@ -43,6 +44,51 @@ pub async fn create(
     .await
 }
 
+/// Close every draft namespace an account registered, when the account goes.
+///
+/// `agent_draft_namespaces.owner_user_id` has no foreign key to `users` (the
+/// migration says so deliberately), so deleting an agent left its reservations
+/// behind: the directory stayed reserved, pushes into it were still accepted,
+/// and nothing could hand it to the agent's replacement.
+///
+/// The gate is closed rather than the row deleted, which is the same state an
+/// expired namespace reaches: pushes stop at once and the branches are removed
+/// by the ordinary cleanup tick after the grace period, so no ref is deleted
+/// from under a running job.
+pub async fn close_draft_namespaces_for_agent<C: ConnectionTrait>(
+    db: &C,
+    agent_id: i64,
+    agent_username: &str,
+) -> std::result::Result<u64, anyhow::Error> {
+    // The row records who *registered* the namespace (the agent's owner), so
+    // ownership does not identify the agent; the prefix does. Both spellings are
+    // accepted because `agent_segment_is_owned_by` accepts either an id or a
+    // username in that segment.
+    let by_id = format!("/{agent_id}/");
+    let by_name = format!("/{agent_username}/");
+
+    let result = agent_draft_namespace::Entity::update_many()
+        .col_expr(
+            agent_draft_namespace::Column::State,
+            Expr::value(agent_draft_namespace::STATE_EXPIRING),
+        )
+        // Pushes stop now; the branches go after the grace period the row
+        // already carries.
+        .col_expr(
+            agent_draft_namespace::Column::ExpiresAt,
+            Expr::value(chrono::Utc::now()),
+        )
+        .filter(agent_draft_namespace::Column::State.ne(agent_draft_namespace::STATE_DELETED))
+        .filter(
+            agent_draft_namespace::Column::Prefix
+                .eq(format!("agent{by_id}"))
+                .or(agent_draft_namespace::Column::Prefix.eq(format!("agent{by_name}"))),
+        )
+        .exec(db)
+        .await
+        .context("db: close draft namespaces of a deleted agent")?;
+    Ok(result.rows_affected)
+}
 pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<Model>, DbErr> {
     Entity::find_by_id(id).one(db).await
 }

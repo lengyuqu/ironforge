@@ -74,8 +74,14 @@ pub struct CreateUserRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct UpdateUserRequest {
-    pub display_name: Option<String>,
-    pub bio: Option<String>,
+    /// Tri-state: absent leaves the stored value alone, JSON `null` clears it,
+    /// a string replaces it. serde's own `Option<String>` maps absent and
+    /// `null` to the same `None`, so an administrator could never clear a
+    /// display name or bio — the request looked like "leave it alone".
+    #[serde(default, deserialize_with = "crate::api::issues::de_clearable_str")]
+    pub display_name: Option<Option<String>>,
+    #[serde(default, deserialize_with = "crate::api::issues::de_clearable_str")]
+    pub bio: Option<Option<String>>,
     pub is_admin: Option<bool>,
     pub is_active: Option<bool>,
 }
@@ -251,9 +257,10 @@ pub async fn update_user(
         )
         .into_response();
     }
-    let display_name_for_audit = body.display_name.clone();
-    let display_name = body.display_name.map(Some);
-    let bio = body.bio.map(Some);
+    // The audit trail records what was asked for, not the resolved value.
+    let display_name_for_audit = body.display_name.clone().flatten();
+    let display_name = body.display_name;
+    let bio = body.bio;
     let is_admin = body.is_admin;
     let is_active = body.is_active;
     match rg_core::user::service::update_user_admin(

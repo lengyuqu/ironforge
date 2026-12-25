@@ -16,6 +16,8 @@
     packageName,
     versions,
     onRefresh,
+    /** The server says this package type accepts withdrawal. */
+    canYank = false,
   }: {
     owner: string;
     repo: string;
@@ -26,6 +28,7 @@
     packageName: string;
     versions: PackageVersionResponse[];
     onRefresh: () => void | Promise<void>;
+    canYank?: boolean;
   } = $props();
 
   let deletingVersion = $state<string | null>(null);
@@ -130,18 +133,20 @@
               {t('common.copy')} {t('packages.install')}
             </button>
           {/if}
-          <button
-            type="button"
-            class="copy-btn"
-            disabled={yankingVersion === version.version}
-            onclick={() => handleYank(version)}
-          >
-            {yankingVersion === version.version
-              ? t('packages.yanking')
-              : version.is_yanked
-                ? t('packages.unyank')
-                : t('packages.yank')}
-          </button>
+          {#if canYank}
+            <button
+              type="button"
+              class="copy-btn"
+              disabled={yankingVersion === version.version}
+              onclick={() => handleYank(version)}
+            >
+              {yankingVersion === version.version
+                ? t('packages.yanking')
+                : version.is_yanked
+                  ? t('packages.unyank')
+                  : t('packages.yank')}
+            </button>
+          {/if}
           <button
             class="danger-btn"
             onclick={() => {

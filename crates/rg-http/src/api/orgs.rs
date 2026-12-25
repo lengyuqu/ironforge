@@ -339,6 +339,7 @@ pub async fn update_org(
     .await
     {
         Ok(updated) => {
+            let username = actor_username(&state.db, user_id).await;
             let details = serde_json::json!({
                 "name": org.name,
                 "display_name": body.display_name,
@@ -347,7 +348,7 @@ pub async fn update_org(
             record_audit(
                 &state.db,
                 user_id,
-                &org.name,
+                &username,
                 "org.update",
                 Some("org"),
                 Some(org.id),
@@ -400,11 +401,12 @@ pub async fn delete_org(
 
     match rg_core::org::delete_org(&state.db, org.id, user_id).await {
         Ok(()) => {
+            let username = actor_username(&state.db, user_id).await;
             let details = serde_json::json!({"name": org.name});
             record_audit(
                 &state.db,
                 user_id,
-                &org.name,
+                &username,
                 "org.delete",
                 Some("org"),
                 Some(org.id),

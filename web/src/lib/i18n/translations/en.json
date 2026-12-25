@@ -187,6 +187,8 @@
     "yanked": "yanked",
     "view_content": "View SKILL.md",
     "download_archive": "Download .tar.gz",
+    "downloading": "Downloading...",
+    "download_failed": "Could not download the archive",
     "files": "Files",
     "show_skill_md": "Show SKILL.md",
     "file_failed": "Could not read that file",
@@ -1891,6 +1893,11 @@
       "desc": "Manage account protections for web login and Git/API access."
     },
     "mfa": {
+      "code_required": "Enter the code from your authenticator",
+      "sso_disable_hint": "This account signs in with {provider}, so there is no local password to confirm. Enter a code from your authenticator to prove you still hold the second factor.",
+      "totp_code": "Authenticator code",
+      "backup_code": "Backup code",
+      "use_backup_code": "Use a backup code instead",
       "codes_copied": "Backup codes copied",
       "copy_failed": "Copy failed",
       "new_codes": "New backup codes",

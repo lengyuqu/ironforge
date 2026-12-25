@@ -454,6 +454,11 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> impl IntoR
                 "avatar_url": user.avatar_url,
                 "is_admin": user.is_admin,
                 "created_at": user.created_at,
+                // Which credential the account signs in with. The security
+                // page needs it: turning MFA off asks for a local password
+                // only when the account actually has one.
+                "auth_provider": user.auth_provider,
+                "has_local_password": !user.password_hash.trim().is_empty(),
             })),
         )
             .into_response(),

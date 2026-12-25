@@ -423,11 +423,68 @@ pub async fn get_backup_codes(
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct DisableMfaRequest {
-    password: String,
+    /// The local password. Required for an account that has one; ignored for an
+    /// account authenticated by an external provider.
+    #[serde(default)]
+    password: Option<String>,
+    /// A TOTP code from the authenticator. Required when the account has no
+    /// local password: the session alone must not be enough to remove a second
+    /// factor.
+    #[serde(default)]
+    code: Option<String>,
+    /// Verify `code` as a backup code instead of a TOTP code.
+    #[serde(default)]
+    backup: bool,
 }
 
 /// POST /users/mfa/disable
-/// Disable MFA (requires current password for security).
+/// Prove possession of the second factor itself, for an account that has no
+/// local password to prove identity with.
+///
+/// The check runs against the account's *stored* secret, so a caller without the
+/// authenticator cannot pass it even with a valid session. A wrong code is a
+/// 401 and, like the login path, counts towards the lockout budget.
+async fn verify_second_factor(
+    state: &AppState,
+    user: &rg_db::entities::user::Model,
+    code: Option<&str>,
+    backup: bool,
+) -> Result<(), AppError> {
+    let code = code
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| {
+            AppError::bad_request(
+            "this account has no local password: send a TOTP code or a backup code to turn MFA off",
+        )
+        })?;
+
+    let valid = if backup {
+        rg_db::ops::mfa_backup_code_ops::verify_and_consume(&state.db, user.id, code)
+            .await
+            .map_err(AppError::from)?
+    } else {
+        let enc_key = rg_core::auth::encryption::derive_key(&state.jwt_secret);
+        let stored = user
+            .totp_secret
+            .as_ref()
+            .ok_or_else(|| AppError::internal("MFA secret missing"))?;
+        let secret =
+            rg_core::auth::encryption::decrypt(stored, &enc_key).map_err(AppError::from)?;
+        rg_core::auth::totp::verify_code(&secret, code).map_err(AppError::from)?
+    };
+
+    if !valid {
+        return Err(AppError::unauthorized(if backup {
+            "invalid backup code"
+        } else {
+            "invalid TOTP code"
+        }));
+    }
+    Ok(())
+}
+/// Disable MFA (requires the current password, or the second factor itself for
+/// an account with no local password).
 #[utoipa::path(
     post,
     path = "/users/mfa/disable",
@@ -453,26 +510,33 @@ pub async fn disable_mfa(
         .map_err(AppError::from)?
         .ok_or_else(|| AppError::not_found("user not found"))?;
 
-    // Verify the local password before disabling MFA. An account created by an
-    // SSO provider has no local password at all (`password_hash` is empty, so
-    // every verification fails), and demanding one left those users unable to
-    // ever turn MFA off again — the security feature became a one-way door.
-    // Their identity is re-proved by the provider instead: the session is the
-    // only credential they have.
+    // Disabling MFA removes a second factor, so it always needs a second proof —
+    // the session alone must never be enough:
+    //
+    // * an account with a local password proves it with that password;
+    // * an account authenticated by an external provider has no local password,
+    //   so it proves possession of the second factor instead (a TOTP code or a
+    //   backup code). Demanding a password it does not have made MFA a one-way
+    //   door for those accounts; accepting the bare session would have made the
+    //   second factor removable by whoever holds a stolen session.
     if user.password_hash.trim().is_empty() {
         if user.auth_provider == "local" {
             // A local account without a password hash is broken, not passwordless.
             return Err(AppError::internal("account has no password configured"));
         }
+        verify_second_factor(&state, &user, req.code.as_deref(), req.backup).await?;
         tracing::info!(
             user_id,
             provider = %user.auth_provider,
-            "disabling MFA for an externally authenticated account"
+            "disabling MFA for an externally authenticated account after a second-factor check"
         );
     } else {
-        let password_ok =
-            rg_core::auth::password::verify_password(&req.password, &user.password_hash)
-                .map_err(|_| AppError::unauthorized("invalid password"))?;
+        let password = req.password.as_deref().unwrap_or_default();
+        if password.is_empty() {
+            return Err(AppError::unauthorized("invalid password"));
+        }
+        let password_ok = rg_core::auth::password::verify_password(password, &user.password_hash)
+            .map_err(|_| AppError::unauthorized("invalid password"))?;
         if !password_ok {
             return Err(AppError::unauthorized("invalid password"));
         }

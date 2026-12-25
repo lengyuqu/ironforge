@@ -56,3 +56,6 @@ tokio-tungstenite = "0.30"
 ed25519-dalek = { workspace = true }
 tracing-subscriber = { workspace = true }
 rg-mcp = { path = "../rg-mcp" }
+# A TOTP code for the MFA tests: the workspace already builds this crate for
+# rg-core, so this adds no new supply-chain surface.
+totp-rs = { workspace = true }

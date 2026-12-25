@@ -1,4 +1,4 @@
-import { qs, request } from './_base.svelte';
+import { qs, request, withApiBase } from './_base.svelte';
 
 /** A publisher's claim, never a verified statement about who controls the name. */
 export const USER_CONTENT = 'user_content';
@@ -179,6 +179,16 @@ export interface McpPublishOutcome {
   ownership: string;
 }
 
+/** The archive route, relative to the API base. */
+function registryArchivePath(
+  owner: string,
+  repo: string,
+  skill: string,
+  version: string,
+): string {
+  return `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/versions/${encodeURIComponent(version)}/archive`;
+}
+
 /** Cross-repository discovery of published skills. */
 export const skillRegistry = {
   discover: (params: { q?: string; limit?: number; cursor?: string } = {}) =>
@@ -211,8 +221,16 @@ export const skillRegistry = {
     request<ResolvedSkill>(
       `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/resolve${qs({ constraint })}`,
     ),
+  /**
+   * The bundle download. Goes through `withApiBase`: a plain `/repos/…` path
+   * drops the `/api/v1` prefix (and any configured `VITE_API_BASE`), so the
+   * link 404'd against the SPA fallback instead of downloading anything.
+   */
   archiveUrl: (owner: string, repo: string, skill: string, version: string) =>
-    `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/versions/${encodeURIComponent(version)}/archive`,
+    withApiBase(registryArchivePath(owner, repo, skill, version)),
+  /** The same path without the API base, for `downloadApiFile`, which adds it. */
+  archivePath: (owner: string, repo: string, skill: string, version: string) =>
+    registryArchivePath(owner, repo, skill, version),
   publish: (owner: string, repo: string, body: { path?: string; ref: string; version?: string }) =>
     request<SkillPublishOutcome>(`/repos/${owner}/${repo}/skills/publish`, {
       method: 'POST',

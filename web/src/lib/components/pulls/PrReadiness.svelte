@@ -25,20 +25,32 @@
   let error = $state('');
   let updating = $state(false);
 
+  /**
+   * A sequence number keeps the newest answer whatever order responses arrive.
+   * The effect below is the only thing that loads: a handler on the <select>
+   * that also called `load` fired two requests per switch, and the slower
+   * answer could land last and overwrite the newer one.
+   */
+  let loadSeq = 0;
+
   $effect(() => {
     void load(strategy);
   });
 
   async function load(current: string) {
+    const seq = ++loadSeq;
     try {
       loading = true;
       error = '';
-      readiness = await pulls.mergeReadiness(owner, repo, prNumber, current);
+      const answer = await pulls.mergeReadiness(owner, repo, prNumber, current);
+      if (seq !== loadSeq) return;
+      readiness = answer;
     } catch (e) {
+      if (seq !== loadSeq) return;
       error = toErrorMessage(e, t('pulls.readiness.load_failed'));
       readiness = null;
     } finally {
-      loading = false;
+      if (seq === loadSeq) loading = false;
     }
   }
 
@@ -58,20 +70,33 @@
     }
   }
 
-  const failing = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'fail'));
-  const unknown = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'unknown'));
-  const passed = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'pass'));
+  // The server sends SCREAMING_SNAKE_CASE (`FAIL`, not `fail`). Comparing
+  // against lowercase strings matched nothing, so the gate list rendered empty
+  // and no gate was ever styled as blocking.
+  const failing = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'FAIL'));
+  const unknown = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'UNKNOWN'));
+  const warning = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'WARN'));
+  const passed = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'PASS'));
+
+  // "Update branch" is offered only when the server actually offers it: it is
+  // the `POST …/update-branch` action in `actions`, which is absent for a fork
+  // pull request (the head branch lives in another repository and cannot be
+  // written from here).
   const canUpdateBranch = $derived(
-    Boolean(readiness?.head?.sha) &&
-      readiness?.merge?.head_contains_base === false &&
-      readiness?.state === 'open',
+    (readiness?.actions ?? []).some(
+      (action) => action.method === 'POST' && action.path.endsWith('/update-branch'),
+    ),
   );
 </script>
 
 <section class="readiness-box" aria-live="polite">
   <header class="readiness-head">
     <h3>{t('pulls.readiness.title')}</h3>
-    <select bind:value={strategy} aria-label={t('pulls.readiness.strategy')} onchange={() => load(strategy)}>
+    <select
+      value={strategy}
+      aria-label={t('pulls.readiness.strategy')}
+      onchange={(event) => (strategy = event.currentTarget.value)}
+    >
       <option value="merge">{t('pulls.merge.strategy.merge')}</option>
       <option value="squash">{t('pulls.merge.strategy.squash')}</option>
       <option value="rebase">{t('pulls.merge.strategy.rebase')}</option>
@@ -101,10 +126,10 @@
       </ul>
     {/if}
 
-    {#if failing.length || unknown.length || passed.length}
+    {#if failing.length || unknown.length || warning.length || passed.length}
       <ul class="gate-list">
-        {#each [...failing, ...unknown, ...passed] as gate (gate.code + gate.gate)}
-          <li class="gate" class:fail={gate.result === 'fail'} class:unknown={gate.result === 'unknown'}>
+        {#each [...failing, ...unknown, ...warning, ...passed] as gate (gate.code + gate.gate)}
+          <li class="gate" class:fail={gate.result === 'FAIL'} class:unknown={gate.result === 'UNKNOWN'} class:warn={gate.result === 'WARN'}>
             <span class="gate-code"><code>{gate.code}</code></span>
             {#if gate.detail}<span class="gate-detail">{gate.detail}</span>{/if}
           </li>
@@ -202,6 +227,10 @@
   }
 
   .gate.unknown .gate-code code {
+    color: var(--yellow, #d29922);
+  }
+
+  .gate.warn .gate-code code {
     color: var(--yellow, #d29922);
   }
 

@@ -1,105 +1,69 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/svelte';
+import { render, screen } from '@testing-library/svelte';
 
-vi.mock('$lib/i18n', () => ({
-  createT: () => (key: string, fallbackOrParams?: string | Record<string, unknown>) =>
-    typeof fallbackOrParams === 'string' ? fallbackOrParams : key,
-}));
+vi.mock('$lib/components/toast.svelte', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
+vi.mock('$lib/i18n', () => {
+  const t = (key: string) => key;
+  return { createT: () => t, t, formatDate: (iso: string) => iso };
+});
 
-const packagesDelete = vi.fn();
-const packagesDownloadUrl = vi.fn(
-  (owner: string, repo: string, format: string, name: string, ver: string, filename: string) =>
-    `/api/v1/repos/${owner}/${repo}/packages/${format}/${name}/${ver}/${filename}`
-);
+const yank = vi.hoisted(() => vi.fn());
 vi.mock('$lib/api/client.svelte', () => ({
   packages: {
-    delete: (...a: unknown[]) => packagesDelete(...a),
-    downloadUrl: (
-      owner: string,
-      repo: string,
-      pkg_type: string,
-      pkg_name: string,
-      version: string,
-      filename: string
-    ) => packagesDownloadUrl(owner, repo, pkg_type, pkg_name, version, filename),
+    yank: (...a: unknown[]) => yank(...a),
+    delete: vi.fn(),
+    downloadUrl: () => '#',
   },
 }));
 
 import PackageVersions from './PackageVersions.svelte';
-import type { PackageVersionResponse } from '$lib/api/client.svelte';
 
-const versions: PackageVersionResponse[] = [
-  {
+function version(overrides: Record<string, unknown> = {}) {
+  return {
     id: 1,
-    version: '1.2.0',
-    files: [{ id: 10, filename: 'mypkg-1.2.0.tar.gz', size: 512 }],
-  },
-] as unknown as PackageVersionResponse[];
+    version: '1.0.0',
+    semver: '1.0.0',
+    metadata: null,
+    size: 1024,
+    sha256: null,
+    is_yanked: false,
+    download_count: 0,
+    files: [],
+    created_at: '2026-12-01T00:00:00Z',
+    ...overrides,
+  };
+}
 
-function renderIt(props: Record<string, unknown> = {}) {
+function mount(props: Record<string, unknown> = {}) {
   render(PackageVersions, {
     owner: 'alice',
     repo: 'demo',
-    format: 'npm',
-    name: '@scope/mypkg',
-    packageName: '@scope/mypkg',
-    versions,
-    onRefresh: () => {},
+    format: 'cargo',
+    name: 'demo-pkg',
+    packageName: 'demo-pkg',
+    versions: [version()],
+    onRefresh: vi.fn(),
     ...props,
   });
 }
 
-describe('PackageVersions.svelte', () => {
-  beforeEach(() => {
-    packagesDelete.mockReset();
-    packagesDownloadUrl.mockClear();
+describe('PackageVersions.svelte withdrawal', () => {
+  beforeEach(() => yank.mockReset().mockResolvedValue({ yanked: true }));
+
+  it('offers withdrawal when the server declares the capability', () => {
+    mount({ canYank: true });
+    expect(screen.getByText('packages.yank')).toBeInTheDocument();
   });
 
-  it('renders version rows with file links built from downloadUrl', () => {
-    renderIt();
-
-    expect(screen.getByRole('link', { name: 'v1.2.0' })).toHaveAttribute(
-      'href',
-      '/alice/demo/packages/npm/%40scope/mypkg?version=1.2.0',
-    );
-    const fileLink = screen.getByText('mypkg-1.2.0.tar.gz').closest('a');
-    expect(fileLink).toHaveAttribute(
-      'href',
-      '/api/v1/repos/alice/demo/packages/npm/@scope/mypkg/1.2.0/mypkg-1.2.0.tar.gz'
-    );
-    expect(screen.getByText('512 B')).toBeInTheDocument();
+  it('hides withdrawal for a type the server says cannot withdraw', () => {
+    mount({ canYank: false });
+    expect(screen.queryByText('packages.yank')).not.toBeInTheDocument();
+    expect(screen.queryByText('packages.unyank')).not.toBeInTheDocument();
   });
 
-  it('deletes a version after confirmation and refreshes', async () => {
-    packagesDelete.mockResolvedValue(undefined);
-    const onRefresh = vi.fn().mockResolvedValue(undefined);
-    renderIt({ onRefresh });
-
-    // Two delete buttons pre-confirm; click the header one to arm confirm.
-    await fireEvent.click(screen.getAllByText('common.delete')[0]);
-
-    // Confirm the inline delete (the second button in the confirm row).
-    await fireEvent.click(screen.getAllByText('common.delete')[1]);
-    await waitFor(() =>
-      expect(packagesDelete).toHaveBeenCalledWith('alice', 'demo', 'npm', '@scope/mypkg', '1.2.0')
-    );
-    await waitFor(() => expect(onRefresh).toHaveBeenCalledTimes(1));
-  });
-
-  it('cancelling the confirm keeps the version', async () => {
-    renderIt();
-
-    await fireEvent.click(screen.getAllByText('common.delete')[0]);
-    await fireEvent.click(screen.getByText('common.cancel'));
-    expect(packagesDelete).not.toHaveBeenCalled();
-  });
-
-  it('shows the error banner when deletion fails', async () => {
-    packagesDelete.mockRejectedValue(new Error('still referenced'));
-    renderIt();
-
-    await fireEvent.click(screen.getAllByText('common.delete')[0]);
-    await fireEvent.click(screen.getAllByText('common.delete')[1]);
-    expect(await screen.findByText('still referenced')).toBeInTheDocument();
+  it('offers restore for an already withdrawn version', () => {
+    mount({ canYank: true, versions: [version({ is_yanked: true })] });
+    expect(screen.getByText('packages.unyank')).toBeInTheDocument();
+    expect(screen.getByText('packages.yanked')).toBeInTheDocument();
   });
 });

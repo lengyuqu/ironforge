@@ -10,6 +10,37 @@ import type { User } from '$lib/types/entities';
 import { toErrorMessage } from '$lib/utils/error';
 import { t } from '$lib/i18n';
 
+
+/**
+ * Build the session user from a `/users/me` answer.
+ *
+ * Every field the app reads has to be carried over: the security page decides
+ * whether turning MFA off asks for a password or for a second-factor code from
+ * `auth_provider` / `has_local_password`, and dropping them here made every
+ * account look like a local one with a password.
+ */
+function toUser(me: {
+  id: number;
+  username: string;
+  email: string;
+  is_admin?: boolean;
+  display_name: string | null;
+  auth_provider?: string;
+  has_local_password?: boolean;
+}): User {
+  return {
+    id: me.id,
+    username: me.username,
+    email: me.email,
+    is_admin: me.is_admin ?? false,
+    display_name: me.display_name,
+    // Absent on older servers: fall back to what a local account looks like,
+    // which is the behaviour those servers had.
+    auth_provider: me.auth_provider ?? 'local',
+    has_local_password: me.has_local_password ?? true,
+  };
+}
+
 let currentUser = $state<User | null>(null);
 let isLoading = $state(false);
 let error = $state<string | null>(null);
@@ -63,13 +94,7 @@ export async function login(username: string, password: string) {
     pendingMfaUsername = null;
     // Backend set-cookie on success; now fetch the full profile.
     const me = await auth.me();
-    currentUser = {
-      id: me.id,
-      username: me.username,
-      email: me.email,
-      is_admin: me.is_admin ?? false,
-      display_name: me.display_name,
-    };
+    currentUser = toUser(me);
     return true;
   } catch (e) {
     error = toErrorMessage(e, t('errors.login_failed'));
@@ -92,13 +117,7 @@ export async function verifyMfa(code: string, backup = false) {
     pendingMfaUsername = null;
     // Backend set-cookie on success; fetch full profile.
     const me = await auth.me();
-    currentUser = {
-      id: me.id,
-      username: me.username,
-      email: me.email,
-      is_admin: me.is_admin ?? false,
-      display_name: me.display_name,
-    };
+    currentUser = toUser(me);
     return true;
   } catch (e) {
     error = toErrorMessage(e, t('auth.login.mfa_failed'));
@@ -128,13 +147,7 @@ export async function fetchUser() {
   // 401 if absent/invalid.  No Bearer header is attached.
   try {
     const me = await auth.me();
-    currentUser = {
-      id: me.id,
-      username: me.username,
-      email: me.email,
-      is_admin: me.is_admin ?? false,
-      display_name: me.display_name,
-    };
+    currentUser = toUser(me);
   } catch {
     currentUser = null;
   } finally {

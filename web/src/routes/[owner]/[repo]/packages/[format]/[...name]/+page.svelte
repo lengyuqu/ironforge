@@ -25,6 +25,8 @@
 
   let packageInfo = $state<PackageDetailResponse | null>(null);
   let versions = $state<PackageVersionResponse[]>([]);
+  /** Whether this package type accepts withdrawal; the server says so. */
+  let canYank = $state(false);
   let visibleVersions = $derived(selectedVersion == null ? versions : versions.filter((version) => version.version === selectedVersion));
   let loading = $state(true);
   let error = $state('');
@@ -49,6 +51,17 @@
       if (!isCurrent()) return;
       packageInfo = info;
       versions = versionRes.versions || [];
+      // Capabilities come from the server: a type whose protocol has no
+      // meaning for the yank flag must not offer the button at all.
+      const registries = await packages
+        .registries(reqOwner, reqRepo)
+        .catch(() => ({ registries: [] }));
+      if (!isCurrent()) return;
+      canYank = Boolean(
+        registries.registries.find(
+          (entry) => entry.package_type.toLowerCase() === reqFormat.toLowerCase(),
+        )?.capabilities?.yank,
+      );
     } catch (e) {
       if (!isCurrent()) return;
       error = toErrorMessage(e, t('common.unknown_error'));
@@ -95,7 +108,8 @@
       format={format!}
       name={name!}
       packageName={packageInfo.name}
-      versions={visibleVersions}
+        versions={visibleVersions}
+        {canYank}
       onRefresh={loadPackage}
       />
     {/if}

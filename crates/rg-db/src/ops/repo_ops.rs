@@ -156,6 +156,20 @@ pub async fn list_by_owner(db: &DatabaseConnection, owner_id: i64) -> Result<Vec
         .context("db: list repos by owner")
 }
 
+/// Every repository row owned by a user, soft-deleted ones included.
+///
+/// Account deletion needs this: a soft-deleted repository still has its
+/// tombstone directory on disk, and leaving the directory behind keeps the
+/// name unusable. The query deliberately does not filter `deleted_at`.
+pub async fn list_all_by_owner(db: &DatabaseConnection, owner_id: i64) -> Result<Vec<Repo>> {
+    RepoEntity::find()
+        .filter(repository::Column::OwnerId.eq(owner_id))
+        .filter(repository::Column::OrgId.is_null())
+        .order_by_asc(repository::Column::Id)
+        .all(db)
+        .await
+        .context("db: list all repos by owner")
+}
 /// Paginated list of non-deleted *personal* repos owned by a user.
 pub async fn list_by_owner_paginated(
     db: &DatabaseConnection,

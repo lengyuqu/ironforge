@@ -1,9 +1,10 @@
 //! Database operations for organizations, teams, and org/team membership.
 
 use anyhow::{Context, Result};
+use sea_orm::sea_query::Expr;
 use sea_orm::*;
 
-use crate::entities::{organization, organization_member, team, team_member};
+use crate::entities::{organization, organization_member, repository, team, team_member};
 
 // ── Organization ops ──────────────────────────────────────────
 
@@ -85,6 +86,17 @@ pub async fn list_all_orgs<C: ConnectionTrait>(
     Ok((orgs, total as i64))
 }
 
+/// Organizations this account owns.
+pub async fn list_owned_orgs<C: ConnectionTrait>(
+    db: &C,
+    owner_id: i64,
+) -> Result<Vec<organization::Model>> {
+    organization::Entity::find()
+        .filter(organization::Column::OwnerId.eq(owner_id))
+        .all(db)
+        .await
+        .context("db: list owned organizations")
+}
 /// List organizations owned by or belonging to a user.
 pub async fn list_user_orgs<C: ConnectionTrait>(
     db: &C,
@@ -188,6 +200,101 @@ pub async fn remove_org_member<C: ConnectionTrait>(
     Ok(())
 }
 
+/// Hand an organization to a new owner.
+pub async fn set_owner(db: &DatabaseConnection, org_id: i64, owner_id: i64) -> Result<()> {
+    use sea_orm::TransactionTrait;
+
+    let tx = db.begin().await.context("db: begin owner change")?;
+
+    let model = organization::Entity::find_by_id(org_id)
+        .one(&tx)
+        .await
+        .context("db: find organization for owner change")?
+        .ok_or_else(|| anyhow::anyhow!("organization {} not found", org_id))?;
+    let mut active: organization::ActiveModel = model.into();
+    active.owner_id = Set(owner_id);
+    active.updated_at = Set(chrono::Utc::now());
+    active
+        .update(&tx)
+        .await
+        .context("db: set organization owner")?;
+
+    // A repository an organization owns records the organization's *owner user*
+    // in `repositories.owner_id`, and that column cascades on delete. Leaving it
+    // on the previous owner means deleting that account silently deletes the
+    // organization's repository rows — the directories stay on disk as orphans
+    // and every view answers 404. Move them with the ownership, in the same
+    // transaction, so the two cannot disagree.
+    repository::Entity::update_many()
+        .col_expr(repository::Column::OwnerId, Expr::value(owner_id))
+        .col_expr(
+            repository::Column::UpdatedAt,
+            Expr::value(chrono::Utc::now()),
+        )
+        .filter(repository::Column::OrgId.eq(org_id))
+        .exec(&tx)
+        .await
+        .context("db: move organization repositories to the new owner")?;
+
+    tx.commit().await.context("db: commit owner change")?;
+    Ok(())
+}
+
+/// Remove a membership **unless it is the organization's last owner**, in one
+/// statement.
+///
+/// Same race as the administrator guard: counting owners and then deleting lets
+/// two owners remove each other and leaves the organization with none. The
+/// condition travels with the `DELETE`, so the database decides.
+///
+/// Returns `true` when a row was removed. `false` means the guard held (the row
+/// is still there) or there was nothing to remove; the caller has already
+/// looked the membership up, so it reads as "the guard held".
+pub async fn remove_org_member_guarding_last_owner<C: ConnectionTrait>(
+    db: &C,
+    org_id: i64,
+    user_id: i64,
+) -> Result<bool> {
+    let backend = db.get_database_backend();
+    // The row may only go when it is not an owner, or another owner remains.
+    let sql = "DELETE FROM organization_members \
+                 WHERE org_id = ? AND user_id = ? \
+                   AND (role <> 'owner' \
+                        OR EXISTS (SELECT 1 FROM organization_members AS other \
+                                   WHERE other.org_id = ? AND other.role = 'owner' \
+                                     AND other.user_id <> ?))";
+    let statement = sea_orm::Statement::from_sql_and_values(
+        backend,
+        crate::prepare_sql(backend, sql),
+        [org_id.into(), user_id.into(), org_id.into(), user_id.into()],
+    );
+    let result = db
+        .execute_raw(statement)
+        .await
+        .context("db: guarded org member delete")?;
+    Ok(result.rows_affected() > 0)
+}
+/// Remove every organization and team membership a user has.
+///
+/// `organization_members` and `team_members` hold plain user ids with no
+/// foreign key to `users`, so deleting an account leaves them behind pointing
+/// at nothing unless they are removed first.
+pub async fn remove_all_memberships_for_user<C: ConnectionTrait>(
+    db: &C,
+    user_id: i64,
+) -> Result<()> {
+    organization_member::Entity::delete_many()
+        .filter(organization_member::Column::UserId.eq(user_id))
+        .exec(db)
+        .await
+        .context("db: remove organization memberships")?;
+    team_member::Entity::delete_many()
+        .filter(team_member::Column::UserId.eq(user_id))
+        .exec(db)
+        .await
+        .context("db: remove team memberships")?;
+    Ok(())
+}
 /// List members of an organization.
 pub async fn list_org_members<C: ConnectionTrait>(
     db: &C,
