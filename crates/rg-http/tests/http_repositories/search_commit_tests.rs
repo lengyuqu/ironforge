@@ -177,6 +177,22 @@ async fn commit_search_filters_by_path_and_by_author() {
     let env = env("commit-filters").await;
     seed_commits(&env.bare, 3, "needle");
 
+    for query in [
+        "q=needle%20sort%3Acreated&sort=updated",
+        "q=needle%20order%3Aasc&order=desc",
+        "q=needle&author=",
+        "q=needle&path=",
+        "q=needle&sort=",
+        "q=needle&order=",
+    ] {
+        let (status, body) = get(
+            &env,
+            &format!("/api/v1/repos/commit_owner/commit-filters/search/commits?{query}"),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+    }
+
     let (status, body) = get(
         &env,
         "/api/v1/repos/commit_owner/commit-filters/search/commits?q=needle&path=src/m1.txt",

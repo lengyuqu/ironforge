@@ -142,6 +142,9 @@ pub async fn search_commits(
         ));
     }
     if let Some(path) = &filters.path {
+        if path.trim().is_empty() {
+            return Err(AppError::bad_request("path filter cannot be empty"));
+        }
         if path.split('/').any(|part| part == ".." || part == ".") {
             return Err(AppError::bad_request("invalid path"));
         }
@@ -149,6 +152,9 @@ pub async fn search_commits(
     // The explicit parameters spell the same filters as the qualifiers; a
     // disagreement is reported rather than silently resolved.
     if let Some(author) = &params.author {
+        if author.trim().is_empty() {
+            return Err(AppError::bad_request("author filter cannot be empty"));
+        }
         match &filters.author {
             Some(existing) if existing != author => {
                 return Err(AppError::bad_request(
@@ -159,14 +165,28 @@ pub async fn search_commits(
         }
     }
     if let Some(sort) = &params.sort {
-        if filters.sort.is_none() {
-            filters.sort = parse_sort(sort)?;
+        if sort.trim().is_empty() {
+            return Err(AppError::bad_request("sort filter cannot be empty"));
         }
+        let requested = parse_sort(sort)?;
+        if filters.sort.is_some() && filters.sort != requested {
+            return Err(AppError::bad_request(
+                "the sort parameter conflicts with the sort: qualifier",
+            ));
+        }
+        filters.sort = requested;
     }
     if let Some(order) = &params.order {
-        if filters.order.is_none() {
-            filters.order = Some(parse_order(order)?);
+        if order.trim().is_empty() {
+            return Err(AppError::bad_request("order filter cannot be empty"));
         }
+        let requested = parse_order(order)?;
+        if filters.order.is_some() && filters.order != Some(requested) {
+            return Err(AppError::bad_request(
+                "the order parameter conflicts with the order: qualifier",
+            ));
+        }
+        filters.order = Some(requested);
     }
 
     let requested_ref = params
