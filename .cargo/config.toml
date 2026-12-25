@@ -13,16 +13,3 @@ CARGO_INCREMENTAL = "0"
 # Note for Multi-Agent worktrees:
 # Do NOT force a single shared CARGO_TARGET_DIR across concurrent agents (causes Cargo lock contention).
 # Keep per-worktree target/ + shared sccache, and periodically run `cargoy gc --apply`.
-
-[target.'cfg(target_os = "linux")']
-linker = "clang"
-rustflags = ["-C", "link-arg=-fuse-ld=mold"]
-
-[profile.dev]
-# Faster check/debug builds while preserving stack traces
-debug = "line-tables-only"
-
-# Optional (usually in Cargo.toml): speed up tests and cut target/ size + SSD writes on large workspaces
-# [profile.dev.package."*"]
-# opt-level = 2
-# debug = false
