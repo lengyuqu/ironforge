@@ -59,6 +59,9 @@ pub struct CommitSearchQuery {
     /// Sort direction: asc or desc (default desc, newest first).
     #[serde(default)]
     pub order: Option<String>,
+    /// Bound path-history traversal for cross-repository searches.
+    #[serde(default)]
+    pub bounded: Option<bool>,
 }
 
 /// One matching commit.
@@ -89,6 +92,8 @@ pub struct CommitSearchPage {
     /// The walk hit [`MAX_WALK`] before the history ended, so `total` is a
     /// lower bound.
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_bounded: Option<bool>,
 }
 
 /// GET /api/v1/repos/{owner}/{name}/search/commits
@@ -104,6 +109,7 @@ pub struct CommitSearchPage {
         ("path" = Option<String>, Query, description = "Only commits touching this repository-relative path"),
         ("limit" = Option<u64>, Query, description = "Max rows (default 20, max 100)"),
         ("offset" = Option<u64>, Query, description = "Rows to skip (default 0)"),
+        ("bounded" = Option<bool>, Query, description = "Bound examined path-history commits to 2000"),
     ),
     responses(
         (status = 200, description = "Matching commits, newest first unless sort says otherwise", body = CommitSearchPage),
@@ -177,6 +183,7 @@ pub async fn search_commits(
         order: filters.order.unwrap_or(Order::Desc),
         limit,
         offset,
+        max_examined: params.bounded.filter(|value| *value).map(|_| MAX_WALK),
     };
 
     // The walk is git work over potentially many commits: keep it off the
@@ -206,6 +213,7 @@ pub async fn search_commits(
         limit,
         offset,
         truncated: page.truncated,
+        scan_bounded: params.bounded.filter(|value| *value),
     }))
 }
 

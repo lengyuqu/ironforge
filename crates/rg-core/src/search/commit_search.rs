@@ -47,6 +47,8 @@ pub struct CommitQuery {
     pub order: Order,
     pub limit: u64,
     pub offset: u64,
+    /// Bound path-history traversal as well as the number of matches.
+    pub max_examined: Option<usize>,
 }
 
 /// One page of the answer.
@@ -71,22 +73,44 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
 
     // A path filter walks history with git's simplification rules; the whole
     // walk stays in gix so it matches `git log -- <path>`.
-    let candidates: Vec<gix::ObjectId> = match &query.path {
+    let (candidates, path_truncated): (Vec<gix::ObjectId>, bool) = match &query.path {
         Some(path) if !path.is_empty() => {
-            rg_git::history::commits_touching_path(repo_path, &query.git_ref, path, MAX_WALK)
+            if let Some(max_examined) = query.max_examined {
+                rg_git::history::commits_touching_path_bounded(
+                    repo_path,
+                    &query.git_ref,
+                    path,
+                    MAX_WALK,
+                    max_examined,
+                )
                 .map_err(|error| CoreError::internal(error.to_string()))?
+            } else {
+                (
+                    rg_git::history::commits_touching_path(
+                        repo_path,
+                        &query.git_ref,
+                        path,
+                        MAX_WALK,
+                    )
+                    .map_err(|error| CoreError::internal(error.to_string()))?,
+                    false,
+                )
+            }
         }
         _ => {
             let walk = repo
                 .rev_walk([tip])
                 .all()
                 .map_err(|error| CoreError::internal(format!("failed to walk history: {error}")))?;
-            walk.take(MAX_WALK)
-                .filter_map(|info| info.ok().map(|info| info.id))
-                .collect()
+            (
+                walk.take(MAX_WALK)
+                    .filter_map(|info| info.ok().map(|info| info.id))
+                    .collect(),
+                false,
+            )
         }
     };
-    let truncated = candidates.len() >= MAX_WALK;
+    let truncated = path_truncated || candidates.len() >= MAX_WALK;
 
     let needle = query.text.trim().to_lowercase();
     let mut matches: Vec<(i64, CommitHit)> = Vec::new();

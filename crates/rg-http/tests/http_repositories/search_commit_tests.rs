@@ -130,11 +130,22 @@ async fn commit_search_matches_the_subject_and_reports_the_ref() {
     assert_eq!(body["total"], 4);
     assert_eq!(body["ref"], "refs/heads/main");
     assert_eq!(body["commit_sha"].as_str().unwrap().len(), 40);
+    assert!(
+        body.get("scan_bounded").is_none(),
+        "legacy envelope stays unchanged"
+    );
     // Newest first by default.
     assert_eq!(
         messages(&body),
         vec!["needle 3", "needle 2", "needle 1", "needle 0"]
     );
+    let (status, bounded) = get(
+        &env,
+        "/api/v1/repos/commit_owner/commit-basic/search/commits?q=needle&bounded=true",
+    )
+    .await;
+    assert_eq!(status, 200, "{bounded}");
+    assert_eq!(bounded["scan_bounded"], true);
 }
 
 #[tokio::test]
