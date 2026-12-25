@@ -1,7 +1,7 @@
 //! Run only against an isolated disposable database.
 use rg_db::migrations::{m20261225_180001_create_ci_cache_refs::Migration, Migrator};
 use rg_db::ops::{ci_retention_ops, repo_ops, user_ops};
-use rg_db::sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+use rg_db::sea_orm::{ColumnTrait, ConnectionTrait, EntityTrait, QueryFilter};
 use rg_db::{entities::repository, sea_orm::ActiveValue::Set};
 use sea_orm_migration::{MigrationName, MigrationTrait, MigratorTrait, SchemaManager};
 
@@ -101,7 +101,28 @@ async fn upgrade_preserves_unknown_refs_and_records_case_sensitive_sharing() {
         .unwrap()
         .is_empty());
     assert!(Migration.down(&SchemaManager::new(&db)).await.is_err());
+    if std::env::var_os("IRONFORGE_TEST_DATABASE_URL").is_none() {
+        db.execute_unprepared("PRAGMA wal_checkpoint(TRUNCATE)")
+            .await
+            .unwrap();
+    }
     db.close().await.unwrap();
+    if std::env::var_os("IRONFORGE_TEST_DATABASE_URL").is_none() {
+        let restored_path = temp.path().join("restored.db");
+        std::fs::copy(temp.path().join("test.db"), &restored_path).unwrap();
+        let restored_url = format!("sqlite://{}?mode=rwc", restored_path.display());
+        let restored = rg_db::connect_with_pool(&restored_url, 5, 60, 1)
+            .await
+            .unwrap();
+        assert_eq!(
+            ci_retention_ops::cache_refs(&restored, new.id)
+                .await
+                .unwrap()
+                .len(),
+            3
+        );
+        restored.close().await.unwrap();
+    }
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([
             "--ignored",
