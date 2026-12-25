@@ -719,6 +719,8 @@ pub struct PaginatedRepoResponse {
             crate::api::ci_variables::PutVariableRequest,
             crate::api::ci_variables::VariableResponse,
             crate::api::ci_caches::CacheEntryResponse,
+            crate::api::ci_caches::CacheInventoryResponse,
+            crate::api::ci_caches::CacheListResponse,
             crate::api::ci_retention::RetentionPreviewResponse,
             crate::api::ci_retention::ExpiredArtifactPreview,
             crate::api::ci_retention::ExpiredCachePreview,
