@@ -235,6 +235,7 @@ async fn expired_events_are_deleted_and_a_large_payload_is_kept_as_a_stub() {
     f.open_issue("old news").await;
     let (_, v) = f.events(&f.jwt, "?since=0").await;
     let id = v["events"][0]["id"].as_i64().unwrap();
+    let generation = v["retention_generation"].as_i64().unwrap();
 
     // Age the event past the retention period and sweep.
     let row = rg_db::entities::repo_event::Entity::find_by_id(id)
@@ -252,6 +253,10 @@ async fn expired_events_are_deleted_and_a_large_payload_is_kept_as_a_stub() {
     .await
     .unwrap();
     assert_eq!(deleted, 1);
+    let (_, after_cleanup) = f
+        .events(&f.jwt, &format!("?since=0&generation={generation}"))
+        .await;
+    assert_eq!(after_cleanup["cursor_expired"], true);
     let left = rg_db::entities::repo_event::Entity::find()
         .filter(rg_db::entities::repo_event::Column::RepoId.gt(0))
         .all(&db)
