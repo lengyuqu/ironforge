@@ -1247,6 +1247,11 @@ async fn transfer_preserves_logical_project_items_and_reserves_every_hop() {
     assert_eq!(list["item_count"], 1);
     assert_eq!(list["data"][0]["id"], pr["id"]);
     let current = check(client.get(&iurl).bearer_auth(&token), 200).await;
+    let identity = rg_db::ops::project_ops::find_item_by_identity(&db, project, "issue", id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(identity.id, item["id"].as_i64().unwrap());
     assert_eq!(current["source_repo_id"], b.id);
     assert_eq!(current["object_id"], id);
     assert_eq!(current["status"], "in_progress");
@@ -1290,6 +1295,11 @@ async fn transfer_preserves_logical_project_items_and_reserves_every_hop() {
         );
     }
     let after = check(client.get(&iurl).bearer_auth(&token), 200).await;
+    let identity = rg_db::ops::project_ops::find_item_by_identity(&db, project, "issue", id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(identity.id, item["id"].as_i64().unwrap());
     assert_eq!(after["version"], 5);
     assert_eq!(after["archived"], true);
     assert_eq!(after["note"], "updated");

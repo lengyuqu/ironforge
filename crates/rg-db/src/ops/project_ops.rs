@@ -127,17 +127,15 @@ pub async fn list_items_by_project(
         .context("db: list project items")
 }
 
-/// The item that already links this source object, if any.
-pub async fn find_item_by_source<C: ConnectionTrait>(
+/// Find an item by stable object identity; repository location may change.
+pub async fn find_item_by_identity<C: ConnectionTrait>(
     db: &C,
     project_id: i64,
-    source_repo_id: i64,
     object_type: &str,
     object_id: i64,
 ) -> Result<Option<ProjectItem>> {
     ItemEntity::find()
         .filter(project_item::Column::ProjectId.eq(project_id))
-        .filter(project_item::Column::SourceRepoId.eq(source_repo_id))
         .filter(project_item::Column::ObjectType.eq(object_type))
         .filter(project_item::Column::ObjectId.eq(object_id))
         .one(db)

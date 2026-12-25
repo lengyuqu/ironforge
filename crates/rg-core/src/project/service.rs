@@ -692,7 +692,7 @@ pub async fn add_item(
             tx.rollback().await?;
             // The unique index is the arbiter under concurrency: a losing
             // insert finds the winner's row and reports the duplicate.
-            if project_ops::find_item_by_source(db, project_id, repo.id, &object_type, object_id)
+            if project_ops::find_item_by_identity(db, project_id, &object_type, object_id)
                 .await?
                 .is_some()
             {
