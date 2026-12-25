@@ -116,23 +116,14 @@ mod tests {
     #[tokio::test]
     async fn down_drops_the_column_and_up_puts_it_back() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
-        let steps = {
-            let migrations = crate::migrations::Migrator::migrations();
-            let position = migrations
-                .iter()
-                .rev()
-                .position(|migration| migration.name() == "m20261123_000004_add_repo_template_flag")
-                .expect("this migration must be registered");
-            (position + 1) as u32
-        };
+        crate::migrations::test_up_through(&db, "m20261123_000004_add_repo_template_flag").await;
 
-        crate::migrations::Migrator::down(&db, Some(steps))
+        crate::migrations::Migrator::down(&db, Some(1))
             .await
             .unwrap();
         assert!(!column_exists(&db, REPOSITORIES, "is_template").await);
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261123_000004_add_repo_template_flag").await;
         assert!(column_exists(&db, REPOSITORIES, "is_template").await);
     }
 }
