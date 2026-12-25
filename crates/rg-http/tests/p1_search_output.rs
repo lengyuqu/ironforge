@@ -393,6 +393,19 @@ async fn search_pr_conditions_use_real_pr_data() {
     )
     .await;
     assert_eq!(historical["total"], 2, "{historical}");
+    pr_review::ActiveModel {
+        id: sea_orm::NotSet,
+        pr_id: Set(pr_body_mention),
+        repo_id: Set(repo_id),
+        reviewer_id: Set(reviewer_id),
+        action: Set("approve".to_string()),
+        body: Set(None),
+        commit_id: Set(Some("sha-1".to_string())),
+        created_at: Set(Utc::now()),
+    }
+    .insert(&db)
+    .await
+    .unwrap();
     let changes = pr_review::ActiveModel {
         id: sea_orm::NotSet,
         pr_id: Set(pr_body_mention),
@@ -413,6 +426,13 @@ async fn search_pr_conditions_use_real_pr_data() {
     )
     .await;
     assert_eq!(needs_changes["total"], 1, "{needs_changes}");
+    let superseded = search(
+        &base,
+        Some(&owner_token),
+        &format!("type=prs&review_status=approved&repo={owner}/{repo_name}"),
+    )
+    .await;
+    assert_eq!(superseded["total"], 0, "{superseded}");
     rg_core::review::service::dismiss_review(&db, changes.id, owner_id, "withdrawn".into())
         .await
         .unwrap();
