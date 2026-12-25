@@ -79,8 +79,10 @@ impl MigrationTrait for Migration {
 
 #[cfg(test)]
 mod tests {
+    use super::Migration;
     use sea_orm::{ConnectionTrait, Database, Statement};
     use sea_orm_migration::MigratorTrait;
+    use sea_orm_migration::{MigrationTrait, SchemaManager};
 
     async fn count(db: &sea_orm::DatabaseConnection, sql: &str) -> i64 {
         let row = db
@@ -97,10 +99,10 @@ mod tests {
     async fn applying_twice_keeps_one_column_and_one_index() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
         crate::migrations::Migrator::up(&db, None).await.unwrap();
-        crate::migrations::Migrator::down(&db, Some(1))
-            .await
-            .unwrap();
-        crate::migrations::Migrator::up(&db, None)
+        let manager = SchemaManager::new(&db);
+        Migration.down(&manager).await.unwrap();
+        Migration
+            .up(&manager)
             .await
             .expect("re-applying must be idempotent");
         assert_eq!(

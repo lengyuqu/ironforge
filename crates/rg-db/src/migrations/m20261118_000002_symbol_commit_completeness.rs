@@ -290,7 +290,7 @@ mod tests {
         );
     }
 
-    /// Rolling back and re-applying the whole suite, on PostgreSQL or MySQL when
+    /// Rolling back and re-applying this migration, on PostgreSQL or MySQL when
     /// `IRONFORGE_TEST_DATABASE_URL` names one. SQLite is covered above.
     #[tokio::test]
     async fn round_trip_on_the_backend_from_the_environment() {
@@ -315,10 +315,7 @@ mod tests {
             .await
             .unwrap());
 
-        // This migration is registered last, so one step down is this one.
-        crate::migrations::Migrator::down(&db, Some(1))
-            .await
-            .unwrap();
+        Migration.down(&manager).await.unwrap();
         assert!(!manager
             .has_column(SYMBOL_COMMITS, "files_total")
             .await
@@ -335,7 +332,7 @@ mod tests {
         .await
         .unwrap();
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        Migration.up(&manager).await.unwrap();
         assert!(manager
             .has_column(SYMBOL_COMMITS, "files_total")
             .await

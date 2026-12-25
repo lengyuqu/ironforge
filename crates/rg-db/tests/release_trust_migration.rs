@@ -13,7 +13,7 @@ use rg_db::migrations::{
     m20261224_140002_create_release_attestations as attestation_migration, Migrator,
 };
 use rg_db::ops::{release_attestation_ops, release_ops, repo_ops, user_ops};
-use rg_db::sea_orm::{ActiveValue::Set, ConnectionTrait, Statement};
+use rg_db::sea_orm::{ActiveValue::Set, ConnectionTrait, EntityTrait, Statement};
 use sea_orm_migration::{MigrationTrait, MigratorTrait, SchemaManager};
 
 const LATEST: &str = "m20261224_140001_add_release_latest_marker";
@@ -215,11 +215,13 @@ async fn upgrade_restart_and_concurrency_on_the_configured_backend() {
     );
 
     // Concurrency: racing identical identity rows hit the unique index once.
+    let large_manifest = serde_json::json!({"assets": ["a".repeat(70_000)]}).to_string();
     let mut tasks = Vec::new();
     for index in 0..8 {
         let db = db.clone();
         let repo_id = repo.id;
         let release_id = release.id;
+        let manifest = large_manifest.clone();
         tasks.push(tokio::spawn(async move {
             release_attestation_ops::create(
                 &db,
@@ -227,7 +229,7 @@ async fn upgrade_restart_and_concurrency_on_the_configured_backend() {
                     repo_id: Set(repo_id),
                     release_id: Set(release_id),
                     manifest_sha256: Set("a".repeat(64)),
-                    manifest_json: Set("{}".into()),
+                    manifest_json: Set(manifest),
                     algorithm: Set("ed25519".into()),
                     public_key: Set("k".repeat(44)),
                     signature: Set(format!("sig-{index}")),
@@ -249,5 +251,63 @@ async fn upgrade_restart_and_concurrency_on_the_configured_backend() {
     assert_eq!(
         count(&db, "SELECT COUNT(*) FROM release_attestations").await,
         1
+    );
+
+    let rows = release_attestation_ops::list_by_release(&db, release.id)
+        .await
+        .unwrap();
+    assert_eq!(rows[0].manifest_json.len(), large_manifest.len());
+    assert!(rows[0].manifest_json == large_manifest);
+
+    // Exercise database cascades without the HTTP release-delete handler.
+    // A second author lets us delete an account while retaining the repo.
+    let author = user_ops::create_user(
+        &db,
+        &format!("rta{}", &suffix[..8]),
+        &format!("rta{}@example.invalid", &suffix[..8]),
+        "unused",
+        "Another author",
+    )
+    .await
+    .unwrap();
+    let third = release_insert(&db, repo.id, author.id, "v3.0.0").await;
+    for id in [second.id, third.id] {
+        let mut proof: AttestationActiveModel = rows[0].clone().into();
+        proof.id = Default::default();
+        proof.release_id = Set(id);
+        release_attestation_ops::create(&db, proof).await.unwrap();
+    }
+    let total = "SELECT COUNT(*) FROM release_attestations";
+    assert_eq!(count(&db, total).await, 3);
+    release_ops::delete_by_id(&db, release.id).await.unwrap();
+    assert_eq!(count(&db, total).await, 2);
+    rg_db::entities::user::Entity::delete_by_id(author.id)
+        .exec(&db)
+        .await
+        .unwrap();
+    assert!(release_ops::find_by_id(&db, third.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(count(&db, total).await, 1);
+    assert_eq!(
+        release_attestation_ops::list_by_release(&db, second.id)
+            .await
+            .unwrap()
+            .len(),
+        1
+    );
+    rg_db::entities::repository::Entity::delete_by_id(repo.id)
+        .exec(&db)
+        .await
+        .unwrap();
+    assert!(release_ops::find_by_id(&db, second.id)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(
+        count(&db, total).await,
+        0,
+        "repository deletion left a signed manifest behind"
     );
 }

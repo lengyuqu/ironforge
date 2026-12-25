@@ -37,6 +37,13 @@ const RELEASE_INDEX: &str = "idx_release_attestations_release";
 impl MigrationTrait for Migration {
     async fn up(&self, manager: &SchemaManager) -> Result<(), DbErr> {
         if !manager.has_table(TABLE).await? {
+            // A release with many assets can exceed the MySQL TEXT limit.
+            let mut manifest = ColumnDef::new(ReleaseAttestations::ManifestJson);
+            if manager.get_database_backend() == sea_orm_migration::sea_orm::DbBackend::MySql {
+                manifest.custom(Alias::new("LONGTEXT"));
+            } else {
+                manifest.text();
+            }
             manager
                 .create_table(
                     Table::create()
@@ -64,11 +71,7 @@ impl MigrationTrait for Migration {
                                 .string_len(64)
                                 .not_null(),
                         )
-                        .col(
-                            ColumnDef::new(ReleaseAttestations::ManifestJson)
-                                .text()
-                                .not_null(),
-                        )
+                        .col(manifest.not_null())
                         .col(
                             ColumnDef::new(ReleaseAttestations::Algorithm)
                                 .string_len(32)
@@ -93,6 +96,13 @@ impl MigrationTrait for Migration {
                             ColumnDef::new(ReleaseAttestations::CreatedAt)
                                 .timestamp_with_time_zone()
                                 .not_null(),
+                        )
+                        // Repository and author deletion bypass the HTTP handler.
+                        .foreign_key(
+                            ForeignKey::create()
+                                .from(ReleaseAttestations::Table, ReleaseAttestations::ReleaseId)
+                                .to(Alias::new("releases"), Alias::new("id"))
+                                .on_delete(ForeignKeyAction::Cascade),
                         )
                         .to_owned(),
                 )

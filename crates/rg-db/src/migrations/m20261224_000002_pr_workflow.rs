@@ -246,15 +246,13 @@ mod tests {
             .await
             .unwrap());
         assert!(manager.has_table("pull_request_assignees").await.unwrap());
-        crate::migrations::Migrator::down(&db, Some(1))
-            .await
-            .unwrap();
+        Migration.down(&manager).await.unwrap();
         assert!(!manager.has_table("pull_request_assignees").await.unwrap());
         assert!(!manager
             .has_column("pull_requests", "auto_merge_expected_head_sha")
             .await
             .unwrap());
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        Migration.up(&manager).await.unwrap();
         assert!(manager.has_table("pull_request_assignees").await.unwrap());
     }
 }

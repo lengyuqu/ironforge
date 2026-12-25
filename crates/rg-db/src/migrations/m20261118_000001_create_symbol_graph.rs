@@ -644,6 +644,16 @@ mod tests {
         assert!(!manager.has_table(SYMBOL_COMMITS).await.unwrap());
 
         Migration.up(&manager).await.unwrap();
+        // The migration ledger still marks the counters as applied. Recreate
+        // them too so later tests see the current schema on this shared DB.
+        crate::migrations::m20261118_000002_symbol_commit_completeness::Migration
+            .up(&manager)
+            .await
+            .unwrap();
+        assert!(manager
+            .has_column(SYMBOL_COMMITS, "files_total")
+            .await
+            .unwrap());
         assert!(manager.has_table(SYMBOL_COMMITS).await.unwrap());
         assert!(manager.has_table(SYMBOL_DEFINITIONS).await.unwrap());
     }
