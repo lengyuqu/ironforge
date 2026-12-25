@@ -227,6 +227,37 @@ async fn commit_search_walks_an_explicit_ref() {
     let env = env("commit-ref").await;
     seed_commits(&env.bare, 3, "needle");
 
+    let (_, default_page) = get(
+        &env,
+        "/api/v1/repos/commit_owner/commit-ref/search/commits?q=needle",
+    )
+    .await;
+    git(
+        &[
+            "--git-dir",
+            &env.bare.to_string_lossy(),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "tag",
+            "-a",
+            "search-tag",
+            "-m",
+            "tag",
+            "refs/heads/main",
+        ],
+        None,
+    );
+    let (status, tagged) = get(
+        &env,
+        "/api/v1/repos/commit_owner/commit-ref/search/commits?q=needle&ref=search-tag&bounded=true",
+    )
+    .await;
+    assert_eq!(status, 200, "{tagged}");
+    assert_eq!(tagged["commit_sha"], default_page["commit_sha"]);
+    assert_eq!(tagged["total"], 3);
+
     // The first commit is reachable from its own SHA and from no later one.
     let (_, log) = get(&env, "/api/v1/repos/commit_owner/commit-ref/log?limit=100").await;
     let oldest = log["commits"].as_array().unwrap().last().unwrap()["sha"]

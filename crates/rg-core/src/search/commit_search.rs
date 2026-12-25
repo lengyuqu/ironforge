@@ -66,8 +66,9 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
     let repo = gix::open(repo_path).map_err(|error| {
         CoreError::internal(format!("failed to open repository {repo_path:?}: {error}"))
     })?;
+    let commit_spec = format!("{}^{{commit}}", query.git_ref);
     let tip = repo
-        .rev_parse_single(query.git_ref.as_str())
+        .rev_parse_single(commit_spec.as_str())
         .map_err(|error| CoreError::not_found(format!("unknown ref '{}': {error}", query.git_ref)))?
         .detach();
 
