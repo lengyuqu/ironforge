@@ -12,8 +12,8 @@ use chrono::{DateTime, TimeDelta, Timelike, Utc};
 use rg_db::entities::{repository, repository_git_size_observation as observation};
 use sea_orm::sea_query::{Expr, OnConflict};
 use sea_orm::{
-    ColumnTrait, Condition, ConnectionTrait, DatabaseBackend, DatabaseConnection, EntityTrait,
-    ExprTrait, JoinType, QueryFilter, QueryOrder, QuerySelect, RelationTrait, Set,
+    ColumnTrait, Condition, DatabaseBackend, DatabaseConnection, EntityTrait, ExprTrait, JoinType,
+    QueryFilter, QueryOrder, QuerySelect, RelationTrait, Set,
 };
 
 const BATCH_SIZE: u64 = 8;
