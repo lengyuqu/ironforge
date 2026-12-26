@@ -95,15 +95,22 @@ async fn historical_ownership_and_project_conflicts_survive_upgrade() {
         updated_at: Set(now),
         ..Default::default()
     };
-    project_ops::create_item(&db, link(b, "issue", "old"))
+    // The legacy schema does not have later project item columns. Insert
+    // without returning the current entity until all migrations have run.
+    project_item::Entity::insert(link(b, "issue", "old"))
+        .exec(&db)
         .await
         .unwrap();
-    let last = project_ops::create_item(&db, link(a, "issue", "edited"))
+    let last_id = project_item::Entity::insert(link(a, "issue", "edited"))
+        .exec(&db)
         .await
-        .unwrap();
-    let pr = project_ops::create_item(&db, link(a, "pr", "not an issue"))
+        .unwrap()
+        .last_insert_id;
+    let pr_id = project_item::Entity::insert(link(a, "pr", "not an issue"))
+        .exec(&db)
         .await
-        .unwrap();
+        .unwrap()
+        .last_insert_id;
     Migrator::up(&db, None).await.unwrap();
     let manager = SchemaManager::new(&db);
     Migration.up(&manager).await.unwrap();
@@ -122,8 +129,10 @@ async fn historical_ownership_and_project_conflicts_survive_upgrade() {
         .await
         .unwrap();
     assert_eq!(items.len(), 2);
-    assert!(items.contains(&pr));
-    let item = items.iter().find(|i| i.id == last.id).unwrap();
+    assert!(items.iter().any(|item| item.id == pr_id
+        && item.object_type == "pr"
+        && item.note.as_deref() == Some("not an issue")));
+    let item = items.iter().find(|i| i.id == last_id).unwrap();
     assert_eq!(item.source_repo_id, b);
     assert_eq!(item.note.as_deref(), Some("edited"));
     assert_eq!(item.version, 6);
@@ -140,7 +149,7 @@ async fn historical_ownership_and_project_conflicts_survive_upgrade() {
         .unwrap();
     assert_eq!(rows.len(), 2);
     for (row, note) in rows.iter().zip(["old", "edited"]) {
-        assert_eq!(row.try_get_by_index::<i64>(0).unwrap(), last.id);
+        assert_eq!(row.try_get_by_index::<i64>(0).unwrap(), last_id);
         assert_eq!(row.try_get_by_index::<String>(1).unwrap(), note);
     }
     // A retrying import must not take over the old URL, even for a gap.
@@ -155,7 +164,7 @@ async fn historical_ownership_and_project_conflicts_survive_upgrade() {
         .is_none());
     assert!(Migration.down(&manager).await.is_err());
     repository::Entity::delete_by_id(a).exec(&db).await.unwrap();
-    assert!(project_ops::find_item_by_id(&db, last.id)
+    assert!(project_ops::find_item_by_id(&db, last_id)
         .await
         .unwrap()
         .is_some());

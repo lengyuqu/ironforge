@@ -218,22 +218,22 @@ async fn projects_migration_round_trip_and_delete_semantics() {
     )
     .await
     .unwrap();
-    project_ops::create_item(
-        &db,
-        project_item::ActiveModel {
-            project_id: Set(project.id),
-            source_repo_id: Set(repo_id),
-            object_type: Set("issue".into()),
-            object_id: Set(42),
-            status: Set("todo".into()),
-            note: Set(None),
-            version: Set(1),
-            created_by: Set(user_id),
-            created_at: Set(now),
-            updated_at: Set(now),
-            ..Default::default()
-        },
-    )
+    // This step exercises the historical schema before later columns exist;
+    // do not use a current model's returning query until all upgrades run.
+    project_item::Entity::insert(project_item::ActiveModel {
+        project_id: Set(project.id),
+        source_repo_id: Set(repo_id),
+        object_type: Set("issue".into()),
+        object_id: Set(42),
+        status: Set("todo".into()),
+        note: Set(None),
+        version: Set(1),
+        created_by: Set(user_id),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    })
+    .exec(&db)
     .await
     .unwrap();
 
@@ -247,11 +247,50 @@ async fn projects_migration_round_trip_and_delete_semantics() {
         .unwrap()
         .expect("project persisted across restart");
     assert_eq!(project.name, "migration-project");
+    // Re-running migrations upgrades to the current model and is idempotent.
+    rg_db::run_migrations(&db)
+        .await
+        .expect("idempotent migrate");
     let items = project_ops::list_items_by_project(&db, project.id)
         .await
         .unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].object_id, 42);
+    assert!(!items[0].archived, "historical items default to unarchived");
+    let item_id = items[0].id;
+    let archived =
+        project_ops::update_item_if_version(&db, item_id, 1, None, None, Some(true), Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(archived.archived);
+    assert_eq!(archived.version, 2);
+    let archive_name = "m20261225_130000_project_item_archive";
+    let archive_index = Migrator::migrations()
+        .iter()
+        .position(|migration| migration.name() == archive_name)
+        .expect("archive migration registered");
+    let archive_steps = Migrator::migrations().len() - archive_index;
+    Migrator::down(&db, Some(archive_steps as u32))
+        .await
+        .expect("roll back archive migration marker");
+    assert!(
+        project_ops::find_item_by_id(&db, item_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .archived,
+        "rollback must retain archive data"
+    );
+    Migrator::up(&db, None)
+        .await
+        .expect("reapply archive migration");
+    let retained = project_ops::find_item_by_id(&db, item_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(retained.archived);
+    assert_eq!(retained.version, 2);
 
     // Re-running migrations is a no-op.
     rg_db::run_migrations(&db)

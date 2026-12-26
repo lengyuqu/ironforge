@@ -476,8 +476,8 @@ pub async fn list_items(
 ) -> ProjectResult<ItemPage> {
     let _ = require_owned_project(db, actor_id, project_id).await?;
     let visible = collect_visible_items(db, actor_id, allow, project_id).await?;
-    let status_counts = count_statuses(&visible);
-    let filtered: Vec<VisibleItem> = visible
+    let legacy_counts = count_statuses(&visible);
+    let basic: Vec<VisibleItem> = visible
         .into_iter()
         .filter(|entry| {
             filter
@@ -496,6 +496,50 @@ pub async fn list_items(
             Some((owner, name)) => entry.repo.owner == *owner && entry.repo.name == *name,
         })
         .collect();
+    let advanced = filter.assignee.is_some()
+        || filter.label.is_some()
+        || filter.object_state.is_some()
+        || filter.archived.is_some();
+    let assignee = match filter.assignee.as_deref() {
+        None => None,
+        Some("@me") => Some(actor_id),
+        Some(name) => match user_ops::find_by_username(db, name)
+            .await
+            .map_err(ProjectError::Internal)?
+        {
+            Some(user) => Some(user.id),
+            None => {
+                return Ok(ItemPage {
+                    items: Vec::new(),
+                    total: 0,
+                    status_counts: StatusCounts::default(),
+                })
+            }
+        },
+    };
+    let mut filtered = Vec::new();
+    for entry in basic {
+        if filter.archived.is_some_and(|v| entry.item.archived != v)
+            || filter
+                .object_state
+                .as_ref()
+                .is_some_and(|v| entry.object_state != *v)
+        {
+            continue;
+        }
+        if (assignee.is_some() || filter.label.is_some())
+            && !super::filters::matches_source(db, &entry, assignee, filter.label.as_deref())
+                .await?
+        {
+            continue;
+        }
+        filtered.push(entry);
+    }
+    let status_counts = if advanced {
+        count_statuses(&filtered)
+    } else {
+        legacy_counts
+    };
     let total = filtered.len() as u64;
     let start = offset.min(total) as usize;
     let end = start.saturating_add(limit as usize).min(filtered.len());
@@ -534,6 +578,7 @@ pub async fn add_item(
     repo_name: &str,
     object_type: &str,
     number: i64,
+    expected_object_id: Option<i64>,
     status: Option<&str>,
     note: Option<&str>,
 ) -> ProjectResult<VisibleItem> {
@@ -603,6 +648,11 @@ pub async fn add_item(
         }
         _ => unreachable!("object type was validated"),
     };
+    if expected_object_id.is_some_and(|expected| expected != object_id) {
+        return Err(ProjectError::Conflict(
+            "source object identity changed; no project item was added".into(),
+        ));
+    }
 
     let now = Utc::now();
     let model = ItemAM {
@@ -612,6 +662,7 @@ pub async fn add_item(
         object_id: Set(object_id),
         status: Set(status.clone()),
         note: Set(note.clone()),
+        archived: Set(false),
         version: Set(1),
         created_by: Set(actor_id),
         created_at: Set(now),
@@ -641,7 +692,7 @@ pub async fn add_item(
             tx.rollback().await?;
             // The unique index is the arbiter under concurrency: a losing
             // insert finds the winner's row and reports the duplicate.
-            if project_ops::find_item_by_source(db, project_id, repo.id, &object_type, object_id)
+            if project_ops::find_item_by_identity(db, project_id, &object_type, object_id)
                 .await?
                 .is_some()
             {
@@ -671,15 +722,16 @@ pub async fn update_item(
     item_id: i64,
     status: Option<&str>,
     note: Option<Option<&str>>,
+    archived: Option<bool>,
     expected_version: i64,
 ) -> ProjectResult<VisibleItem> {
     let project = require_owned_project(db, actor_id, project_id).await?;
     if project.state == PROJECT_CLOSED {
         return Err(ProjectError::ProjectClosed);
     }
-    if status.is_none() && note.is_none() {
+    if status.is_none() && note.is_none() && archived.is_none() {
         return Err(ProjectError::InvalidInput(
-            "specify --status or --note".into(),
+            "specify status, note or archived".into(),
         ));
     }
     let status = match status {
@@ -709,6 +761,7 @@ pub async fn update_item(
         expected_version,
         status,
         note,
+        archived,
         Utc::now(),
     )
     .await?
