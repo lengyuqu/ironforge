@@ -1,4 +1,4 @@
-//! Nullable type for existing issues. Lifecycle audit entries use audit_logs.
+//! Nullable type for existing issues. Lifecycle audit entries use audit_log.
 use sea_orm_migration::prelude::*;
 
 pub struct Migration;

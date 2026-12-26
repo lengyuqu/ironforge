@@ -484,7 +484,7 @@ async fn audit_failure_rolls_back_and_revoked_admin_cannot_restore() {
         StatusCode::OK,
     )
     .await;
-    db.execute_unprepared("CREATE TRIGGER reject_issue_audit BEFORE INSERT ON audit_logs WHEN NEW.action = 'issue.delete' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END")
+    db.execute_unprepared("CREATE TRIGGER reject_issue_audit BEFORE INSERT ON audit_log WHEN NEW.action = 'issue.delete' BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END")
         .await.unwrap();
     assert_eq!(
         client
