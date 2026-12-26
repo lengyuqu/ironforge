@@ -346,7 +346,7 @@ pub async fn run_with_state(
         "repo.git_size_observation",
         {
             let db = state.db.clone();
-            let root = state.repo_root.clone();
+            let root = state.repo_root.as_ref().clone();
             move || rg_core::search::git_sizes::run(db.clone(), root.clone())
         },
     ));
