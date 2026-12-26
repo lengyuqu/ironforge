@@ -104,6 +104,7 @@ pub(crate) async fn insert_open_issue(
         lock_reason: Set(None),
         original_repo_id: Set(None),
         original_number: Set(None),
+        issue_type: Set(None),
     };
 
     // FTS sync is handled by database triggers created in the migration chain.
@@ -199,33 +200,18 @@ pub async fn list_issues_filtered_by_labels(
         return Ok((Vec::new(), 0));
     }
 
-    // Find issue IDs that have ALL required labels
-    let (matching_issue_ids, total) =
-        issue_label_ops::find_issues_with_all_labels(db, &required_label_ids, offset, limit)
-            .await?;
-
-    if matching_issue_ids.is_empty() {
-        return Ok((Vec::new(), total));
-    }
-
-    // Fetch the actual issue models (batch query — avoids N+1)
-    let all_issues = issue_ops::find_by_ids(db, &matching_issue_ids).await?;
-
-    let issues: Vec<Issue> = all_issues
-        .into_iter()
-        .filter(|issue| {
-            // Apply state filter in-memory
-            if let Some(s) = state {
-                if issue.state != s {
-                    return false;
-                }
-            }
-            // Only include issues from this repo
-            issue.repo_id == repo.id
-        })
-        .collect();
-
-    Ok((issues, total))
+    Ok(issue_ops::list_by_repo_filtered(
+        db,
+        repo.id,
+        issue_ops::IssueFilters {
+            state,
+            label_ids: &required_label_ids,
+            ..Default::default()
+        },
+        offset,
+        limit,
+    )
+    .await?)
 }
 
 /// Get a single issue by repo owner/name and issue number.
@@ -392,7 +378,13 @@ pub async fn add_comment(
         ));
     }
 
-    let issue = get_issue(db, owner, repo_name, issue_number).await?;
+    let repo = resolve_repo(db, owner, repo_name).await?;
+    let tx = super::relations::begin_graph_write(db, repo.id).await?;
+    let issue = super::reopen::current_issue_for_write(&tx, repo.id, issue_number).await?;
+    let writer = crate::repo::service::discussion_access(&tx, repo.id, author_id).await?;
+    if issue.is_locked && !writer {
+        return Err(CoreError::forbidden("issue discussion is locked"));
+    }
 
     let model = issue_comment::ActiveModel {
         id: sea_orm::NotSet,
@@ -403,7 +395,8 @@ pub async fn add_comment(
         updated_at: Set(Utc::now()),
     };
 
-    let comment = issue_comment_ops::create(db, model).await?;
+    let comment = issue_comment_ops::create(&tx, model).await?;
+    tx.commit().await?;
 
     // Trigger issue.comment webhook
     let issue_payload = serde_json::json!({
@@ -458,25 +451,23 @@ pub async fn update_comment(
         .await?
         .ok_or_else(|| CoreError::not_found("comment not found"))?;
 
+    let tx = comment_write_transaction(db, &comment).await?;
     let mut active: issue_comment::ActiveModel = comment.into();
     active.body = Set(body);
     active.updated_at = Set(Utc::now());
 
-    Ok(issue_comment_ops::update(db, active).await?)
+    let updated = issue_comment_ops::update(&tx, active).await?;
+    tx.commit().await?;
+    Ok(updated)
 }
 
 /// Delete a comment and its reactions in one transaction.
 pub async fn delete_comment(db: &DatabaseConnection, comment_id: i64) -> CoreResult<()> {
-    use sea_orm::TransactionTrait;
-
     let comment = issue_comment_ops::find_by_id(db, comment_id)
         .await?
         .ok_or_else(|| CoreError::not_found("comment not found"))?;
 
-    let txn = db
-        .begin()
-        .await
-        .context("db: begin delete-comment transaction")?;
+    let txn = comment_write_transaction(db, &comment).await?;
     super::reactions::delete_reactions_for_comment(&txn, comment.id).await?;
     issue_comment_ops::delete_by_id(&txn, comment_id).await?;
     txn.commit()
@@ -542,6 +533,27 @@ pub(super) async fn notify_milestone_closed(
     }
 
     Ok(())
+}
+
+async fn comment_write_transaction(
+    db: &DatabaseConnection,
+    comment: &Comment,
+) -> CoreResult<DatabaseTransaction> {
+    let issue = issue_ops::find_by_id(db, comment.issue_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("comment not found"))?;
+    let tx = super::relations::begin_graph_write(db, issue.repo_id).await?;
+    let still_current = issue_ops::find_by_repo_and_number(&tx, issue.repo_id, issue.number)
+        .await?
+        .is_some_and(|row| row.id == issue.id);
+    if !still_current
+        || issue_comment_ops::find_by_id(&tx, comment.id)
+            .await?
+            .is_none()
+    {
+        return Err(CoreError::not_found("comment not found"));
+    }
+    Ok(tx)
 }
 
 async fn resolve_repo(

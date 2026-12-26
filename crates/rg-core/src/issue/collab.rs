@@ -22,6 +22,7 @@ pub struct IssuePatch {
     pub title: Option<String>,
     pub body: Option<String>,
     pub state: Option<String>,
+    pub issue_type: Option<Option<String>>,
     /// Replace the full label set. Unknown names stay on the legacy JSON field
     /// for backwards compatibility and are omitted from the junction table.
     pub labels: Option<Vec<String>>,
@@ -132,6 +133,9 @@ pub fn validate_patch_conflicts(patch: &IssuePatch) -> CoreResult<()> {
         }
     }
     let _ = (assignees, add_assignees, remove_assignees);
+    if let Some(Some(value)) = patch.issue_type.as_ref().map(Option::as_deref) {
+        super::lifecycle::validate_issue_type(value, false)?;
+    }
     patch.relations.validate()?;
     Ok(())
 }
@@ -221,6 +225,7 @@ pub async fn create_issue_with_relations(
         assignees,
         relations,
         None,
+        None,
     )
     .await
 }
@@ -237,6 +242,7 @@ pub async fn create_issue_with_receipt(
     milestone_id: Option<i64>,
     assignees: Option<Vec<String>>,
     relations: IssueRelationInput,
+    issue_type: Option<String>,
     receipt: Option<&crate::write_receipt::Key>,
 ) -> CoreResult<Issue> {
     if title.trim().is_empty() {
@@ -253,6 +259,10 @@ pub async fn create_issue_with_receipt(
                 )))
             }
         }
+    }
+
+    if let Some(value) = issue_type.as_deref() {
+        super::lifecycle::validate_issue_type(value, false)?;
     }
 
     // Validate assignee names before anything is inserted so a bad name never
@@ -301,18 +311,21 @@ pub async fn create_issue_with_receipt(
                 return Err(error);
             }
         }
-        if let Some(receipt) = receipt {
+        if receipt.is_some() || issue_type.is_some() {
             let writer = crate::repo::service::discussion_access(&txn, repo_id, author_id).await?;
             if !writer
                 && (labels.is_some()
                     || milestone_id.is_some()
                     || !assignee_ids.is_empty()
-                    || !relations.is_empty())
+                    || !relations.is_empty()
+                    || issue_type.is_some())
             {
                 return Err(CoreError::forbidden(
                     "repository write access is required for issue metadata",
                 ));
             }
+        }
+        if let Some(receipt) = receipt {
             if let Some(previous) = receipt.existing(&txn).await? {
                 let issue = issue_ops::find_by_id(&txn, previous.object_id)
                     .await?
@@ -352,6 +365,7 @@ pub async fn create_issue_with_receipt(
                 lock_reason: Set(None),
                 original_repo_id: Set(None),
                 original_number: Set(None),
+                issue_type: Set(issue_type.clone()),
             };
             let issue = issue_ops::insert_claimed(&txn, model).await?;
             if let Some(receipt) = receipt {
@@ -602,6 +616,9 @@ pub async fn patch_issue(
     if let Some(milestone) = patch.milestone_id {
         desired.milestone_id = milestone;
     }
+    if let Some(issue_type) = &patch.issue_type {
+        desired.issue_type = issue_type.clone();
+    }
     desired.updated_at = next_version(db.get_database_backend(), existing.updated_at, now);
 
     // Apply the row write and both junction writes in one transaction; the
@@ -613,7 +630,7 @@ pub async fn patch_issue(
     loop {
         let txn = db.begin().await.map_err(CoreError::from)?;
         let mut relation_outcome = relations::RelationPatchOutcome::default();
-        if !patch.relations.is_empty() {
+        if !patch.relations.is_empty() || patch.issue_type.is_some() {
             match relations::lock_repository(&txn, repo_id).await {
                 Ok(()) => {}
                 Err(error) if attempts < 50 && is_sqlite_busy_core(&error) => {
@@ -627,6 +644,15 @@ pub async fn patch_issue(
                     return Err(error);
                 }
             }
+        }
+        if patch.issue_type.is_some()
+            && !crate::repo::service::discussion_access(&txn, repo_id, actor_id).await?
+        {
+            return Err(CoreError::forbidden(
+                "repository write access is required for issue type",
+            ));
+        }
+        if !patch.relations.is_empty() {
             match relations::apply_relation_patch(&txn, &existing, actor_id, &patch.relations).await
             {
                 Ok(outcome) => relation_outcome = outcome,

@@ -110,6 +110,7 @@ async fn issue(
             lock_reason: Set(None),
             original_repo_id: Set(None),
             original_number: Set(None),
+            issue_type: Set(None),
         },
     )
     .await

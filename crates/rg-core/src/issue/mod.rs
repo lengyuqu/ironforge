@@ -2,6 +2,7 @@
 pub mod assignees;
 pub mod close;
 pub mod collab;
+pub mod lifecycle;
 pub mod reactions;
 pub mod relations;
 pub mod reopen;

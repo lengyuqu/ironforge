@@ -70,6 +70,7 @@ pub struct SearchQuery {
     /// Issue/PR state filter: open, closed or merged (same as `state:`).
     #[serde(default)]
     pub state: Option<String>,
+    pub issue_type: Option<String>,
     /// Label filter; repeat the parameter for several labels.
     #[serde(default)]
     pub label: Vec<String>,
@@ -190,6 +191,7 @@ impl SearchQuery {
             review_status: None,
             checks: None,
             state: None,
+            issue_type: None,
             label: Vec::new(),
             sort: None,
             order: None,
@@ -252,6 +254,7 @@ impl SearchQuery {
                 "review_status" => params.review_status = Some(value),
                 "checks" => params.checks = Some(value),
                 "state" => params.state = Some(value),
+                "issue_type" => params.issue_type = Some(value),
                 "label" => params.label.push(value),
                 "sort" => params.sort = Some(value),
                 "order" => params.order = Some(value),
@@ -338,6 +341,7 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
         ("language" = Option<String>, Query, description = "Repository language in the code index"),
         ("assignee" = Option<String>, Query, description = "Issue or pull request assignee username or @me"),
         ("state" = Option<String>, Query, description = "Issue/PR state: open, closed or merged"),
+        ("issue_type" = Option<String>, Query, description = "Issue search only: bug, feature, task, or none"),
         ("label" = Option<Vec<String>>, Query, description = "Label filter; repeat for several"),
         ("review_requested" = Option<String>, Query, description = "Pull requests only: reviewer username or @me with a pending review request"),
         ("reviewed_by" = Option<String>, Query, description = "Pull requests previously reviewed by this user, including subsequently dismissed reviews"),
@@ -491,6 +495,7 @@ pub async fn search(
                     params.archived.is_some() && filters.archived.is_some(),
                 ),
                 ("owner", !filters.owners.is_empty()),
+                ("issue_type", filters.issue_type.is_some()),
             ]
             .into_iter()
             .filter_map(|(key, enabled)| enabled.then_some(key))
@@ -677,6 +682,14 @@ async fn build_filters(
     }
     if filters.refinements.match_fields.is_some() && !filters.has_text() {
         return Err("match requires search text".to_string());
+    }
+    if let Some(value) = params.issue_type.as_deref() {
+        if kinds != [Kind::Issues] {
+            return Err("issue_type requires issue search".into());
+        }
+        rg_core::issue::lifecycle::validate_issue_type(value, true)
+            .map_err(|error| error.to_string())?;
+        filters.issue_type = Some(value.to_owned());
     }
     filters.validate(kind).map_err(|error| error.0)?;
 

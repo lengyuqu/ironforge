@@ -295,6 +295,8 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/pull_request_template"),
     repo("/repos/{owner}/{name}/issues").open().idem(),
     repo("/repos/{owner}/{name}/write-receipts/{operation}/{operation_id}"),
+    repo("/repos/{owner}/{name}/issues/deleted"),
+    repo("/repos/{owner}/{name}/issues/{number}/lifecycle"),
     repo("/repos/{owner}/{name}/issues/{number}").open().idem(),
     repo("/repos/{owner}/{name}/issues/{number}/reopen")
         .open()

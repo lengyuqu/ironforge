@@ -55,6 +55,9 @@ where
 #[derive(Deserialize, serde::Serialize, utoipa::ToSchema)]
 pub struct CreateIssueRequest {
     pub title: String,
+    /// bug, feature or task. Omit to leave the type unset.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issue_type: Option<String>,
     #[serde(default)]
     pub body: Option<String>,
     #[serde(default)]
@@ -91,6 +94,10 @@ struct IssueFormSubmission {
 
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateIssueRequest {
+    /// bug, feature or task; null clears; omit to preserve.
+    #[serde(default, deserialize_with = "de_clearable_str")]
+    #[schema(value_type = Option<String>)]
+    pub issue_type: Option<Option<String>>,
     #[serde(default)]
     pub title: Option<String>,
     #[serde(default)]
@@ -173,6 +180,8 @@ pub struct ReactionSummary {
 
 #[derive(Deserialize)]
 pub struct ListQuery {
+    /// bug, feature, task, or none (untyped).
+    pub issue_type: Option<String>,
     pub state: Option<String>,
     #[serde(default)]
     pub labels: Option<String>,
@@ -397,6 +406,7 @@ pub struct CommentResponse {
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
         ("state" = Option<String>, Query, description = "open, closed or all"),
+        ("issue_type" = Option<String>, Query, description = "bug, feature, task, or none"),
         ("labels" = Option<String>, Query, description = "Comma-separated label names"),
         ("assignee" = Option<String>, Query, description = "Assignee username, or @me for the authenticated caller"),
         ("author" = Option<String>, Query, description = "Author username, or @me for the authenticated caller"),
@@ -424,6 +434,11 @@ pub async fn list_issues(
     };
     if let Err(error) = super::org_grants::ensure_repository(grant.as_deref(), &repository) {
         return error.into_response();
+    }
+    if let Some(value) = params.issue_type.as_deref() {
+        if let Err(error) = rg_core::issue::lifecycle::validate_issue_type(value, true) {
+            return AppError::from(error).into_response();
+        }
     }
     let pagination = params.pagination.clamp();
     let limit = pagination.limit();
@@ -515,6 +530,7 @@ pub async fn list_issues(
     }
 
     let filters = IssueFilters {
+        issue_type: params.issue_type.as_deref(),
         state: params.state.as_deref(),
         milestone,
         label_ids: &label_ids,
@@ -701,7 +717,8 @@ pub async fn create_issue(
         blocks: req.blocks.clone().unwrap_or_default(),
         blocked_by: req.blocked_by.clone().unwrap_or_default(),
     };
-    let touches_management = req.assignees.as_ref().is_some_and(|l| !l.is_empty())
+    let touches_management = req.issue_type.is_some()
+        || req.assignees.as_ref().is_some_and(|l| !l.is_empty())
         || req.labels.as_ref().is_some_and(|l| !l.is_empty())
         || req.milestone_id.is_some()
         || !relation_input.is_empty();
@@ -712,7 +729,7 @@ pub async fn create_issue(
                 .unwrap_or(false);
         if !can_write {
             return AppError::forbidden(
-                "setting labels, assignees or milestones at creation requires write access",
+                "setting type, labels, assignees, milestone or relationships at creation requires write access",
             )
             .into_response();
         }
@@ -780,6 +797,7 @@ pub async fn create_issue(
         req.milestone_id,
         req.assignees.filter(|l| !l.is_empty()),
         relation_input,
+        req.issue_type,
         recovery.as_ref(),
     )
     .await
@@ -894,7 +912,8 @@ pub async fn update_issue(
         add_blocks: req.add_blocks.clone().unwrap_or_default(),
         remove_blocks: req.remove_blocks.clone().unwrap_or_default(),
     };
-    let touches_management_fields = req.labels.is_some()
+    let touches_management_fields = req.issue_type.is_some()
+        || req.labels.is_some()
         || req.add_labels.is_some()
         || req.remove_labels.is_some()
         || req.assignees.is_some()
@@ -935,6 +954,7 @@ pub async fn update_issue(
 
     let patch = rg_core::issue::IssuePatch {
         title: req.title,
+        issue_type: req.issue_type,
         body: req.body,
         state: req.state,
         labels: req.labels,

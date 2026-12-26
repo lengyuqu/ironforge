@@ -377,6 +377,7 @@ pub struct SearchFilters {
     /// Pull requests: combined CI check state of the head commit.
     pub checks: Option<ChecksFilter>,
     pub state: Option<StateFilter>,
+    pub issue_type: Option<String>,
     pub label: Vec<String>,
     pub draft: Option<bool>,
     pub base: Option<String>,
@@ -701,6 +702,7 @@ impl SearchFilters {
             || self.review_status.is_some()
             || self.checks.is_some()
             || self.state.is_some()
+            || self.issue_type.is_some()
             || !self.label.is_empty()
             || self.draft.is_some()
             || self.base.is_some()

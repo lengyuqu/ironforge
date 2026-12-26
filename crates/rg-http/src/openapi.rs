@@ -146,6 +146,9 @@ pub struct PaginatedRepoResponse {
         crate::api::webhooks_external::external_ci_webhook,
         // Issues
         crate::api::issues::list_issues,
+        crate::api::issue_lifecycle::list_deleted,
+        crate::api::issue_lifecycle::get,
+        crate::api::issue_lifecycle::set,
         crate::api::issues::get_issue,
         crate::api::issues::create_issue,
         crate::api::issues::update_issue,
