@@ -1102,6 +1102,12 @@ pub(crate) fn lifecycle_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
+/// Serialize a bounded repository read with directory creation, rename and
+/// deletion. Callers must impose a deadline while holding this global guard.
+pub async fn lock_repository_lifecycle() -> tokio::sync::MutexGuard<'static, ()> {
+    lifecycle_lock().lock().await
+}
+
 /// Directory a deleted repository's data is moved to.
 ///
 /// It lives next to the live path (same filesystem, so the move is an atomic

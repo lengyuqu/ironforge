@@ -107,7 +107,7 @@ pub(crate) fn extract_bearer_claims(headers: &HeaderMap, jwt_secret: &str) -> Op
 /// one. `Ok(None)` is an ordinary login. A token that has since been revoked, has
 /// expired, or belongs to someone else is an error, not "no token": deleting a
 /// token also ends the sessions it already minted.
-async fn session_access_token(
+pub(crate) async fn session_access_token(
     db: &sea_orm::DatabaseConnection,
     claims: &Claims,
 ) -> Result<Option<rg_db::entities::access_token::Model>, crate::error::AppError> {

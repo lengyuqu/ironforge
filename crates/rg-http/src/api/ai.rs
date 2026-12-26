@@ -92,6 +92,8 @@ pub struct TreeQuery {
 #[derive(Deserialize)]
 pub struct SearchCodeQuery {
     pub source: Option<String>,
+    #[serde(default)]
+    pub scoped: Option<bool>,
     pub path: Option<String>,
     pub filename: Option<String>,
     pub language: Option<String>,
@@ -800,6 +802,7 @@ pub struct CodeSearchResult {
         ("q" = String, Query, description = "Search query"),
         ("ref" = Option<String>, Query, description = "Indexed default branch, or a Git ref with source=git"),
         ("source" = Option<String>, Query, description = "index (default) or git for bounded literal search at a ref"),
+        ("scoped" = Option<bool>, Query, description = "Guard repository identity and recheck read access for cross-repository Git search"),
         ("path" = Option<String>, Query, description = "Exact file or directory prefix"),
         ("filename" = Option<String>, Query, description = "Exact file name"),
         ("language" = Option<String>, Query, description = "Language name"),
@@ -807,7 +810,7 @@ pub struct CodeSearchResult {
         ("offset" = Option<i64>, Query, description = "Results to skip (default 0); total in the x-total-count header"),
     ),
     responses(
-        (status = 200, description = "Code search results; x-total-count carries the total match count", body = Vec<CodeSearchResult>),
+        (status = 200, description = "Code search results; Git source returns commit and repository identity headers; scoped requests acknowledge lifecycle protection", body = Vec<CodeSearchResult>),
         (status = 400, description = "Repository not indexed, or ref is not the indexed branch"),
         (status = 404, description = "Repository not found"),
     ),
@@ -819,7 +822,42 @@ pub async fn ai_search_code(
     headers: HeaderMap,
     Query(params): Query<SearchCodeQuery>,
 ) -> Result<axum::response::Response, AppError> {
-    let repo = repo_access::require_read(&state, &headers, &owner, &name).await?;
+    let scoped = params.scoped == Some(true);
+    if scoped && params.source.as_deref() != Some("git") {
+        return Err(AppError::bad_request(
+            "scoped code search requires source=git",
+        ));
+    }
+    if scoped {
+        return tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+            let _guard = rg_core::repo::service::lock_repository_lifecycle().await;
+            ai_search_code_inner(state, owner, name, headers, params, true).await
+        })
+        .await
+        .map_err(|_| {
+            AppError::coded(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "SCOPED_SEARCH_TIMEOUT",
+                "scoped search exceeded its server time budget",
+            )
+        })?;
+    }
+    ai_search_code_inner(state, owner, name, headers, params, false).await
+}
+
+async fn ai_search_code_inner(
+    state: AppState,
+    owner: String,
+    name: String,
+    headers: HeaderMap,
+    params: SearchCodeQuery,
+    scoped: bool,
+) -> Result<axum::response::Response, AppError> {
+    let repo = if scoped {
+        repo_access::require_scoped_read(&state, &headers, &owner, &name).await?
+    } else {
+        repo_access::require_read(&state, &headers, &owner, &name).await?
+    };
 
     let limit = params.limit.unwrap_or(20).clamp(1, 100) as u64;
     let offset = params.offset.unwrap_or(0).max(0) as u64;
@@ -836,20 +874,38 @@ pub async fn ai_search_code(
         Some("git") => {
             let root = crate::api::repo_content::existing_repo_path(&state, &owner, &name)?;
             let git_ref = params.r#ref.unwrap_or(repo.default_branch);
-            let (results, total) = crate::api::repo_content::run_blocking(move || {
+            let repo_id = repo.id;
+            let result = crate::api::repo_content::run_blocking(move || {
                 rg_core::search::code_indexer::search_git_tree(
-                    &root, repo.id, &git_ref, &params.q, &filters, limit, offset,
+                    &root, repo_id, &git_ref, &params.q, &filters, limit, offset,
                 )
             })
-            .await?;
-            return Ok((
+            .await;
+            if scoped {
+                let current =
+                    repo_access::require_scoped_read(&state, &headers, &owner, &name).await?;
+                if current.id != repo_id {
+                    return Err(AppError::not_found("repository no longer available"));
+                }
+            }
+            let (results, total, commit_sha) = result?;
+            let mut response = (
                 [
                     ("x-total-count", total.to_string()),
                     ("x-code-search-source", "git".to_owned()),
+                    ("x-code-search-commit", commit_sha),
+                    ("x-code-search-repo-id", repo_id.to_string()),
                 ],
                 Json(results),
             )
-                .into_response());
+                .into_response();
+            if scoped {
+                response.headers_mut().insert(
+                    "x-code-search-scoped",
+                    axum::http::HeaderValue::from_static("true"),
+                );
+            }
+            return Ok(response);
         }
         None | Some("index") => {}
         _ => return Err(AppError::bad_request("expected source=index or source=git")),

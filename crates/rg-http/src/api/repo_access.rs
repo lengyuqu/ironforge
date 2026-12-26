@@ -30,6 +30,45 @@ pub(crate) async fn require_read(
     require_read_with_ci_scope(state, headers, owner, name, "repo:read").await
 }
 
+/// Revalidate credentials as well as the repository grant after a scoped
+/// request has waited for the lifecycle lock or performed Git work.
+pub(crate) async fn require_scoped_read(
+    state: &AppState,
+    headers: &HeaderMap,
+    owner: &str,
+    name: &str,
+) -> Result<rg_db::entities::repository::Model, AppError> {
+    let auth = &state.jwt_secret;
+    let bearer = super::auth::extract_bearer_claims(headers, auth);
+    if headers.contains_key(crate::api::audit::ACCESS_TOKEN_ID_HEADER) && bearer.is_none() {
+        return Err(AppError::forbidden("access token is no longer valid"));
+    }
+    // A cookie can take precedence for the actor while a PAT was also sent;
+    // both credentials must remain valid if the request carried both.
+    for claims in [super::auth::extract_claims(headers, auth), bearer]
+        .into_iter()
+        .flatten()
+    {
+        if super::auth::validate_session(&state.db, &claims)
+            .await
+            .is_none()
+        {
+            return Err(AppError::forbidden("session is no longer valid"));
+        }
+        if let Some(token) = super::auth::session_access_token(&state.db, &claims).await? {
+            if !rg_core::auth::pat_scope::has_scope(&token.scopes, "repo:read")
+                || token.repo_allowlist.as_deref().is_some_and(|stored| {
+                    let allow = rg_core::auth::pat_scope::parse_repo_allowlist(stored);
+                    !rg_core::auth::pat_scope::repo_in_allowlist(owner, name, &allow)
+                })
+            {
+                return Err(AppError::forbidden("access token scope denied"));
+            }
+        }
+    }
+    require_read(state, headers, owner, name).await
+}
+
 /// Same as [`require_read`], but the anonymous CI job token must carry the
 /// given domain-specific scope (e.g. `packages:read`) instead of `repo:read`.
 pub(crate) async fn require_read_with_ci_scope(

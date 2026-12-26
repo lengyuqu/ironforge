@@ -370,6 +370,9 @@ pub struct SearchFilters {
     pub owners: Vec<String>,
     /// Pull requests: a user (or `@me`) with a pending review request.
     pub review_requested: Option<String>,
+    /// A reviewer who has submitted a review, including later dismissed reviews.
+    pub reviewed_by: Option<String>,
+    pub review_status: Option<String>,
     /// Pull requests: combined CI check state of the head commit.
     pub checks: Option<ChecksFilter>,
     pub state: Option<StateFilter>,
@@ -383,10 +386,66 @@ pub struct SearchFilters {
     pub updated: Option<DateRange>,
     pub merged: Option<DateRange>,
     pub language: Option<String>,
+    pub stars: Option<StarRange>,
+    pub topic: Option<String>,
     pub filename: Option<String>,
     pub path: Option<String>,
     pub sort: Option<SortKey>,
     pub order: Option<Order>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StarRange {
+    pub min: i64,
+    pub max: i64,
+}
+
+impl StarRange {
+    fn parse(raw: &str) -> Result<Self, SearchError> {
+        let number = |s: &str| -> Result<i64, SearchError> {
+            let n = s
+                .parse::<i64>()
+                .map_err(|_| invalid("stars must be non-negative integers"))?;
+            if n < 0 {
+                return Err(invalid("stars must be non-negative integers"));
+            }
+            Ok(n)
+        };
+        let (min, max) = if let Some((a, b)) = raw.split_once("..") {
+            if a.is_empty() && b.is_empty() {
+                return Err(invalid("empty stars range"));
+            }
+            (
+                if a.is_empty() { 0 } else { number(a)? },
+                if b.is_empty() { i64::MAX } else { number(b)? },
+            )
+        } else if let Some(n) = raw.strip_prefix(">=") {
+            (number(n)?, i64::MAX)
+        } else if let Some(n) = raw.strip_prefix('>') {
+            (
+                number(n)?
+                    .checked_add(1)
+                    .ok_or_else(|| invalid("stars range overflow"))?,
+                i64::MAX,
+            )
+        } else if let Some(n) = raw.strip_prefix("<=") {
+            (0, number(n)?)
+        } else if let Some(n) = raw.strip_prefix('<') {
+            (
+                0,
+                number(n)?
+                    .checked_sub(1)
+                    .ok_or_else(|| invalid("empty stars range"))?,
+            )
+        } else {
+            let n = number(raw)?;
+            (n, n)
+        };
+        if min > max {
+            return Err(invalid("empty stars range"));
+        }
+        Ok(Self { min, max })
+    }
 }
 
 impl SearchFilters {
@@ -431,10 +490,10 @@ impl SearchFilters {
             "author" | "user" if kind.has_author() => {
                 set_once(&mut self.author, value.to_string(), "author")?;
             }
-            "assignee" if kind == Kind::Issues => {
+            "assignee" if matches!(kind, Kind::Issues | Kind::Pulls) => {
                 set_once(&mut self.assignee, value.to_string(), "assignee")?;
             }
-            "no-assignee" | "no_assignee" if kind == Kind::Issues => {
+            "no-assignee" | "no_assignee" if matches!(kind, Kind::Issues | Kind::Pulls) => {
                 self.no_assignee = parse_bool(value, "no-assignee")?;
             }
             "no-label" | "no_label" if kind.has_labels() => {
@@ -470,6 +529,21 @@ impl SearchFilters {
                     value.to_string(),
                     "review-requested",
                 )?;
+            }
+            "reviewed-by" | "reviewed_by" if kind == Kind::Pulls => {
+                set_once(&mut self.reviewed_by, value.to_string(), "reviewed-by")?;
+            }
+            "review-status" | "review_status" if kind == Kind::Pulls => {
+                let value = value.to_ascii_lowercase();
+                if !matches!(
+                    value.as_str(),
+                    "approved" | "changes_requested" | "review_required"
+                ) {
+                    return Err(invalid(
+                        "review-status must be approved, changes_requested or review_required",
+                    ));
+                }
+                set_once(&mut self.review_status, value, "review-status")?;
             }
             "checks" | "check" if kind == Kind::Pulls => {
                 set_once(&mut self.checks, ChecksFilter::parse(value)?, "checks")?;
@@ -530,8 +604,23 @@ impl SearchFilters {
             "merged" | "merged-at" if kind == Kind::Pulls => {
                 set_once(&mut self.merged, DateRange::parse(value)?, "merged")?;
             }
-            "language" if kind == Kind::Code => {
-                set_once(&mut self.language, value.to_string(), "language")?;
+            "language" if matches!(kind, Kind::Code | Kind::Repos) => {
+                set_once(&mut self.language, value.to_ascii_lowercase(), "language")?;
+            }
+            "topic" if kind == Kind::Repos => {
+                if !value
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                    || value.len() > 50
+                {
+                    return Err(invalid(
+                        "topic must contain 1-50 letters, digits, '-', '_' or '.'",
+                    ));
+                }
+                set_once(&mut self.topic, value.to_ascii_lowercase(), "topic")?;
+            }
+            "stars" if kind == Kind::Repos => {
+                set_once(&mut self.stars, StarRange::parse(value)?, "stars")?;
             }
             "filename" if kind == Kind::Code => {
                 set_once(&mut self.filename, value.to_string(), "filename")?;
@@ -599,6 +688,8 @@ impl SearchFilters {
             || self.participant.is_some()
             || !self.owners.is_empty()
             || self.review_requested.is_some()
+            || self.reviewed_by.is_some()
+            || self.review_status.is_some()
             || self.checks.is_some()
             || self.state.is_some()
             || !self.label.is_empty()
@@ -611,6 +702,8 @@ impl SearchFilters {
             || self.updated.is_some()
             || self.merged.is_some()
             || self.language.is_some()
+            || self.stars.is_some()
+            || self.topic.is_some()
             || self.filename.is_some()
             || self.path.is_some()
     }
@@ -637,6 +730,10 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
         "org",
         "review-requested",
         "review_requested",
+        "reviewed-by",
+        "reviewed_by",
+        "review-status",
+        "review_status",
         "checks",
         "check",
         "state",
@@ -652,6 +749,8 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
         "merged",
         "merged-at",
         "language",
+        "stars",
+        "topic",
         "filename",
         "path",
         "sort",
@@ -664,16 +763,22 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
                 false
             }
             "author" | "user" => !kind.has_author(),
-            "assignee" | "no-assignee" | "no_assignee" => kind != Kind::Issues,
+            "assignee" | "no-assignee" | "no_assignee" => {
+                !matches!(kind, Kind::Issues | Kind::Pulls)
+            }
             "no-label" | "no_label" => !kind.has_labels(),
             "milestone" | "mentions" | "mention" | "participant" | "involves" => !kind.has_state(),
-            "review-requested" | "review_requested" | "checks" | "check" => kind != Kind::Pulls,
+            "review-requested" | "review_requested" | "reviewed-by" | "reviewed_by"
+            | "review-status" | "review_status" | "checks" | "check" => kind != Kind::Pulls,
             "state" | "is" => !kind.has_state(),
             "label" => !kind.has_labels(),
             "draft" | "base" | "head" | "merged" | "merged-at" => kind != Kind::Pulls,
             "visibility" => kind != Kind::Repos,
             "archived" => kind != Kind::Repos && !kind.has_state(),
-            "language" | "filename" => kind != Kind::Code,
+            "language" => !matches!(kind, Kind::Code | Kind::Repos),
+            "filename" => kind != Kind::Code,
+            "stars" => kind != Kind::Repos,
+            "topic" => kind != Kind::Repos,
             "path" => !matches!(kind, Kind::Code | Kind::Commits),
             _ => false,
         }

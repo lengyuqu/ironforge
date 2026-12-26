@@ -130,11 +130,72 @@ async fn commit_search_matches_the_subject_and_reports_the_ref() {
     assert_eq!(body["total"], 4);
     assert_eq!(body["ref"], "refs/heads/main");
     assert_eq!(body["commit_sha"].as_str().unwrap().len(), 40);
+    assert!(
+        body.get("scan_bounded").is_none(),
+        "legacy envelope stays unchanged"
+    );
+    assert!(body.get("repository_id").is_none());
+    assert!(body.get("scope_guarded").is_none());
     // Newest first by default.
     assert_eq!(
         messages(&body),
         vec!["needle 3", "needle 2", "needle 1", "needle 0"]
     );
+    let (status, bounded) = get(
+        &env,
+        "/api/v1/repos/commit_owner/commit-basic/search/commits?q=needle&bounded=true",
+    )
+    .await;
+    assert_eq!(status, 200, "{bounded}");
+    assert_eq!(bounded["scan_bounded"], true);
+    assert_eq!(bounded["scope_guarded"], true);
+    assert!(bounded["repository_id"].as_i64().is_some());
+}
+
+#[tokio::test]
+async fn bounded_commit_pages_sort_by_author_date_before_cutting_the_page() {
+    let env = env("commit-order").await;
+    let worktree = tempfile::tempdir().unwrap();
+    let dir = worktree.path();
+    git(&["init", "--initial-branch=main"], Some(dir));
+    git(&["config", "user.email", "test@example.com"], Some(dir));
+    git(&["config", "user.name", "Test"], Some(dir));
+    for (subject, date) in [
+        ("first", "2026-02-01T00:00:00Z"),
+        ("second", "2026-02-01T00:00:00Z"),
+        ("last", "2026-01-01T00:00:00Z"),
+    ] {
+        git(
+            &["commit", "--allow-empty", "-m", subject, "--date", date],
+            Some(dir),
+        );
+    }
+    git(&["push", env.bare.to_str().unwrap(), "main"], Some(dir));
+    let endpoint = "/api/v1/repos/commit_owner/commit-order/search/commits";
+    let mut hashes = Vec::new();
+    for offset in 0..3 {
+        let (status, page) = get(
+            &env,
+            &format!("{endpoint}?bounded=true&limit=1&offset={offset}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(page["total"], 3);
+        hashes.push(page["commits"][0]["sha"].as_str().unwrap().to_string());
+        if offset == 2 {
+            assert_eq!(messages(&page), ["last"]);
+        }
+    }
+    assert!(hashes[0] < hashes[1]);
+    assert_ne!(hashes[1], hashes[2]);
+    for qualifier in ["repo:elsewhere/other", "owner:elsewhere"] {
+        assert_eq!(
+            get(&env, &format!("{endpoint}?bounded=true&q={qualifier}"))
+                .await
+                .0,
+            400
+        );
+    }
 }
 
 #[tokio::test]
@@ -165,6 +226,22 @@ async fn commit_search_pages_without_skipping_or_repeating() {
 async fn commit_search_filters_by_path_and_by_author() {
     let env = env("commit-filters").await;
     seed_commits(&env.bare, 3, "needle");
+
+    for query in [
+        "q=needle%20sort%3Acreated&sort=updated",
+        "q=needle%20order%3Aasc&order=desc",
+        "q=needle&author=",
+        "q=needle&path=",
+        "q=needle&sort=",
+        "q=needle&order=",
+    ] {
+        let (status, body) = get(
+            &env,
+            &format!("/api/v1/repos/commit_owner/commit-filters/search/commits?{query}"),
+        )
+        .await;
+        assert_eq!(status, 400, "{body}");
+    }
 
     let (status, body) = get(
         &env,
@@ -200,6 +277,37 @@ async fn commit_search_walks_an_explicit_ref() {
     let env = env("commit-ref").await;
     seed_commits(&env.bare, 3, "needle");
 
+    let (_, default_page) = get(
+        &env,
+        "/api/v1/repos/commit_owner/commit-ref/search/commits?q=needle",
+    )
+    .await;
+    git(
+        &[
+            "--git-dir",
+            &env.bare.to_string_lossy(),
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.com",
+            "tag",
+            "-a",
+            "search-tag",
+            "-m",
+            "tag",
+            "refs/heads/main",
+        ],
+        None,
+    );
+    let (status, tagged) = get(
+        &env,
+        "/api/v1/repos/commit_owner/commit-ref/search/commits?q=needle&ref=search-tag&bounded=true",
+    )
+    .await;
+    assert_eq!(status, 200, "{tagged}");
+    assert_eq!(tagged["commit_sha"], default_page["commit_sha"]);
+    assert_eq!(tagged["total"], 3);
+
     // The first commit is reachable from its own SHA and from no later one.
     let (_, log) = get(&env, "/api/v1/repos/commit_owner/commit-ref/log?limit=100").await;
     let oldest = log["commits"].as_array().unwrap().last().unwrap()["sha"]
@@ -218,6 +326,10 @@ async fn commit_search_walks_an_explicit_ref() {
         "walking from the first commit sees only it"
     );
     assert_eq!(messages(&body), vec!["needle 0"]);
+    let (status, path_page) = get(&env, &format!("/api/v1/repos/commit_owner/commit-ref/search/commits?q=needle&ref={oldest}&path=src/m0.txt&bounded=true")).await;
+    assert_eq!(status, 200, "{path_page}");
+    assert_eq!(path_page["commit_sha"], oldest);
+    assert_eq!(messages(&path_page), vec!["needle 0"]);
 
     let (status, _) = get(
         &env,
