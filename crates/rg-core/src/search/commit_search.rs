@@ -180,12 +180,21 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
         ));
     }
 
-    // `git log` already walks newest-first, but a path-filtered walk and an
-    // explicit ascending request both need a total order. The SHA is the
-    // tie-breaker: two commits can share a second.
+    // Bounded searches must select the same prefix as the cross-repository
+    // merge. Git traversal order can differ from author time, and the SHA
+    // tie-breaker stays ascending in both directions.
     let ascending = query.order == Order::Asc;
     let sort_by_date = matches!(query.sort, Some(SortKey::Created) | Some(SortKey::Updated));
-    if sort_by_date || ascending {
+    if query.max_examined.is_some() {
+        matches.sort_by(|a, b| {
+            let by_date = if ascending {
+                a.0.cmp(&b.0)
+            } else {
+                b.0.cmp(&a.0)
+            };
+            by_date.then_with(|| a.1.sha.cmp(&b.1.sha))
+        });
+    } else if sort_by_date || ascending {
         matches.sort_by(|a, b| {
             let order = a.0.cmp(&b.0).then_with(|| a.1.sha.cmp(&b.1.sha));
             if ascending {

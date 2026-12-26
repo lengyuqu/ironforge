@@ -135,6 +135,7 @@ async fn commit_search_matches_the_subject_and_reports_the_ref() {
         "legacy envelope stays unchanged"
     );
     assert!(body.get("repository_id").is_none());
+    assert!(body.get("scope_guarded").is_none());
     // Newest first by default.
     assert_eq!(
         messages(&body),
@@ -149,6 +150,52 @@ async fn commit_search_matches_the_subject_and_reports_the_ref() {
     assert_eq!(bounded["scan_bounded"], true);
     assert_eq!(bounded["scope_guarded"], true);
     assert!(bounded["repository_id"].as_i64().is_some());
+}
+
+#[tokio::test]
+async fn bounded_commit_pages_sort_by_author_date_before_cutting_the_page() {
+    let env = env("commit-order").await;
+    let worktree = tempfile::tempdir().unwrap();
+    let dir = worktree.path();
+    git(&["init", "--initial-branch=main"], Some(dir));
+    git(&["config", "user.email", "test@example.com"], Some(dir));
+    git(&["config", "user.name", "Test"], Some(dir));
+    for (subject, date) in [
+        ("first", "2026-02-01T00:00:00Z"),
+        ("second", "2026-02-01T00:00:00Z"),
+        ("last", "2026-01-01T00:00:00Z"),
+    ] {
+        git(
+            &["commit", "--allow-empty", "-m", subject, "--date", date],
+            Some(dir),
+        );
+    }
+    git(&["push", env.bare.to_str().unwrap(), "main"], Some(dir));
+    let endpoint = "/api/v1/repos/commit_owner/commit-order/search/commits";
+    let mut hashes = Vec::new();
+    for offset in 0..3 {
+        let (status, page) = get(
+            &env,
+            &format!("{endpoint}?bounded=true&limit=1&offset={offset}"),
+        )
+        .await;
+        assert_eq!(status, 200);
+        assert_eq!(page["total"], 3);
+        hashes.push(page["commits"][0]["sha"].as_str().unwrap().to_string());
+        if offset == 2 {
+            assert_eq!(messages(&page), ["last"]);
+        }
+    }
+    assert!(hashes[0] < hashes[1]);
+    assert_ne!(hashes[1], hashes[2]);
+    for qualifier in ["repo:elsewhere/other", "owner:elsewhere"] {
+        assert_eq!(
+            get(&env, &format!("{endpoint}?bounded=true&q={qualifier}"))
+                .await
+                .0,
+            400
+        );
+    }
 }
 
 #[tokio::test]

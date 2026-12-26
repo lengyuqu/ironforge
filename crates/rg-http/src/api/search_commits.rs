@@ -167,6 +167,11 @@ async fn search_commits_inner(
     let raw = params.q.clone().unwrap_or_default();
     let mut filters = SearchFilters::parse(&raw, rg_core::search::filters::Kind::Commits)
         .map_err(|error| AppError::bad_request(error.0))?;
+    if scoped && (filters.repo.is_some() || !filters.owners.is_empty()) {
+        return Err(AppError::bad_request(
+            "use --scope-repo instead of repository or owner qualifiers for scoped commit search",
+        ));
+    }
     // `path:` is a qualifier in `q` as well as a parameter; the parameter is
     // the explicit form and wins when the qualifier is absent.
     if filters.path.is_none() {
