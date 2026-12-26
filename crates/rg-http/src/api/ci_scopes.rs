@@ -15,6 +15,7 @@ use rg_db::{
         ci_scope_ops::{self, Kind, OrgWrite, ScopeError},
     },
 };
+use sea_orm::{DatabaseTransaction, EntityTrait};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -243,6 +244,60 @@ fn env_secret(row: ci_environment_secret::Model, environment: &str) -> ScopedSec
     }
 }
 
+// Dispatch-time checks alone are insufficient: a request can wait for
+// another configuration writer while its actor loses the admin role.
+async fn org_write(
+    state: &AppState,
+    id: i64,
+    name: &str,
+    actor: i64,
+) -> Result<DatabaseTransaction, AppError> {
+    let tx = ci_scope_ops::begin_org_write(&state.db, id)
+        .await
+        .map_err(storage_error)?;
+    let current = rg_db::ops::org_ops::get_org_by_name(&tx, name)
+        .await
+        .map_err(storage_error)?;
+    if current.is_none_or(|o| o.id != id) {
+        return Err(AppError::not_found("organization not found"));
+    }
+    if !rg_core::org::can_admin_org(&tx, id, actor).await? {
+        return Err(AppError::forbidden("organization admin access required"));
+    }
+    Ok(tx)
+}
+
+async fn environment_write(
+    state: &AppState,
+    repo: &repository::Model,
+    env: &ci_environment::Model,
+    actor: i64,
+) -> Result<DatabaseTransaction, AppError> {
+    let tx = ci_scope_ops::begin_environment_write(&state.db, env.id)
+        .await
+        .map_err(storage_error)?;
+    let current = repository::Entity::find_by_id(repo.id)
+        .one(&tx)
+        .await?
+        .filter(|r| {
+            r.deleted_at.is_none()
+                && r.owner_id == repo.owner_id
+                && r.org_id == repo.org_id
+                && r.name == repo.name
+        })
+        .ok_or_else(|| AppError::not_found("repository not found"))?;
+    let current_env = ci_environment_ops::find_by_name(&tx, current.id, &env.name)
+        .await
+        .map_err(storage_error)?;
+    if current_env.is_none_or(|row| row.id != env.id) {
+        return Err(AppError::not_found("environment not found"));
+    }
+    if !rg_core::repo::service::can_admin_repo(&tx, &current, Some(actor)).await? {
+        return Err(AppError::forbidden("repository admin access required"));
+    }
+    Ok(tx)
+}
+
 async fn put_org(
     state: &AppState,
     headers: &HeaderMap,
@@ -256,8 +311,8 @@ async fn put_org(
     let mut body = input(body)?;
     body.scope.validate()?;
     let payload = encode(state, kind, body.value)?;
-    ci_scope_ops::org_set(
-        &state.db,
+    ci_scope_ops::org_set_locked(
+        org_write(state, owner, org, actor).await?,
         OrgWrite {
             owner,
             actor,
@@ -279,11 +334,17 @@ async fn delete_org(
     name: &str,
     kind: Kind,
 ) -> Result<StatusCode, AppError> {
-    let (org, actor) = organization_admin(state, headers, org).await?;
+    let (id, actor) = organization_admin(state, headers, org).await?;
     validate_name(name)?;
-    if !ci_scope_ops::org_delete(&state.db, org, actor, kind, name)
-        .await
-        .map_err(storage_error)?
+    if !ci_scope_ops::org_delete_locked(
+        org_write(state, id, org, actor).await?,
+        id,
+        actor,
+        kind,
+        name,
+    )
+    .await
+    .map_err(storage_error)?
     {
         return Err(AppError::not_found("CI configuration entry not found"));
     }
@@ -423,9 +484,15 @@ pub async fn put_environment_secret(
     validate_name(&name)?;
     let env = environment(&state, &repo, &env).await?;
     let encrypted = encode(&state, Kind::Secret, input(body)?.value)?;
-    let row = ci_scope_ops::env_set(&state.db, env.id, actor, &name, encrypted)
-        .await
-        .map_err(storage_error)?;
+    let row = ci_scope_ops::env_set_locked(
+        environment_write(&state, &repo, &env, actor).await?,
+        env.id,
+        actor,
+        &name,
+        encrypted,
+    )
+    .await
+    .map_err(storage_error)?;
     Ok((StatusCode::CREATED, Json(env_secret(row, &env.name))).into_response())
 }
 
@@ -441,9 +508,14 @@ pub async fn delete_environment_secret(
     let (repo, actor) = require_admin(&state, &headers, &owner, &repo).await?;
     validate_name(&name)?;
     let env = environment(&state, &repo, &env).await?;
-    if !ci_scope_ops::env_delete(&state.db, env.id, actor, &name)
-        .await
-        .map_err(storage_error)?
+    if !ci_scope_ops::env_delete_locked(
+        environment_write(&state, &repo, &env, actor).await?,
+        env.id,
+        actor,
+        &name,
+    )
+    .await
+    .map_err(storage_error)?
     {
         return Err(AppError::not_found("CI environment Secret not found"));
     }

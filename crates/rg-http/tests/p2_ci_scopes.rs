@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 
 #[tokio::test]
 async fn scoped_routes_match_openapi_enforce_pat_and_hide_secret_material() {
-    let (base, db) = common::spawn_test_app_with_db().await;
+    let (base, db) = common::spawn_test_app_on_env_db().await;
     common::register_bootstrap_admin(&base).await;
     let (owner, _) = common::register_full(&base, "scope-owner", "owner@scope.invalid").await;
     let (outsider, _) = common::register_full(&base, "scope-other", "other@scope.invalid").await;
@@ -166,4 +166,128 @@ async fn scoped_routes_match_openapi_enforce_pat_and_hide_secret_material() {
     let recorded: Value = serde_json::from_str(&details).unwrap();
     assert_eq!(recorded["scope_changed"], true);
     assert_eq!(recorded["repository_ids"], json!([repo_id]));
+}
+
+/// A role revoked while a request waits for the configuration lock must
+/// take effect before the configuration and its audit record are committed.
+#[tokio::test]
+#[ignore = "requires a dedicated PostgreSQL database"]
+async fn scoped_configuration_rechecks_admin_after_waiting() {
+    use rg_db::ops::{ci_scope_ops, org_ops};
+    use sea_orm::{ConnectionTrait, DatabaseBackend, Statement, TransactionTrait};
+    let (base, db) = common::spawn_test_app_on_env_db().await;
+    let pg = DatabaseBackend::Postgres;
+    assert_eq!(db.get_database_backend(), pg);
+    let (owner_token, owner) =
+        common::register_full(&base, "ci-owner", "ci-owner@example.invalid").await;
+    let (token, actor) = common::register_full(&base, "ci-admin", "ci-admin@example.invalid").await;
+    let org = org_ops::create_org(&db, "wait-org", None, None, owner, "private")
+        .await
+        .unwrap();
+    let api = format!("{base}/api/v1");
+    let client = Client::new();
+    org_ops::add_org_member(&db, org.id, actor, "admin")
+        .await
+        .unwrap();
+    let project: Value = client
+        .post(format!("{api}/repos"))
+        .bearer_auth(&owner_token)
+        .json(&json!({"name":"service","org":"wait-org","private":true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let repo_id = project["id"].as_i64().unwrap();
+    let environments = format!("{api}/repos/wait-org/service/actions/environments");
+    client
+        .post(&environments)
+        .bearer_auth(&owner_token)
+        .json(&json!({"name":"production","protected":true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let env = rg_db::ops::ci_environment_ops::find_by_name(&db, repo_id, "production")
+        .await
+        .unwrap()
+        .unwrap();
+    let tx = db.begin().await.unwrap();
+    let row = tx
+        .query_one_raw(Statement::from_sql_and_values(
+            pg,
+            "SELECT pg_backend_pid() AS pid FROM organizations WHERE id = $1 FOR UPDATE",
+            [org.id.into()],
+        ))
+        .await
+        .unwrap()
+        .unwrap();
+    let pid = row.try_get::<i32>("", "pid").unwrap();
+    tx.query_one_raw(Statement::from_sql_and_values(
+        pg,
+        "SELECT id FROM ci_environments WHERE id = $1 FOR UPDATE",
+        [env.id.into()],
+    ))
+    .await
+    .unwrap()
+    .unwrap();
+    let env_task = tokio::spawn(
+        client
+            .put(format!("{environments}/by-name/production/secrets/DEPLOY"))
+            .bearer_auth(&token)
+            .json(&json!({"value":"fixture-only"}))
+            .send(),
+    );
+    let task = tokio::spawn(
+        client
+            .put(format!("{api}/orgs/wait-org/actions/variables/MODE"))
+            .bearer_auth(&token)
+            .json(&json!({"value":"ok","scope":{"visibility":"private"}}))
+            .send(),
+    );
+    let mut waiting = false;
+    for _ in 0..150 {
+        let row = db
+            .query_one_raw(Statement::from_sql_and_values(
+                pg,
+                "SELECT COUNT(*) AS n FROM pg_stat_activity WHERE datname = current_database()
+             AND $1 = ANY(pg_blocking_pids(pid)) AND wait_event_type = 'Lock'",
+                [pid.into()],
+            ))
+            .await
+            .unwrap()
+            .unwrap();
+        if row.try_get::<i64>("", "n").unwrap() == 2 {
+            waiting = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(waiting, "request did not reach the scope lock");
+    org_ops::remove_org_member(&db, org.id, actor)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    for pending in [task, env_task] {
+        let response = pending.await.unwrap().unwrap();
+        assert!(
+            matches!(response.status().as_u16(), 403 | 404),
+            "unexpected HTTP {}",
+            response.status()
+        );
+    }
+    assert!(ci_scope_ops::env_list(&db, env.id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert!(
+        ci_scope_ops::org_get(&db, org.id, ci_scope_ops::Kind::Variable, "MODE")
+            .await
+            .unwrap()
+            .is_none()
+    );
 }

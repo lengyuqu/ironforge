@@ -312,8 +312,8 @@ pub async fn is_team_member(
 /// or a member of an admin team. Team and membership mutations MUST go through
 /// this check — the org/team service functions themselves take no actor and so
 /// cannot enforce it.
-pub async fn can_admin_org(
-    db: &DatabaseConnection,
+pub async fn can_admin_org<C: sea_orm::ConnectionTrait>(
+    db: &C,
     org_id: i64,
     actor_id: i64,
 ) -> CoreResult<bool> {

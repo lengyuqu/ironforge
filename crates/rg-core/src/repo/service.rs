@@ -467,8 +467,8 @@ pub async fn write_permission_repo(
 }
 
 /// Check whether an actor may administer repository-scoped credentials and settings.
-pub async fn can_admin_repo(
-    db: &DatabaseConnection,
+pub async fn can_admin_repo<C: sea_orm::ConnectionTrait>(
+    db: &C,
     repo: &rg_db::entities::repository::Model,
     actor_id: Option<i64>,
 ) -> CoreResult<bool> {

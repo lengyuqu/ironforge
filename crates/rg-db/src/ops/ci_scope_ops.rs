@@ -111,47 +111,56 @@ pub async fn eligible(
 
 // Lock the owning row before reading other state so SQLite upgrades to a
 // writer before its first read, and row-locking backends serialize edits.
-async fn lock_org(txn: &DatabaseTransaction, org: i64) -> Result<()> {
+pub async fn begin_org_write(db: &DatabaseConnection, org: i64) -> Result<DatabaseTransaction> {
+    let txn = db.begin().await?;
     organization::Entity::update_many()
         .filter(organization::Column::Id.eq(org))
         .col_expr(
             organization::Column::Id,
             Expr::col(organization::Column::Id),
         )
-        .exec(txn)
+        .exec(&txn)
         .await?;
     if organization::Entity::find_by_id(org)
-        .one(txn)
+        .one(&txn)
         .await?
         .is_none()
     {
         return Err(ScopeError::ScopeMissing.into());
     }
-    Ok(())
+    Ok(txn)
 }
 
-async fn lock_environment(txn: &DatabaseTransaction, env: i64) -> Result<()> {
+pub async fn begin_environment_write(
+    db: &DatabaseConnection,
+    env: i64,
+) -> Result<DatabaseTransaction> {
+    let txn = db.begin().await?;
     ci_environment::Entity::update_many()
         .filter(ci_environment::Column::Id.eq(env))
         .col_expr(
             ci_environment::Column::Id,
             Expr::col(ci_environment::Column::Id),
         )
-        .exec(txn)
+        .exec(&txn)
         .await?;
     if ci_environment::Entity::find_by_id(env)
-        .one(txn)
+        .one(&txn)
         .await?
         .is_none()
     {
         return Err(ScopeError::ScopeMissing.into());
     }
-    Ok(())
+    Ok(txn)
 }
 
 pub async fn org_set(db: &DatabaseConnection, write: OrgWrite<'_>) -> Result<cfg::Model> {
-    let txn = db.begin().await?;
-    lock_org(&txn, write.owner).await?;
+    let txn = begin_org_write(db, write.owner).await?;
+    org_set_locked(txn, write).await
+}
+
+/// Use the same transaction for authorization and the configuration change.
+pub async fn org_set_locked(txn: DatabaseTransaction, write: OrgWrite<'_>) -> Result<cfg::Model> {
     if !write.repositories.is_empty() {
         let count = repository::Entity::find()
             .filter(repository::Column::OrgId.eq(write.owner))
@@ -232,8 +241,18 @@ pub async fn org_delete(
     kind: Kind,
     name: &str,
 ) -> Result<bool> {
-    let txn = db.begin().await?;
-    lock_org(&txn, org).await?;
+    let txn = begin_org_write(db, org).await?;
+    org_delete_locked(txn, org, actor, kind, name).await
+}
+
+/// Use the same transaction for authorization and the configuration change.
+pub async fn org_delete_locked(
+    txn: DatabaseTransaction,
+    org: i64,
+    actor: i64,
+    kind: Kind,
+    name: &str,
+) -> Result<bool> {
     let Some(model) = org_get(&txn, org, kind, name).await? else {
         return Ok(false);
     };
@@ -276,8 +295,18 @@ pub async fn env_set(
     name: &str,
     encrypted: String,
 ) -> Result<es::Model> {
-    let txn = db.begin().await?;
-    lock_environment(&txn, id).await?;
+    let txn = begin_environment_write(db, id).await?;
+    env_set_locked(txn, id, actor, name, encrypted).await
+}
+
+/// Use the same transaction for authorization and the configuration change.
+pub async fn env_set_locked(
+    txn: DatabaseTransaction,
+    id: i64,
+    actor: i64,
+    name: &str,
+    encrypted: String,
+) -> Result<es::Model> {
     let now = chrono::Utc::now();
     let (model, action) = match env_query(id, name).one(&txn).await? {
         Some(old) => {
@@ -315,8 +344,17 @@ pub async fn env_set(
 }
 
 pub async fn env_delete(db: &DatabaseConnection, id: i64, actor: i64, name: &str) -> Result<bool> {
-    let txn = db.begin().await?;
-    lock_environment(&txn, id).await?;
+    let txn = begin_environment_write(db, id).await?;
+    env_delete_locked(txn, id, actor, name).await
+}
+
+/// Use the same transaction for authorization and the configuration change.
+pub async fn env_delete_locked(
+    txn: DatabaseTransaction,
+    id: i64,
+    actor: i64,
+    name: &str,
+) -> Result<bool> {
     let Some(model) = env_query(id, name).one(&txn).await? else {
         return Ok(false);
     };
