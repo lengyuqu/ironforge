@@ -383,7 +383,9 @@ pub async fn poll_job(
                         variables.insert("CI_REF".into(), serde_json::json!(pipeline.ref_name));
                         variables
                             .insert("CI_EVENT".into(), serde_json::json!(pipeline.trigger_type));
-                        if let Ok(token) = rg_core::auth::ci_token::generate_ci_job_token_with_ttl(
+                        let attempt = rg_db::ops::pipeline_ops::selected_workflow_attempt(pipeline)
+                            .map(|(attempt, _)| attempt);
+                        if let Ok(token) = rg_core::auth::ci_token::generate_ci_execution_token(
                             pipeline.repo_id,
                             pipeline.id,
                             job.id,
@@ -393,6 +395,7 @@ pub async fn poll_job(
                                 .unwrap_or(state.job_timeout_secs as i64)
                                 .clamp(60, 86_400)
                                 + 300,
+                            attempt,
                         ) {
                             variables.insert("CI_JOB_TOKEN".into(), serde_json::json!(token));
                         }

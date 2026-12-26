@@ -252,6 +252,9 @@ mod legacy {
                 // Transferring an issue changes repository/number and must not
                 // be replayed from the source URL.
                 | ["repos", _, _, "issues", _, "transfer"]
+                // The binding itself is idempotent. Its reply reflects the
+                // live tag rather than an HTTP idempotency cache.
+                | ["repos", _, _, "releases", "assets", _, "provenance"]
         ) {
             return false;
         }

@@ -2,6 +2,7 @@
 
 pub mod assets;
 pub mod attestation;
+pub mod build_provenance;
 pub mod manifest;
 pub mod notes;
 pub mod service;

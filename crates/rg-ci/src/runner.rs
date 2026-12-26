@@ -502,7 +502,12 @@ impl PipelineRunner {
         // Generate CI_JOB_TOKEN if we have the secret and repo_id
         let ci_job_token = if let Some(ref secret) = self.jwt_secret {
             if self.repo_id > 0 {
-                rg_core::auth::ci_token::generate_ci_job_token_with_ttl(
+                let attempt = pipeline_ops::get_pipeline(&self.db, self.pipeline_id)
+                    .await?
+                    .as_ref()
+                    .and_then(pipeline_ops::selected_workflow_attempt)
+                    .map(|(attempt, _)| attempt);
+                rg_core::auth::ci_token::generate_ci_execution_token(
                     self.repo_id,
                     self.pipeline_id,
                     job_id,
@@ -512,6 +517,7 @@ impl PipelineRunner {
                         .unwrap_or(self.job_timeout_secs as i64)
                         .clamp(60, 86_400)
                         + 300,
+                    attempt,
                 )
                 .ok()
             } else {
