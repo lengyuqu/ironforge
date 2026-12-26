@@ -5,7 +5,7 @@ use reqwest::{Client, Method, RequestBuilder, StatusCode};
 use rg_db::entities::{release, release_asset, release_asset_provenance, release_attestation};
 use sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, Set};
 use serde_json::{json, Value};
-use std::{path::PathBuf, process::Command};
+use std::path::PathBuf;
 
 struct Fixture {
     api: String,
@@ -49,23 +49,21 @@ impl Fixture {
     }
 
     fn git(&self, args: &[&str]) -> String {
-        let out = Command::new("git")
-            .args(args)
-            .current_dir(self.git_dir.path())
-            .envs([
-                ("GIT_AUTHOR_NAME", "Test"),
-                ("GIT_COMMITTER_NAME", "Test"),
-                ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
-                ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
-            ])
-            .output()
+        let git = rg_git::cli_gateway::global_gateway().as_ref().unwrap();
+        let output = git
+            .run_with_env(
+                args,
+                Some(self.git_dir.path()),
+                &[
+                    ("GIT_AUTHOR_NAME", "Test"),
+                    ("GIT_COMMITTER_NAME", "Test"),
+                    ("GIT_AUTHOR_EMAIL", "test@example.invalid"),
+                    ("GIT_COMMITTER_EMAIL", "test@example.invalid"),
+                ],
+            )
             .unwrap();
-        assert!(
-            out.status.success(),
-            "{args:?}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        output.ensure_success().unwrap();
+        output.stdout_str().trim().to_owned()
     }
 
     fn commit(&self, message: &str) -> String {
