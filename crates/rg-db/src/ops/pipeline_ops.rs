@@ -1661,7 +1661,32 @@ pub async fn start_assigned_job<C: ConnectionTrait>(
 }
 
 /// Claim a job for an embedded runner. A cancellation can win this race.
-pub async fn start_internal_job<C: ConnectionTrait>(
+pub async fn start_internal_job<C: ConnectionTrait + TransactionTrait>(
+    db: &C,
+    id: i64,
+    pipeline_id: i64,
+) -> Result<bool> {
+    if db.get_database_backend() != DatabaseBackend::MySql {
+        return start_internal_job_on(db, id, pipeline_id).await;
+    }
+    // InnoDB also locks rows read by the UPDATE subquery. Lock the pipeline
+    // before the stage, in the same order as a recorded rerun, so a claim
+    // cannot deadlock with an attempt reset. Keep the conditional UPDATE.
+    let txn = db.begin().await?;
+    let status = pipeline::Entity::find_by_id(pipeline_id)
+        .select_only()
+        .column(pipeline::Column::Status)
+        .lock_exclusive()
+        .into_tuple::<String>()
+        .one(&txn)
+        .await?;
+    let claimed = status.as_deref() == Some("running")
+        && start_internal_job_on(&txn, id, pipeline_id).await?;
+    txn.commit().await?;
+    Ok(claimed)
+}
+
+async fn start_internal_job_on<C: ConnectionTrait>(
     db: &C,
     id: i64,
     pipeline_id: i64,

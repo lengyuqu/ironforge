@@ -727,3 +727,44 @@ async fn postgres_assignment_preserves_utc_in_non_utc_session() {
         "not UTC: before={before} stored={stored} after={after}"
     );
 }
+
+#[tokio::test]
+async fn internal_claim_observes_pipeline_reset_before_locking_stage() {
+    use rg_db::sea_orm::TransactionTrait;
+
+    let db = connect().await;
+    let (stage, pipeline) = seed_stage(&db).await;
+    let job = seed_job(&db, stage).await;
+    pipeline_ops::update_pipeline_status(&db, pipeline, "running", None, None)
+        .await
+        .unwrap();
+    let reset = db.begin().await.unwrap();
+    pipeline_ops::update_pipeline_status(&reset, pipeline, "pending", None, None)
+        .await
+        .unwrap();
+    let claim = pipeline_ops::start_internal_job(&db, job, pipeline);
+    tokio::pin!(claim);
+    if db.get_database_backend() == DatabaseBackend::MySql {
+        // While the claim waits for the pipeline it must not hold a stage
+        // lock that blocks the reset. A reversed order deadlocks here.
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(100), &mut claim)
+                .await
+                .is_err()
+        );
+    }
+    pipeline_ops::update_stage_status(&reset, stage, "pending", None, None)
+        .await
+        .unwrap();
+    reset.commit().await.unwrap();
+    assert!(!claim.await.unwrap());
+    pipeline_ops::update_pipeline_status(&db, pipeline, "running", None, None)
+        .await
+        .unwrap();
+    assert!(pipeline_ops::start_internal_job(&db, job, pipeline)
+        .await
+        .unwrap());
+    assert!(!pipeline_ops::start_internal_job(&db, job, pipeline)
+        .await
+        .unwrap());
+}
