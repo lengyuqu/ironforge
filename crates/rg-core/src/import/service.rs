@@ -1456,6 +1456,7 @@ async fn import_github_issue(
         deleted_at: Set(None),
         is_pinned: Set(false),
         is_locked: Set(false),
+        lock_reason: Set(None),
         original_repo_id: Set(None),
         original_number: Set(None),
     };
@@ -2739,6 +2740,7 @@ async fn import_gitlab_issue(
         deleted_at: Set(None),
         is_pinned: Set(false),
         is_locked: Set(false),
+        lock_reason: Set(None),
         original_repo_id: Set(None),
         original_number: Set(None),
     };

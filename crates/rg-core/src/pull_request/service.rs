@@ -132,6 +132,40 @@ pub async fn create_pr(
     is_draft: bool,
     milestone_id: Option<i64>,
 ) -> CoreResult<PullRequest> {
+    Ok(create_pr_with_receipt(
+        db,
+        repo_root,
+        repo_id,
+        author_id,
+        title,
+        body,
+        head_branch,
+        base_branch,
+        head_repo_id,
+        is_draft,
+        milestone_id,
+        None,
+    )
+    .await?
+    .0)
+}
+
+/// The second return value tells the caller whether to run creation hooks.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_pr_with_receipt(
+    db: &DatabaseConnection,
+    repo_root: &std::path::Path,
+    repo_id: i64,
+    author_id: i64,
+    title: String,
+    body: Option<String>,
+    head_branch: String,
+    base_branch: String,
+    head_repo_id: Option<i64>,
+    is_draft: bool,
+    milestone_id: Option<i64>,
+    receipt: Option<&crate::write_receipt::Key>,
+) -> CoreResult<(PullRequest, bool)> {
     let guards =
         crate::repo::ref_safety::lock_repositories(&[repo_id, head_repo_id.unwrap_or(repo_id)])
             .await;
@@ -189,11 +223,26 @@ pub async fn create_pr(
     // The PR row, its timeline entry, and the `pull_request.opened` log row
     // commit together (#15, step 6): a crash between them must not leave a PR
     // whose opening event is missing.
-    let txn = db
-        .begin()
-        .await
-        .context("db: begin PR creation transaction")?;
+    let txn = crate::issue::relations::begin_graph_write(db, repo_id).await?;
+    if let Some(receipt) = receipt {
+        crate::repo::service::discussion_access(&txn, repo_id, author_id).await?;
+        if let Some(previous) = receipt.existing(&txn).await? {
+            let pr = pull_request_ops::find_by_id(&txn, previous.object_id)
+                .await?
+                .filter(|pr| pr.repo_id == repo_id && pr.number == previous.object_number)
+                .ok_or_else(|| {
+                    CoreError::conflict(
+                        "the pull request recorded for this recovery ID is unavailable",
+                    )
+                })?;
+            txn.commit().await?;
+            return Ok((pr, false));
+        }
+    }
     let pr = pull_request_ops::create(&txn, model).await?;
+    if let Some(receipt) = receipt {
+        receipt.record(&txn, pr.id, pr.number).await?;
+    }
     rg_db::ops::pr_event_ops::record(
         &txn,
         pr.repo_id,
@@ -251,7 +300,7 @@ pub async fn create_pr(
         tracing::warn!("Failed to deliver PR opened webhook: {e}");
     }
 
-    Ok(pr)
+    Ok((pr, true))
 }
 
 /// Resolve a head reference in `owner:branch` format to (head_branch, head_repo_id).
@@ -314,7 +363,7 @@ pub async fn resolve_head_ref(
 }
 
 pub(super) async fn repository_namespace(
-    db: &DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
     repository: &repo_entity::Model,
 ) -> CoreResult<String> {
     if let Some(org_id) = repository.org_id {
@@ -431,35 +480,7 @@ pub async fn update_pr(
     if state.as_deref() == Some("open") {
         let root = repo_root
             .ok_or_else(|| CoreError::conflict("cannot reopen without repository storage"))?;
-        let source =
-            rg_db::ops::repo_ops::find_by_id(db, existing.head_repo_id.unwrap_or(existing.repo_id))
-                .await?
-                .filter(|repo| repo.deleted_at.is_none())
-                .ok_or_else(|| {
-                    CoreError::conflict("pull request head or base branch is unavailable")
-                })?;
-        let target = rg_db::ops::repo_ops::find_by_id(db, existing.repo_id)
-            .await?
-            .filter(|repo| repo.deleted_at.is_none())
-            .ok_or_else(|| {
-                CoreError::conflict("pull request head or base branch is unavailable")
-            })?;
-        let source_namespace = repository_namespace(db, &source).await?;
-        let target_namespace = repository_namespace(db, &target).await?;
-        let source_path = root.join(format!("{source_namespace}/{}.git", source.name));
-        let target_path = root.join(format!("{target_namespace}/{}.git", target.name));
-        let head = existing.head_branch.clone();
-        let base = existing.base_branch.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            get_ref_sha(&source_path, &head).is_ok() && get_ref_sha(&target_path, &base).is_ok()
-        })
-        .await
-        .map_err(|error| CoreError::internal(format!("branch check task failed: {error}")))?;
-        if !valid {
-            return Err(CoreError::conflict(
-                "pull request head or base branch is unavailable; restore it and retry",
-            ));
-        }
+        super::reopen::check_refs(db, root, &existing).await?;
     }
     if title
         .as_deref()
@@ -594,6 +615,8 @@ pub async fn update_pr(
             if closed_at.is_none() {
                 active.closed_at = Set(Some(now));
             }
+        } else {
+            active.closed_at = Set(None);
         }
         active.state = Set(state);
     }
@@ -2258,7 +2281,7 @@ fn get_head_sha_with_repo(repo: &gix::Repository) -> CoreResult<String> {
 }
 
 /// Resolve a branch reference to its SHA using gix.
-fn get_ref_sha(repo_path: &std::path::Path, branch: &str) -> CoreResult<String> {
+pub(super) fn get_ref_sha(repo_path: &std::path::Path, branch: &str) -> CoreResult<String> {
     let repo = gix::open(repo_path)
         .with_context(|| format!("failed to open repository: {:?}", repo_path))?;
     let ref_str = format!("refs/heads/{}", branch);

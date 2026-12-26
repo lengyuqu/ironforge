@@ -55,15 +55,38 @@ pub async fn set_issue_pinned(
 /// handler).
 pub async fn set_issue_locked(
     db: &sea_orm::DatabaseConnection,
-    owner: &str,
-    repo_name: &str,
+    repo_id: i64,
     number: i64,
+    actor: i64,
     locked: bool,
+    reason: Option<crate::discussion::LockReason>,
 ) -> CoreResult<issue::Model> {
-    let mut active: issue::ActiveModel = get_issue(db, owner, repo_name, number).await?.into();
+    use sea_orm::ConnectionTrait;
+    let txn = super::relations::begin_graph_write(db, repo_id).await?;
+    let current = super::reopen::current_issue_for_write(&txn, repo_id, number).await?;
+    if !crate::repo::service::discussion_access(&txn, repo_id, actor).await? {
+        return Err(CoreError::forbidden("write access required"));
+    }
+    let reason = locked
+        .then(|| {
+            reason
+                .map(|r| r.as_str().into())
+                .or(current.lock_reason.clone())
+        })
+        .flatten();
+    if current.is_locked == locked && current.lock_reason == reason {
+        txn.commit().await?;
+        return Ok(current);
+    }
+    let version =
+        super::collab::next_version(txn.get_database_backend(), current.updated_at, Utc::now());
+    let mut active: issue::ActiveModel = current.into();
     active.is_locked = sea_orm::Set(locked);
-    active.updated_at = sea_orm::Set(Utc::now());
-    active.update(db).await.context("db: update issue locked")
+    active.lock_reason = sea_orm::Set(reason);
+    active.updated_at = sea_orm::Set(version);
+    let updated = active.update(&txn).await?;
+    txn.commit().await?;
+    Ok(updated)
 }
 
 /// List development branches linked to an issue (newest first).

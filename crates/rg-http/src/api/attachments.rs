@@ -5,6 +5,7 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{body::Body, Json};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::io::AsyncWriteExt;
 use tokio_util::io::ReaderStream;
 
@@ -16,6 +17,8 @@ use rg_core::attachment::AttachmentTarget;
 #[derive(Debug, Deserialize)]
 pub struct UploadQuery {
     pub name: Option<String>,
+    pub expected_object_id: Option<i64>,
+    pub sha256: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -36,11 +39,86 @@ enum TargetKind {
     PullRequest,
     IssueComment,
     ReviewComment,
+    PrReview(i64),
 }
 
 struct ResolvedTarget {
     target: AttachmentTarget,
     author_id: i64,
+}
+
+#[utoipa::path(get, path = "/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets", tag = "Attachments", responses((status = 200, body = serde_json::Value)))]
+pub async fn list_pr_review_attachments(
+    State(state): State<AppState>,
+    Path((owner, repo, number, review_id)): Path<(String, String, i64, i64)>,
+    headers: HeaderMap,
+) -> Response {
+    list(
+        &state,
+        &headers,
+        &owner,
+        &repo,
+        TargetKind::PrReview(number),
+        review_id,
+    )
+    .await
+}
+
+#[utoipa::path(post, path = "/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets", tag = "Attachments", responses((status = 201, body = serde_json::Value)))]
+pub async fn create_pr_review_attachment(
+    State(state): State<AppState>,
+    Path((owner, repo, number, review_id)): Path<(String, String, i64, i64)>,
+    Query(query): Query<UploadQuery>,
+    headers: HeaderMap,
+    multipart: Multipart,
+) -> Response {
+    create(
+        &state,
+        &headers,
+        &owner,
+        &repo,
+        TargetKind::PrReview(number),
+        review_id,
+        query,
+        multipart,
+    )
+    .await
+}
+
+#[utoipa::path(get, path = "/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets/{attachment_id}", tag = "Attachments", responses((status = 200, body = Vec<u8>)))]
+pub async fn get_pr_review_attachment(
+    State(state): State<AppState>,
+    Path((owner, repo, number, review_id, attachment_id)): Path<(String, String, i64, i64, i64)>,
+    headers: HeaderMap,
+) -> Response {
+    download(
+        &state,
+        &headers,
+        &owner,
+        &repo,
+        TargetKind::PrReview(number),
+        review_id,
+        attachment_id,
+    )
+    .await
+}
+
+#[utoipa::path(delete, path = "/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets/{attachment_id}", tag = "Attachments", responses((status = 204)))]
+pub async fn delete_pr_review_attachment(
+    State(state): State<AppState>,
+    Path((owner, repo, number, review_id, attachment_id)): Path<(String, String, i64, i64, i64)>,
+    headers: HeaderMap,
+) -> Response {
+    delete(
+        &state,
+        &headers,
+        &owner,
+        &repo,
+        TargetKind::PrReview(number),
+        review_id,
+        attachment_id,
+    )
+    .await
 }
 
 #[utoipa::path(get, path = "/repos/{owner}/{name}/issues/{number}/assets", tag = "Attachments", responses((status = 200, body = serde_json::Value)))]
@@ -384,6 +462,20 @@ async fn create(
         return AppError::forbidden("write access denied").into_response();
     }
 
+    if query
+        .expected_object_id
+        .is_some_and(|id| id != target.target.id())
+    {
+        return AppError::conflict("attachment target identity changed").into_response();
+    }
+    if headers.contains_key("x-ironforge-write-recovery")
+        && (query.expected_object_id.is_none() || query.sha256.is_none())
+    {
+        return AppError::bad_request(
+            "recoverable uploads require the expected target ID and content digest",
+        )
+        .into_response();
+    }
     let mut field = loop {
         match multipart.next_field().await {
             Ok(Some(field)) if field.name() == Some("attachment") => break field,
@@ -415,6 +507,7 @@ async fn create(
         Err(error) => return AppError::internal(error).into_response(),
     };
     let mut size = 0_u64;
+    let mut digest = Sha256::new();
     loop {
         let chunk = match field.chunk().await {
             Ok(Some(chunk)) => chunk,
@@ -434,6 +527,7 @@ async fn create(
                     .into_response();
             }
         };
+        digest.update(&chunk);
         if let Err(error) = upload.write_all(&chunk).await {
             drop(upload);
             let _ = tokio::fs::remove_file(&upload_path).await;
@@ -447,7 +541,31 @@ async fn create(
     }
     drop(upload);
 
-    let result = rg_core::attachment::create_attachment_from_file(
+    let digest = hex::encode(digest.finalize());
+    if query.sha256.is_some_and(|expected| expected != digest) {
+        let _ = tokio::fs::remove_file(&upload_path).await;
+        return AppError::conflict("attachment contents changed since preflight").into_response();
+    }
+    let receipt = match super::write_recovery::key(
+        headers,
+        repo.id,
+        user_id,
+        rg_core::write_receipt::Operation::Attachment,
+        &(
+            target.target.kind(),
+            target.target.id(),
+            &filename,
+            &content_type,
+            &digest,
+        ),
+    ) {
+        Ok(receipt) => receipt,
+        Err(error) => {
+            let _ = tokio::fs::remove_file(&upload_path).await;
+            return error.into_response();
+        }
+    };
+    let result = rg_core::attachment::create_attachment_with_receipt(
         &state.db,
         state.blob_storage.as_ref(),
         repo.id,
@@ -457,6 +575,7 @@ async fn create(
         &content_type,
         &upload_path,
         size,
+        receipt.as_ref(),
     )
     .await;
     let _ = tokio::fs::remove_file(&upload_path).await;
@@ -649,6 +768,22 @@ async fn resolve(
                 author_id: comment.author_id,
             }
         }
+        TargetKind::PrReview(number) => {
+            let pr =
+                rg_db::ops::pull_request_ops::find_by_repo_and_number(&state.db, repo.id, number)
+                    .await
+                    .map_err(AppError::internal)?
+                    .ok_or_else(|| AppError::not_found("pull request not found"))?;
+            let review = rg_db::ops::pr_review_ops::find_by_id(&state.db, target_id)
+                .await
+                .map_err(AppError::internal)?
+                .filter(|row| row.repo_id == repo.id && row.pr_id == pr.id)
+                .ok_or_else(|| AppError::not_found("PR review not found"))?;
+            ResolvedTarget {
+                target: AttachmentTarget::PrReview(review.id),
+                author_id: review.reviewer_id,
+            }
+        }
     };
     Ok((repo, target))
 }
@@ -668,6 +803,9 @@ fn response(
         }
         TargetKind::ReviewComment => {
             format!("/api/v1/repos/{owner}/{repo}/pulls/comments/{target_id}/assets")
+        }
+        TargetKind::PrReview(number) => {
+            format!("/api/v1/repos/{owner}/{repo}/pulls/{number}/reviews/{target_id}/assets")
         }
     };
     AttachmentResponse {

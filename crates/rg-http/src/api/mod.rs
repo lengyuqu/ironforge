@@ -110,3 +110,4 @@ pub mod webhooks;
 pub mod webhooks_external;
 pub mod wiki;
 pub mod workflows;
+pub mod write_recovery;

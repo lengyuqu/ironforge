@@ -968,12 +968,20 @@ fn build_routes(
             get(api::issues::get_pull_request_template),
         )
         .route(
+            "/repos/{owner}/{name}/write-receipts/{operation}/{operation_id}",
+            get(api::write_recovery::receipt),
+        )
+        .route(
             "/repos/{owner}/{name}/issues",
             get(api::issues::list_issues).post(api::issues::create_issue),
         )
         .route(
             "/repos/{owner}/{name}/issues/{number}",
             get(api::issues::get_issue).patch(api::issues::update_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/reopen",
+            post(api::issues::reopen_with_comment),
         )
         .route(
             "/repos/{owner}/{name}/issues/{number}/close",
@@ -1096,6 +1104,10 @@ fn build_routes(
             get(api::pulls::get_pr).patch(api::pulls::update_pr),
         )
         .route(
+            "/repos/{owner}/{name}/pulls/{number}/reopen",
+            post(api::pulls::reopen_with_comment),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls/{number}/close",
             post(api::pulls::close_with_comment),
         )
@@ -1113,6 +1125,17 @@ fn build_routes(
             "/repos/{owner}/{name}/pulls/{number}/assets/{attachment_id}",
             get(api::attachments::get_pull_request_attachment)
                 .delete(api::attachments::delete_pull_request_attachment),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets",
+            get(api::attachments::list_pr_review_attachments)
+                .post(api::attachments::create_pr_review_attachment)
+                .layer(RequestBodyLimitLayer::new(101 * 1024 * 1024)),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets/{attachment_id}",
+            get(api::attachments::get_pr_review_attachment)
+                .delete(api::attachments::delete_pr_review_attachment),
         )
         .route(
             "/repos/{owner}/{name}/pulls/comments/{comment_id}/assets",

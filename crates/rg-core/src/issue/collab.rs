@@ -210,6 +210,35 @@ pub async fn create_issue_with_relations(
     assignees: Option<Vec<String>>,
     relations: IssueRelationInput,
 ) -> CoreResult<Issue> {
+    create_issue_with_receipt(
+        db,
+        repo_id,
+        author_id,
+        title,
+        body,
+        labels,
+        milestone_id,
+        assignees,
+        relations,
+        None,
+    )
+    .await
+}
+
+/// Commit a CLI creation receipt alongside the issue and its events.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_issue_with_receipt(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    author_id: i64,
+    title: String,
+    body: Option<String>,
+    labels: Option<Vec<String>>,
+    milestone_id: Option<i64>,
+    assignees: Option<Vec<String>>,
+    relations: IssueRelationInput,
+    receipt: Option<&crate::write_receipt::Key>,
+) -> CoreResult<Issue> {
     if title.trim().is_empty() {
         return Err(CoreError::InvalidInput(
             "issue title cannot be empty".into(),
@@ -272,6 +301,35 @@ pub async fn create_issue_with_relations(
                 return Err(error);
             }
         }
+        if let Some(receipt) = receipt {
+            let writer = crate::repo::service::discussion_access(&txn, repo_id, author_id).await?;
+            if !writer
+                && (labels.is_some()
+                    || milestone_id.is_some()
+                    || !assignee_ids.is_empty()
+                    || !relations.is_empty())
+            {
+                return Err(CoreError::forbidden(
+                    "repository write access is required for issue metadata",
+                ));
+            }
+            if let Some(previous) = receipt.existing(&txn).await? {
+                let issue = issue_ops::find_by_id(&txn, previous.object_id)
+                    .await?
+                    .filter(|issue| {
+                        issue.repo_id == repo_id
+                            && issue.number == previous.object_number
+                            && issue.deleted_at.is_none()
+                    })
+                    .ok_or_else(|| {
+                        CoreError::conflict(
+                            "the issue recorded for this recovery ID moved or was deleted",
+                        )
+                    })?;
+                txn.commit().await?;
+                return Ok(issue);
+            }
+        }
         let created = async {
             let number = issue_ops::next_number(&txn, repo_id).await?;
             let model = issue::ActiveModel {
@@ -291,10 +349,14 @@ pub async fn create_issue_with_relations(
                 deleted_at: Set(None),
                 is_pinned: Set(false),
                 is_locked: Set(false),
+                lock_reason: Set(None),
                 original_repo_id: Set(None),
                 original_number: Set(None),
             };
             let issue = issue_ops::insert_claimed(&txn, model).await?;
+            if let Some(receipt) = receipt {
+                receipt.record(&txn, issue.id, issue.number).await?;
+            }
             if labels.is_some() && !label_ids.is_empty() {
                 issue_label_ops::set_labels_in(&txn, issue.id, &label_ids).await?;
             }
@@ -768,7 +830,7 @@ async fn notify_assignees(db: &DatabaseConnection, issue: &Issue, actor_id: i64,
     }
 }
 
-pub(super) fn next_version(
+pub(crate) fn next_version(
     backend: DatabaseBackend,
     previous: DateTime<Utc>,
     now: DateTime<Utc>,

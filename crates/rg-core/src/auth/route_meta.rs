@@ -294,7 +294,11 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/issue_config/validate"),
     repo("/repos/{owner}/{name}/pull_request_template"),
     repo("/repos/{owner}/{name}/issues").open().idem(),
+    repo("/repos/{owner}/{name}/write-receipts/{operation}/{operation_id}"),
     repo("/repos/{owner}/{name}/issues/{number}").open().idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/reopen")
+        .open()
+        .idem(),
     other_repos("/repos/{owner}/{name}/issues/{number}/close").idem(),
     repo("/repos/{owner}/{name}/issues/{number}/relations")
         .open()
@@ -362,6 +366,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/review-requests"),
     repo("/repos/{owner}/{name}/pulls/{number}/pipelines"),
     repo("/repos/{owner}/{name}/pulls/{number}").open().idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/reopen").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/close").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/lock").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/assets").idem(),
@@ -383,6 +388,8 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/pulls/{number}/reviews")
         .open()
         .idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets").idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets/{attachment_id}").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/reviews/{id}").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/reviews/{id}/dismiss").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/comments")

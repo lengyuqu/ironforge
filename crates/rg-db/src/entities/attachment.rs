@@ -15,6 +15,7 @@ pub struct Model {
     pub pull_request_id: Option<i64>,
     pub issue_comment_id: Option<i64>,
     pub review_comment_id: Option<i64>,
+    pub pr_review_id: Option<i64>,
     pub filename: String,
     pub blob_key: String,
     pub content_type: String,
