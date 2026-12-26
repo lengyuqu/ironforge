@@ -1,7 +1,7 @@
 //! Release service — business logic for releases.
 
 use chrono::Utc;
-use sea_orm::{ActiveValue::Set, DatabaseConnection, TransactionTrait};
+use sea_orm::{ActiveValue::Set, DatabaseConnection};
 use std::path::Path;
 
 use crate::error::{CoreContext, CoreError, CoreResult};
@@ -140,24 +140,17 @@ pub async fn create_release_with_target(
         ..Default::default()
     };
 
-    // Validation and the duplicate-tag check stay outside the transaction: a
-    // conflict is a refusal, not a partially written row, and SQLite has no row
-    // locks for the check to gain anything from being inside.
-    let txn = if is_latest {
-        begin_locked_release(db, repo_id).await?
-    } else {
-        db.begin().await.context("db: begin release transaction")?
-    };
+    // Serialize creation with target edits and tag cleanup.
+    let txn = begin_locked_release(db, repo_id).await?;
+    if rg_db::ops::release_ops::find_by_repo_and_tag(&txn, repo_id, tag_name)
+        .await?
+        .is_some()
+    {
+        return Err(CoreError::conflict(format!(
+            "release with tag '{tag_name}' already exists"
+        )));
+    }
     if is_latest {
-        if rg_db::ops::release_ops::find_by_repo_and_tag(&txn, repo_id, tag_name)
-            .await?
-            .is_some()
-        {
-            return Err(CoreError::conflict(format!(
-                "release with tag '{}' already exists",
-                tag_name
-            )));
-        }
         rg_db::ops::release_ops::clear_latest_in_repo(&txn, repo_id, None).await?;
     }
 
@@ -210,7 +203,7 @@ pub async fn list_releases(
     Ok(rg_db::ops::release_ops::list_by_repo(db, repo_id, offset, limit).await?)
 }
 
-async fn begin_locked_release(
+pub async fn begin_locked_release(
     db: &DatabaseConnection,
     repo_id: i64,
 ) -> CoreResult<sea_orm::DatabaseTransaction> {
@@ -224,7 +217,7 @@ async fn begin_locked_release(
 /// Another repository's release reads as missing: an id on its own must not
 /// say what a caller may reach, and the route's repository is what was
 /// authorized.
-async fn release_in_repo<C: sea_orm::ConnectionTrait>(
+pub async fn release_in_repo<C: sea_orm::ConnectionTrait>(
     db: &C,
     repo_id: i64,
     release_id: i64,
@@ -267,64 +260,74 @@ pub async fn update_release(
     is_prerelease: Option<bool>,
     is_latest: Option<bool>,
 ) -> CoreResult<Release> {
-    // Reject a request that can never be valid before taking any lock.
-    if is_latest == Some(true) {
-        let existing = release_in_repo(db, repo_id, id).await?;
-        let effective_draft = is_draft.unwrap_or(existing.is_draft);
-        let effective_pre = is_prerelease.unwrap_or(existing.is_prerelease);
-        if effective_draft || effective_pre {
-            return Err(CoreError::invalid_input(
-                "an explicit latest release must be published and stable (not draft or prerelease)",
-            ));
-        }
-    }
-
     let tx = begin_locked_release(db, repo_id).await?;
-    let result: CoreResult<(Release, bool)> = async {
-        let existing = release_in_repo(&tx, repo_id, id).await?;
-        let effective_draft = is_draft.unwrap_or(existing.is_draft);
-        let effective_pre = is_prerelease.unwrap_or(existing.is_prerelease);
-        if is_latest == Some(true) && (effective_draft || effective_pre) {
-            return Err(CoreError::invalid_input(
-                "an explicit latest release must be published and stable (not draft or prerelease)",
-            ));
-        }
-        let published = existing.is_draft && is_draft == Some(false);
+    let existing = release_in_repo(&tx, repo_id, id).await?;
+    let (updated, published) = update_release_in_tx(
+        &tx,
+        existing,
+        title,
+        body,
+        is_draft,
+        is_prerelease,
+        is_latest,
+        None,
+    )
+    .await?;
+    tx.commit().await.context("db: commit release update")?;
+    notify_published(db, &updated, published).await;
+    Ok(updated)
+}
 
-        let mut model: ReleaseActiveModel = existing.into();
-        if let Some(t) = title {
-            model.title = Set(t.to_string());
-        }
-        if let Some(b) = body {
-            model.body = Set(Some(b.to_string()));
-        }
-        if let Some(d) = is_draft {
-            model.is_draft = Set(d);
-        }
-        if let Some(p) = is_prerelease {
-            model.is_prerelease = Set(p);
-        }
-        if is_latest == Some(true) {
-            rg_db::ops::release_ops::clear_latest_in_repo(&tx, repo_id, Some(id)).await?;
-            model.latest_repo_id = Set(Some(repo_id));
-        } else if is_latest == Some(false) || effective_draft || effective_pre {
-            model.latest_repo_id = Set(None);
-        }
-        model.updated_at = Set(Utc::now());
-        let updated = rg_db::ops::release_ops::update(&tx, model).await?;
-        Ok((updated, published))
+/// Change release metadata inside the repository's release transaction.
+#[allow(clippy::too_many_arguments)]
+pub async fn update_release_in_tx(
+    tx: &sea_orm::DatabaseTransaction,
+    existing: Release,
+    title: Option<&str>,
+    body: Option<&str>,
+    is_draft: Option<bool>,
+    is_prerelease: Option<bool>,
+    is_latest: Option<bool>,
+    target: Option<String>,
+) -> CoreResult<(Release, bool)> {
+    let effective_draft = is_draft.unwrap_or(existing.is_draft);
+    let effective_pre = is_prerelease.unwrap_or(existing.is_prerelease);
+    if is_latest == Some(true) && (effective_draft || effective_pre) {
+        return Err(CoreError::invalid_input(
+            "an explicit latest release must be published and stable (not draft or prerelease)",
+        ));
     }
-    .await;
-    let (updated, published) = match result {
-        Ok(value) => {
-            tx.commit().await.context("db: commit release update")?;
-            value
-        }
-        Err(error) => {
-            let _ = tx.rollback().await;
-            return Err(error);
-        }
-    };
+
+    let published = existing.is_draft && is_draft == Some(false);
+    let (repo_id, id) = (existing.repo_id, existing.id);
+    let mut model: ReleaseActiveModel = existing.into();
+    if let Some(t) = title {
+        model.title = Set(t.to_string());
+    }
+    if let Some(b) = body {
+        model.body = Set(Some(b.to_string()));
+    }
+    if let Some(d) = is_draft {
+        model.is_draft = Set(d);
+    }
+    if let Some(p) = is_prerelease {
+        model.is_prerelease = Set(p);
+    }
+    if let Some(target) = target {
+        model.target_commitish = Set(target);
+    }
+    if is_latest == Some(true) {
+        rg_db::ops::release_ops::clear_latest_in_repo(tx, repo_id, Some(id)).await?;
+        model.latest_repo_id = Set(Some(repo_id));
+    } else if is_latest == Some(false) || effective_draft || effective_pre {
+        model.latest_repo_id = Set(None);
+    }
+    model.updated_at = Set(Utc::now());
+    let updated = rg_db::ops::release_ops::update(tx, model).await?;
+    Ok((updated, published))
+}
+
+pub async fn notify_published(db: &DatabaseConnection, updated: &Release, published: bool) {
     if published {
         let payload = serde_json::json!({
             "id": updated.id,
@@ -350,26 +353,39 @@ pub async fn update_release(
             tracing::warn!("Failed to record release.published event: {e}");
         }
     }
-    Ok(updated)
 }
 
 /// Delete a release of `repo_id`.
 pub async fn delete_release(db: &DatabaseConnection, repo_id: i64, id: i64) -> CoreResult<()> {
-    // Get release info for webhook before deleting
-    let release = release_in_repo(db, repo_id, id).await?;
-    let repo_id = release.repo_id;
-
-    let tx = db.begin().await.context("db: begin release delete")?;
-    if let Err(error) = super::attestation::delete_for_release_conn(&tx, id).await {
-        let _ = tx.rollback().await;
-        return Err(error);
-    }
-    if let Err(error) = rg_db::ops::release_ops::delete_by_id(&tx, id).await {
-        let _ = tx.rollback().await;
-        return Err(CoreError::internal(anyhow::anyhow!(error)));
-    }
+    let tx = begin_locked_release(db, repo_id).await?;
+    let release = lock_release(&tx, repo_id, id).await?;
+    delete_release_in_tx(&tx, id).await?;
     tx.commit().await.context("db: commit release delete")?;
+    notify_deleted(db, &release).await;
+    Ok(())
+}
 
+/// Lock the release row before checking or changing proof-bound data. Proof
+/// submission takes the same lock.
+pub async fn lock_release(
+    tx: &sea_orm::DatabaseTransaction,
+    repo_id: i64,
+    id: i64,
+) -> CoreResult<Release> {
+    if !rg_db::ops::release_ops::lock_release(tx, repo_id, id).await? {
+        return Err(CoreError::not_found("release not found"));
+    }
+    release_in_repo(tx, repo_id, id).await
+}
+
+pub async fn delete_release_in_tx(tx: &sea_orm::DatabaseTransaction, id: i64) -> CoreResult<()> {
+    super::attestation::delete_for_release_conn(tx, id).await?;
+    rg_db::ops::release_ops::delete_by_id(tx, id).await?;
+    Ok(())
+}
+
+pub async fn notify_deleted(db: &DatabaseConnection, release: &Release) {
+    let repo_id = release.repo_id;
     // Trigger release.deleted webhook
     let payload = serde_json::json!({
         "id": release.id,
@@ -380,8 +396,6 @@ pub async fn delete_release(db: &DatabaseConnection, repo_id: i64, id: i64) -> C
     if let Err(e) = crate::webhook::service::trigger_release_deleted(db, repo_id, &payload).await {
         tracing::warn!("Failed to trigger release.deleted webhook: {e}");
     }
-
-    Ok(())
 }
 
 pub use super::assets::{delete_asset, read_asset, upload_asset};

@@ -12,7 +12,7 @@ use rg_db::entities::release_asset::Model as Asset;
 use rg_db::entities::release_attestation::{ActiveModel, Model as Attestation};
 use rg_db::ops::release_attestation_ops as ops;
 use rg_db::ops::release_ops;
-use sea_orm::{ActiveValue::Set, DatabaseConnection, TransactionTrait};
+use sea_orm::{ActiveValue::Set, DatabaseConnection};
 
 use crate::error::{CoreError, CoreResult};
 
@@ -212,7 +212,7 @@ pub async fn submit_attestation(
             CoreError::invalid_input("signature does not verify over the canonical manifest")
         })?;
 
-    let tx = db.begin().await?;
+    let tx = super::service::begin_locked_release(db, repo_id).await?;
     let result: CoreResult<(Attestation, bool)> = async {
         if !release_ops::lock_release(&tx, repo_id, release_id).await? {
             return Err(CoreError::not_found("release not found"));

@@ -27,7 +27,7 @@ use super::repo_content::{
 use crate::{error::AppError, AppState};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Branch,
     Tag,
 }
@@ -141,8 +141,13 @@ async fn check_draft_reference(
     Ok(())
 }
 
-async fn check_tag(state: &AppState, repo_id: i64, actor: i64, name: &str) -> Result<(), AppError> {
-    let rules = rg_db::ops::protected_tag_ops::list_by_repo(&state.db, repo_id).await?;
+pub(super) async fn check_tag<C: sea_orm::ConnectionTrait>(
+    db: &C,
+    repo_id: i64,
+    actor: i64,
+    name: &str,
+) -> Result<(), AppError> {
+    let rules = rg_db::ops::protected_tag_ops::list_by_repo(db, repo_id).await?;
     let full = format!("refs/tags/{name}");
     if let Some((_, reason)) = crate::tag_protection_rejected_refs(rules, Some(actor))
         .into_iter()
@@ -217,7 +222,10 @@ fn kind_full(kind: Kind, name: &str) -> Result<FullName, AppError> {
         .map_err(|_| AppError::bad_request("select a branch, tag, or full commit ID"))
 }
 
-fn read_target(repo: &gix::Repository, name: &FullName) -> Result<Option<ObjectId>, AppError> {
+pub(super) fn read_target(
+    repo: &gix::Repository,
+    name: &FullName,
+) -> Result<Option<ObjectId>, AppError> {
     repo.try_find_reference(name.as_ref())
         .map_err(|e| AppError::from(anyhow::Error::from(e)))?
         .map(|reference| {
@@ -227,6 +235,10 @@ fn read_target(repo: &gix::Repository, name: &FullName) -> Result<Option<ObjectI
                 .ok_or_else(|| AppError::conflict("this reference is symbolic"))
         })
         .transpose()
+}
+
+pub(super) fn tag_ref(name: &str) -> Result<FullName, AppError> {
+    Kind::Tag.full_name(name)
 }
 
 fn ensure_available(repo: &gix::Repository, full: &str) -> Result<(), AppError> {
@@ -332,7 +344,7 @@ async fn create_reference(
         Kind::Branch => {
             check_branch_destination(state, repository.id, actor, &request.name).await?
         }
-        Kind::Tag => check_tag(state, repository.id, actor, &request.name).await?,
+        Kind::Tag => check_tag(&state.db, repository.id, actor, &request.name).await?,
     }
     if let Some(source) = request.source.strip_prefix(Kind::Branch.prefix()) {
         check_draft_reference(state, repository.id, source).await?;
@@ -591,7 +603,7 @@ pub async fn rename_branch(
     }))
 }
 
-fn remove_tag_at(
+pub(super) fn remove_tag_at(
     path: &std::path::Path,
     name: FullName,
     expected: Option<&str>,
@@ -626,7 +638,7 @@ pub async fn delete_tag(
     let reference = Kind::Tag.full_name(&request.name)?;
     let dry_run = dry_run_requested(&headers, request.dry_run);
     let mut order = RefUpdateGuard::acquire(&path).await;
-    check_tag(&state, repository.id, actor, &request.name).await?;
+    check_tag(&state.db, repository.id, actor, &request.name).await?;
     if rg_db::ops::release_ops::find_by_repo_and_tag(&state.db, repository.id, &request.name)
         .await?
         .is_some()
@@ -675,7 +687,7 @@ pub async fn delete_tag(
     }))
 }
 
-fn reference_update(kind: Kind, name: &str, id: ObjectId, created: bool) -> RefUpdate {
+pub(super) fn reference_update(kind: Kind, name: &str, id: ObjectId, created: bool) -> RefUpdate {
     let zero = id.kind().null().to_string();
     let object = id.to_string();
     let (old_sha, new_sha) = if created {

@@ -521,6 +521,7 @@ pub async fn get_repo(
             response["recovery_actor_id"] = serde_json::json!(actor);
             response["supports_issue_relation_writes"] = serde_json::json!(true);
             response["supports_release_latest"] = serde_json::json!(true);
+            response["supports_release_ref_changes"] = serde_json::json!(true);
             response["supports_issue_transfer_identity"] = serde_json::json!(true);
             response["supports_ci_scopes"] = serde_json::json!(true);
             response["supports_guarded_branch_delete"] = serde_json::json!(true);
