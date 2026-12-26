@@ -178,8 +178,11 @@ pub struct UpdatePrRequest {
 
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct MergePrRequest {
-    /// merge / squash / rebase
-    pub strategy: String,
+    /// merge / squash / rebase. Omit to use the repository default.
+    pub strategy: Option<String>,
+    /// Compatibility with clients that send "merge" as a fallback to older servers.
+    #[serde(default)]
+    pub use_repository_default: bool,
     /// Custom commit subject for an immediate merge or squash.
     pub subject: Option<String>,
     /// Custom commit body for an immediate merge or squash.
@@ -198,8 +201,11 @@ pub struct MergePrRequest {
 
 #[derive(Deserialize)]
 pub struct EnableAutoMergeRequest {
-    /// merge / squash / rebase
-    pub strategy: String,
+    /// merge / squash / rebase. Omit to use the repository default.
+    pub strategy: Option<String>,
+    /// Compatibility with clients that send "merge" as a fallback to older servers.
+    #[serde(default)]
+    pub use_repository_default: bool,
     pub subject: Option<String>,
     pub body: Option<String>,
     /// Bind auto-merge / the queue entry to this head commit (full SHA). A
@@ -861,8 +867,15 @@ pub async fn merge_pr(
         Err(e) => return e.into_response(),
     };
 
-    let strategy = match rg_core::pull_request::MergeStrategy::parse(&req.strategy) {
-        Ok(strategy) => strategy,
+    let (strategy, policy) = match select_merge_method(
+        &state,
+        repo_model.id,
+        req.strategy.as_deref(),
+        req.use_repository_default,
+    )
+    .await
+    {
+        Ok(selection) => selection,
         Err(error) => return AppError::from(error).into_response(),
     };
 
@@ -932,7 +945,8 @@ pub async fn merge_pr(
                 "dry_run": true,
                 "would": [{
                     "effect": "merge",
-                    "strategy": strategy_name(&req.strategy),
+                    "strategy": strategy.as_str(),
+                    "delete_branch_on_merge": policy.delete_branch_on_merge,
                     "base": pr.base_branch,
                     "head": pr.head_branch,
                     "head_sha": head_now,
@@ -948,15 +962,16 @@ pub async fn merge_pr(
     // The check above is only a quick answer: a push can land after it. The merge
     // itself is pinned to the same commit, so it merges exactly what was reviewed
     // or does not happen.
-    match rg_core::pull_request::merge_pr_with_message(
+    match rg_core::pull_request::merge_pr_with_message_as(
         &state.db,
         &state.repo_root,
         &owner,
         &repo,
         number,
         strategy,
-        req.expected_head_sha.as_deref(),
+        req.expected_head_sha.as_deref().or(head_now.as_deref()),
         &message,
+        Some(actor_id),
     )
     .await
     {
@@ -992,14 +1007,23 @@ pub async fn merge_pr(
     }
 }
 
-/// The strategy as the caller wrote it, trimmed to a known name for echoing back.
-fn strategy_name(raw: &str) -> &str {
-    match raw.trim() {
-        "merge" => "merge",
-        "squash" => "squash",
-        "rebase" => "rebase",
-        _ => "unknown",
-    }
+async fn select_merge_method(
+    state: &AppState,
+    repo_id: i64,
+    strategy: Option<&str>,
+    use_repository_default: bool,
+) -> Result<
+    (
+        rg_core::pull_request::MergeStrategy,
+        rg_core::repo::merge_policy::MergePolicy,
+    ),
+    AppError,
+> {
+    use rg_core::repo::merge_policy;
+    let policy = merge_policy::get(&state.db, repo_id).await?;
+    let strategy = merge_policy::select(policy, strategy, use_repository_default)?;
+    policy.require(strategy)?;
+    Ok((strategy, policy))
 }
 
 #[utoipa::path(
@@ -1020,7 +1044,7 @@ pub async fn enable_auto_merge(
     headers: axum::http::HeaderMap,
     Json(req): Json<EnableAutoMergeRequest>,
 ) -> impl IntoResponse {
-    let (_, actor_id) = match require_write(&state, &headers, &owner, &repo).await {
+    let (repo_model, actor_id) = match require_write(&state, &headers, &owner, &repo).await {
         Ok(access) => access,
         Err(error) => return error.into_response(),
     };
@@ -1030,8 +1054,15 @@ pub async fn enable_auto_merge(
         )
         .into_response();
     }
-    let strategy = match rg_core::pull_request::MergeStrategy::parse(&req.strategy) {
-        Ok(strategy) => strategy,
+    let strategy = match select_merge_method(
+        &state,
+        repo_model.id,
+        req.strategy.as_deref(),
+        req.use_repository_default,
+    )
+    .await
+    {
+        Ok((strategy, _)) => strategy,
         Err(error) => return AppError::from(error).into_response(),
     };
     let expected = match req.expected_head_sha.as_deref() {
@@ -1086,7 +1117,11 @@ pub async fn enable_auto_merge(
     match rg_core::pull_request::try_auto_merge(&state.db, &state.repo_root, &owner, &repo, number)
         .await
     {
-        Ok(outcome) => (StatusCode::OK, Json(outcome)).into_response(),
+        Ok(outcome) => {
+            let mut value = serde_json::json!(outcome);
+            value["strategy"] = serde_json::json!(strategy);
+            (StatusCode::OK, Json(value)).into_response()
+        }
         Err(error) => AppError::from(error).into_response(),
     }
 }
@@ -1193,8 +1228,15 @@ pub async fn enqueue_merge_queue(
         )
         .into_response();
     }
-    let strategy = match rg_core::pull_request::MergeStrategy::parse(&req.strategy) {
-        Ok(strategy) => strategy,
+    let strategy = match select_merge_method(
+        &state,
+        repository.id,
+        req.strategy.as_deref(),
+        req.use_repository_default,
+    )
+    .await
+    {
+        Ok((strategy, _)) => strategy,
         Err(error) => return AppError::from(error).into_response(),
     };
     let expected = match req.expected_head_sha.as_deref() {

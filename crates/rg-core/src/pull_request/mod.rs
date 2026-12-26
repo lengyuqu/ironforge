@@ -5,6 +5,7 @@ mod commit_diff;
 pub mod discussion;
 pub mod gix_patch;
 pub mod head_sync;
+mod merge_cleanup;
 pub mod merge_queue;
 pub mod readiness;
 pub mod reopen;
