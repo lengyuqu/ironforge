@@ -1,5 +1,7 @@
 # Repository merge policy
 
+> 状态（0.9.0）. Implementation in [repository settings](../../crates/rg-http/src/api/repos.rs) and the [merge service](../../crates/rg-core/src/pull_request/service.rs).
+
 Repository administrators can update a repository's pull request merge policy with `PATCH /api/v1/repos/{owner}/{name}`. Repository details expose `supports_repo_merge_policy` and an effective `merge_policy` object. Send the existing `expected_version` and copy `merge_policy.version` to `expected_merge_policy_version` when changing the policy. The policy object accepts partial updates. An omitted setting keeps its current value, and setting a boolean to `false` disables it.
 
 By default, `merge`, `squash`, and `rebase` are enabled, the default method is `merge`, and `delete_branch_on_merge` is false. At least one method must be enabled, including the selected default method. Policy changes apply to one repository and are stored by repository ID.
