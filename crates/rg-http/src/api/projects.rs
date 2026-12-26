@@ -27,6 +27,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use chrono::{DateTime, Utc};
 use rg_core::project::access::{self, Actor, Role};
+use rg_core::project::planning;
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -210,6 +211,10 @@ pub struct ProjectItemResponse {
     /// Built-in project status: `todo`, `in_progress` or `done`.
     pub status: String,
     pub note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field_values: Option<std::collections::BTreeMap<String, String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iteration_id: Option<i64>,
     pub archived: bool,
     pub version: i64,
     pub created_by: i64,
@@ -345,7 +350,11 @@ async fn project_with_stats(
     Ok(project_response(project, count, counts, Some(role)))
 }
 
-pub(super) fn item_response(entry: rg_core::project::VisibleItem) -> ProjectItemResponse {
+pub(super) fn item_with_planning(
+    entry: rg_core::project::VisibleItem,
+    planning: Option<planning::ItemPlanning>,
+) -> ProjectItemResponse {
+    let iteration_id = planning.as_ref().and_then(|planning| planning.iteration_id);
     ProjectItemResponse {
         id: entry.item.id,
         project_id: entry.item.project_id,
@@ -360,11 +369,22 @@ pub(super) fn item_response(entry: rg_core::project::VisibleItem) -> ProjectItem
         status: entry.item.status,
         note: entry.item.note,
         archived: entry.item.archived,
+        field_values: planning.map(|planning| planning.field_values),
+        iteration_id,
         version: entry.item.version,
         created_by: entry.item.created_by,
         created_at: rfc3339(entry.item.created_at),
         updated_at: rfc3339(entry.item.updated_at),
     }
+}
+
+async fn item_response(
+    state: &AppState,
+    entry: rg_core::project::VisibleItem,
+) -> Result<ProjectItemResponse, AppError> {
+    let mut planning = planning::for_visible_items(&state.db, std::slice::from_ref(&entry)).await?;
+    let metadata = planning.remove(&entry.item.id);
+    Ok(item_with_planning(entry, metadata))
 }
 
 pub(super) fn split_repo(repo: &str) -> Result<(String, String), AppError> {
@@ -684,8 +704,17 @@ pub async fn list_project_items(
         pagination.per_page,
     )
     .await?;
+    let mut planning = planning::for_visible_items(&state.db, &page.items).await?;
+    let data = page
+        .items
+        .into_iter()
+        .map(|item| {
+            let metadata = planning.remove(&item.item.id);
+            item_with_planning(item, metadata)
+        })
+        .collect();
     Ok(Json(ProjectItemsResponse {
-        data: page.items.into_iter().map(item_response).collect(),
+        data,
         pagination: PaginationMeta::from_params(&pagination, page.total),
         item_count: page.status_counts.total(),
         status_counts: counts_dto(page.status_counts),
@@ -730,7 +759,10 @@ pub async fn add_project_item(
         body.note.as_deref(),
     )
     .await?;
-    Ok((StatusCode::CREATED, Json(item_response(entry))))
+    Ok((
+        StatusCode::CREATED,
+        Json(item_response(&state, entry).await?),
+    ))
 }
 
 #[utoipa::path(
@@ -763,7 +795,7 @@ pub async fn get_project_item(
         item_id,
     )
     .await?;
-    Ok(Json(item_response(entry)))
+    Ok(Json(item_response(&state, entry).await?))
 }
 
 #[utoipa::path(
@@ -804,7 +836,7 @@ pub async fn update_project_item(
         body.expected_version,
     )
     .await?;
-    Ok(Json(item_response(entry)))
+    Ok(Json(item_response(&state, entry).await?))
 }
 
 #[utoipa::path(

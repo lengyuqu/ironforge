@@ -7,6 +7,7 @@
 
 pub mod access;
 mod filters;
+pub mod planning;
 pub mod service;
 
 use serde::{Deserialize, Serialize};
