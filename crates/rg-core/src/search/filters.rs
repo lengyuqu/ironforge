@@ -26,7 +26,7 @@ impl fmt::Display for SearchError {
 
 impl std::error::Error for SearchError {}
 
-fn invalid(message: impl Into<String>) -> SearchError {
+pub(super) fn invalid(message: impl Into<String>) -> SearchError {
     SearchError(message.into())
 }
 
@@ -352,6 +352,7 @@ impl RepoSelector {
 /// Everything one search request filters on.
 #[derive(Debug, Clone, Default)]
 pub struct SearchFilters {
+    pub refinements: super::refinements::Refinements,
     /// The remaining free text, with every qualifier removed.
     pub query: String,
     pub repo: Option<RepoSelector>,
@@ -402,18 +403,22 @@ pub struct StarRange {
 
 impl StarRange {
     fn parse(raw: &str) -> Result<Self, SearchError> {
+        Self::parse_named(raw, "stars")
+    }
+
+    pub fn parse_named(raw: &str, name: &str) -> Result<Self, SearchError> {
         let number = |s: &str| -> Result<i64, SearchError> {
             let n = s
                 .parse::<i64>()
-                .map_err(|_| invalid("stars must be non-negative integers"))?;
+                .map_err(|_| invalid(format!("{name} must be non-negative integers")))?;
             if n < 0 {
-                return Err(invalid("stars must be non-negative integers"));
+                return Err(invalid(format!("{name} must be non-negative integers")));
             }
             Ok(n)
         };
         let (min, max) = if let Some((a, b)) = raw.split_once("..") {
             if a.is_empty() && b.is_empty() {
-                return Err(invalid("empty stars range"));
+                return Err(invalid(format!("empty {name} range")));
             }
             (
                 if a.is_empty() { 0 } else { number(a)? },
@@ -435,14 +440,14 @@ impl StarRange {
                 0,
                 number(n)?
                     .checked_sub(1)
-                    .ok_or_else(|| invalid("empty stars range"))?,
+                    .ok_or_else(|| invalid(format!("empty {name} range")))?,
             )
         } else {
             let n = number(raw)?;
             (n, n)
         };
         if min > max {
-            return Err(invalid("empty stars range"));
+            return Err(invalid(format!("empty {name} range")));
         }
         Ok(Self { min, max })
     }
@@ -482,6 +487,9 @@ impl SearchFilters {
     /// understands; `false` leaves the token to the free-text query.
     fn apply(&mut self, key: &str, value: &str, kind: Kind) -> Result<bool, SearchError> {
         let key = key.to_ascii_lowercase();
+        if self.refinements.apply(kind, &key, value)? {
+            return Ok(true);
+        }
         match key.as_str() {
             "repo" | "repository" => {
                 let parsed = RepoSelector::parse(value)?;
@@ -678,7 +686,8 @@ impl SearchFilters {
 
     /// Whether any filter is set (a filters-only search is legal).
     pub fn has_filters(&self) -> bool {
-        self.repo.is_some()
+        !self.refinements.applied().is_empty()
+            || self.repo.is_some()
             || self.author.is_some()
             || self.assignee.is_some()
             || self.no_assignee
@@ -784,7 +793,11 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
         }
 }
 
-fn set_once<T: PartialEq>(slot: &mut Option<T>, value: T, name: &str) -> Result<(), SearchError> {
+pub(super) fn set_once<T: PartialEq>(
+    slot: &mut Option<T>,
+    value: T,
+    name: &str,
+) -> Result<(), SearchError> {
     match slot {
         Some(existing) if *existing != value => Err(invalid(format!(
             "conflicting {name}: filter given twice with different values"
@@ -797,7 +810,7 @@ fn set_once<T: PartialEq>(slot: &mut Option<T>, value: T, name: &str) -> Result<
     }
 }
 
-fn parse_bool(value: &str, name: &str) -> Result<bool, SearchError> {
+pub(super) fn parse_bool(value: &str, name: &str) -> Result<bool, SearchError> {
     match value.to_ascii_lowercase().as_str() {
         "true" | "yes" | "1" => Ok(true),
         "false" | "no" | "0" => Ok(false),

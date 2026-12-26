@@ -10,3 +10,5 @@ pub mod outline;
 pub mod service;
 pub mod symbol_indexer;
 pub mod symbol_query;
+
+pub mod refinements;

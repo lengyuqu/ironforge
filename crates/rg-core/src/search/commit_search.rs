@@ -13,6 +13,7 @@ use chrono::{DateTime, Utc};
 
 use crate::error::{CoreError, CoreResult};
 use crate::search::filters::{DateRange, Order, SortKey};
+use crate::search::refinements::Refinements;
 
 /// Most commits one request will walk before giving up.
 pub const MAX_WALK: usize = 2_000;
@@ -26,6 +27,9 @@ pub struct CommitHit {
     pub author_email: String,
     pub date: String,
     pub parents: Vec<String>,
+    pub committer: Option<String>,
+    pub committer_email: Option<String>,
+    pub committer_date: Option<String>,
 }
 
 /// A commit search request, already validated by the caller.
@@ -41,6 +45,7 @@ pub struct CommitQuery {
     pub author: Option<String>,
     /// Author-date range.
     pub created: Option<DateRange>,
+    pub refinements: Refinements,
     /// Sort key: created (author date) or updated (also author date; commit
     /// history has no other monotonic timestamp).
     pub sort: Option<SortKey>,
@@ -126,20 +131,68 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
             continue;
         }
 
-        let author = commit.author().unwrap_or_default();
-        let author_name = String::from_utf8_lossy(author.name).into_owned();
-        let author_email = String::from_utf8_lossy(author.email).into_owned();
-        let timestamp = author
-            .time
-            .split_whitespace()
-            .next()
-            .unwrap_or("0")
-            .parse::<i64>()
-            .unwrap_or(0);
-        let date = DateTime::<Utc>::from_timestamp(timestamp, 0)
-            .map(|dt| dt.to_rfc3339())
+        let author = commit.author().ok();
+        let author_name = author
+            .as_ref()
+            .map(|s| String::from_utf8_lossy(s.name).into_owned())
             .unwrap_or_default();
-
+        let author_email = author
+            .as_ref()
+            .map(|s| String::from_utf8_lossy(s.email).into_owned())
+            .unwrap_or_default();
+        let author_time = author.and_then(|s| parse_time(s.time));
+        let timestamp = author_time.map_or(0, |time| time.timestamp());
+        let date = author_time
+            .map(|time| time.to_rfc3339())
+            .unwrap_or_default();
+        let extra = &query.refinements;
+        if extra
+            .author_email
+            .as_ref()
+            .is_some_and(|email| !author_email.eq_ignore_ascii_case(email))
+            || extra.author_date.as_ref().is_some_and(|range| {
+                !author_time.is_some_and(|time| range.contains(time.date_naive()))
+            })
+        {
+            continue;
+        }
+        let committer = commit.committer().ok();
+        let committer_name = committer
+            .as_ref()
+            .map(|s| String::from_utf8_lossy(s.name).into_owned());
+        let committer_email = committer
+            .as_ref()
+            .map(|s| String::from_utf8_lossy(s.email).into_owned());
+        let committer_time = committer.and_then(|s| parse_time(s.time));
+        if let Some(wanted) = &extra.committer {
+            let wanted = wanted.to_lowercase();
+            if !committer_name
+                .iter()
+                .chain(&committer_email)
+                .any(|value| value.to_lowercase().contains(&wanted))
+            {
+                continue;
+            }
+        }
+        if extra.committer_date.as_ref().is_some_and(|range| {
+            !committer_time.is_some_and(|time| range.contains(time.date_naive()))
+        }) {
+            continue;
+        }
+        let parents: Vec<_> = commit
+            .parent_ids()
+            .map(|id| id.detach().to_string())
+            .collect();
+        if extra
+            .parent
+            .as_ref()
+            .is_some_and(|parent| !parents.contains(parent))
+            || extra
+                .merge
+                .is_some_and(|merge| merge != (parents.len() >= 2))
+        {
+            continue;
+        }
         if let Some(author_filter) = &query.author {
             let wanted = author_filter.to_lowercase();
             let matches_author = author_name.to_lowercase().contains(&wanted)
@@ -172,10 +225,10 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
                 author: author_name,
                 author_email,
                 date,
-                parents: commit
-                    .parent_ids()
-                    .map(|id| id.detach().to_string())
-                    .collect(),
+                parents,
+                committer: committer_name,
+                committer_email,
+                committer_date: committer_time.map(|time| time.to_rfc3339()),
             },
         ));
     }
@@ -231,4 +284,8 @@ pub fn resolve_ref(repo_path: &Path, git_ref: &str) -> CoreResult<String> {
     repo.rev_parse_single(git_ref)
         .map(|id| id.detach().to_string())
         .map_err(|error| CoreError::not_found(format!("unknown ref '{git_ref}': {error}")))
+}
+
+fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
+    DateTime::from_timestamp(raw.split_whitespace().next()?.parse().ok()?, 0)
 }

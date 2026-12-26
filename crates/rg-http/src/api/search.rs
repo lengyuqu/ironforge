@@ -116,6 +116,8 @@ pub struct SearchQuery {
     /// Code search only: file name filter.
     #[serde(default)]
     pub filename: Option<String>,
+    #[serde(skip)]
+    refinements: Vec<(String, String)>,
 }
 
 /// Split a raw query string into decoded `(name, value)` pairs, preserving
@@ -204,6 +206,7 @@ impl SearchQuery {
             stars: None,
             topic: None,
             filename: None,
+            refinements: Vec::new(),
         };
         if raw.trim().is_empty() {
             return Ok(params);
@@ -265,6 +268,11 @@ impl SearchQuery {
                 "stars" => params.stars = Some(value),
                 "topic" => params.topic = Some(value),
                 "filename" => params.filename = Some(value),
+                "project" | "no_project" | "locked" | "commenter" | "comments" | "closed"
+                | "match" | "license" | "forks" | "topics" => {
+                    params.refinements.push((key, value));
+                }
+
                 // Unknown keys are ignored, like a serde struct without
                 // `deny_unknown_fields`.
                 _ => {}
@@ -315,6 +323,16 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
         ("repo" = Option<String>, Query, description = "Repository filter, owner/name"),
         ("author" = Option<String>, Query, description = "Author filter: a username, or @me for the caller"),
         ("stars" = Option<String>, Query, description = "Repository star count or inclusive range"),
+        ("project" = Option<i64>, Query, description = "Stable project ID for issues and pull requests"),
+        ("no_project" = Option<bool>, Query, description = "Issues and pull requests without a visible project link"),
+        ("locked" = Option<bool>, Query, description = "Issue or pull request discussion lock state"),
+        ("commenter" = Option<String>, Query, description = "Author of an actual issue or pull request comment, or @me"),
+        ("comments" = Option<String>, Query, description = "Issue or pull request comment count or range"),
+        ("closed" = Option<String>, Query, description = "UTC close date of a currently closed and unmerged object"),
+        ("match" = Option<String>, Query, description = "Comma-separated title, body and comments match fields"),
+        ("license" = Option<String>, Query, description = "Repository license identifier"),
+        ("forks" = Option<String>, Query, description = "Repository fork count or range"),
+        ("topics" = Option<String>, Query, description = "Repository topic count or range"),
         ("topic" = Option<String>, Query, description = "Repository topic"),
         ("language" = Option<String>, Query, description = "Repository language in the code index"),
         ("assignee" = Option<String>, Query, description = "Issue or pull request assignee username or @me"),
@@ -391,16 +409,55 @@ pub async fn search(
         .into_response();
     }
 
-    match rg_core::search::service::search(
-        &state.db,
-        &filters,
-        &kinds,
-        actor_id,
-        pagination.page,
-        pagination.per_page,
-    )
-    .await
-    {
+    let execute = || {
+        rg_core::search::service::search(
+            &state.db,
+            &filters,
+            &kinds,
+            actor_id,
+            pagination.page,
+            pagination.per_page,
+        )
+    };
+    let advanced = filters.refinements.applied();
+    let result = if advanced.is_empty() {
+        execute()
+            .await
+            .map_err(|error| AppError::internal(error.to_string()))
+    } else {
+        let guarded = async {
+            check_search_credentials(&state, &headers, actor_id).await?;
+            let page = execute()
+                .await
+                .map_err(|error| AppError::internal(error.to_string()))?;
+            if filters.refinements.project.is_some() {
+                // Recompute counts and rows against current source grants and
+                // project memberships before releasing any result.
+                let current = execute()
+                    .await
+                    .map_err(|error| AppError::internal(error.to_string()))?;
+                if current != page {
+                    return Err(AppError::coded(
+                        StatusCode::CONFLICT,
+                        "SEARCH_SCOPE_CHANGED",
+                        "project search changed during recheck; retry the whole search",
+                    ));
+                }
+            }
+            check_search_credentials(&state, &headers, actor_id).await?;
+            Ok(page)
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(30), guarded)
+            .await
+            .unwrap_or_else(|_| {
+                Err(AppError::coded(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "SEARCH_TIMEOUT",
+                    "advanced search exceeded its server time budget",
+                ))
+            })
+    };
+    match result {
         Ok((results, total)) => {
             let mut response = serde_json::json!({
                 "results": results, "total": total, "page": pagination.page,
@@ -408,7 +465,7 @@ pub async fn search(
             });
             // Older servers ignore unknown query keys. Acknowledge only
             // conditions the search service actually parsed and applied.
-            let applied: Vec<_> = [
+            let mut applied: Vec<_> = [
                 ("stars", filters.stars.is_some()),
                 ("topic", filters.topic.is_some()),
                 (
@@ -437,13 +494,51 @@ pub async fn search(
             .into_iter()
             .filter_map(|(key, enabled)| enabled.then_some(key))
             .collect();
+            applied.extend(advanced);
             if !applied.is_empty() {
                 response["applied_filters"] = serde_json::json!(applied);
             }
             (StatusCode::OK, Json(response)).into_response()
         }
-        Err(e) => AppError::internal(e.to_string()).into_response(),
+        Err(e) => e.into_response(),
     }
+}
+
+// Enforce the existing global-search PAT boundary after the request has
+// started, including for a session JWT carrying a PAT identity.
+async fn check_search_credentials(
+    state: &AppState,
+    headers: &axum::http::HeaderMap,
+    actor_id: Option<i64>,
+) -> Result<(), AppError> {
+    use crate::api::auth;
+    let bearer = auth::extract_bearer_claims(headers, &state.jwt_secret);
+    if headers.contains_key(crate::api::audit::ACCESS_TOKEN_ID_HEADER) && bearer.is_none() {
+        return Err(AppError::forbidden("access token is no longer valid"));
+    }
+    for claims in [auth::extract_claims(headers, &state.jwt_secret), bearer]
+        .into_iter()
+        .flatten()
+    {
+        if auth::validate_session(&state.db, &claims).await.is_none() {
+            return Err(AppError::forbidden("session is no longer valid"));
+        }
+        if let Some(token) = auth::session_access_token(&state.db, &claims).await? {
+            if token.repo_allowlist.is_some()
+                || !rg_core::auth::pat_scope::has_scope(&token.scopes, "repo:read")
+            {
+                return Err(AppError::forbidden(
+                    "access token scope denied for global search",
+                ));
+            }
+        }
+    }
+    if let Some(id) = actor_id {
+        if rg_core::agent::owner_cap(&state.db, id).await? == rg_core::agent::OwnerCap::Denied {
+            return Err(AppError::forbidden("account access denied"));
+        }
+    }
+    Ok(())
 }
 
 /// Combine the qualifiers in `q` with the explicit query parameters.
@@ -569,6 +664,18 @@ async fn build_filters(
         };
         let parsed = SearchFilters::parse(&token, owner).map_err(|error| error.0)?;
         merge_parameter(&mut filters, &parsed, name)?;
+    }
+    for (name, value) in &params.refinements {
+        filters
+            .refinements
+            .apply(kind, name, value)
+            .map_err(|error| error.0)?;
+    }
+    if kinds.len() != 1 && !filters.refinements.applied().is_empty() {
+        return Err("advanced filters require a single search type".to_string());
+    }
+    if filters.refinements.match_fields.is_some() && !filters.has_text() {
+        return Err("match requires search text".to_string());
     }
     filters.validate(kind).map_err(|error| error.0)?;
 
@@ -779,7 +886,8 @@ async fn resolve_me(
         || filters.review_requested.as_deref() == Some("@me")
         || filters.reviewed_by.as_deref() == Some("@me")
         || filters.mentions.as_deref() == Some("@me")
-        || filters.participant.as_deref() == Some("@me");
+        || filters.participant.as_deref() == Some("@me")
+        || filters.refinements.commenter.as_deref() == Some("@me");
     if !needs_me {
         return Ok(());
     }
@@ -806,7 +914,10 @@ async fn resolve_me(
         filters.mentions = Some(user.username.clone());
     }
     if filters.participant.as_deref() == Some("@me") {
-        filters.participant = Some(user.username);
+        filters.participant = Some(user.username.clone());
+    }
+    if filters.refinements.commenter.as_deref() == Some("@me") {
+        filters.refinements.commenter = Some(user.username);
     }
     Ok(())
 }
