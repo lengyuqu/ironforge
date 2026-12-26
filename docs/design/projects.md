@@ -1,17 +1,17 @@
-# 跨仓项目（Personal Projects）
+# 个人与组织跨仓项目
 
-状态：已实现（MVP，0.8.0） ｜ 可信度：确认 ｜ 来源：`crates/rg-http/src/api/projects.rs`、`crates/rg-core/src/project/`、`crates/rg-db/src/migrations/m20261224_120001_create_projects.rs`
+状态：已实现（MVP，0.9.0） ｜ 可信度：确认 ｜ 来源：`crates/rg-http/src/api/projects.rs`、`crates/rg-core/src/project/`、`crates/rg-db/src/migrations/m20261224_120001_create_projects.rs`
 
 ## 目标
 
-同一个项目可以追踪同一实例内多个仓库的 Issue 和 PR，并维护项目内的状态流转。第一版范围：
+同一个项目可以追踪同一实例内多个仓库的 Issue 和 PR，并维护项目内的状态流转。支持以下操作。
 
 - 个人拥有、默认私有的跨仓项目：`create / list / view / edit / close / reopen`。
 - 条目：`add / list / edit / remove`，内建状态 `todo`、`in_progress`、`done`。
 - 项目操作不需要当前 Git 仓库；添加条目显式给出 `owner/repo`、类型（`issue` / `pr`）与编号。
 - 状态只存在项目内，不回写 Issue 或 PR。
 
-不在第一版：跨组织共享、自定义字段、迭代、模板。
+组织项目使用稳定的组织 ID。组织所有者与直接管理员管理项目，其他成员按管理者、编辑者或查看者角色访问。条目另受源仓权限约束。支持自定义字段、迭代、草稿转换及结构复制。复制项目结构不复制源条目、成员权限或个人备注。
 
 ## 数据模型
 
@@ -23,6 +23,7 @@
 |---|---|---|
 | `id` | BIGINT PK | 项目 ID |
 | `owner_id` | BIGINT NOT NULL | 所有者账号，FK `users(id)` ON DELETE CASCADE |
+| `organization_id` | BIGINT NULL | 组织项目所属组织，个人项目为空 |
 | `name` | VARCHAR(200) NOT NULL | 名称（去首尾空白后非空） |
 | `description` | TEXT NULL | 描述 |
 | `state` | VARCHAR(16) NOT NULL | `open` / `closed`，默认 `open` |
@@ -69,7 +70,7 @@
 
 ## 授权边界
 
-- 所有 `/api/v1/projects` 路由需要认证；仅 `project.owner_id == actor_id` 的账号可访问，其他已认证账号得到 `403 FORBIDDEN`，不存在得到 `404 NOT_FOUND`，未认证 `401 UNAUTHORIZED`。
+- 所有 `/api/v1/projects` 路由需要认证；个人项目只允许其所有者访问。组织项目按当前成员身份和角色判定，源仓可见性在统计和分页之前检查。
 - PAT scope：读取需要 `repo:read`，写入需要 `repo:write`（`repo` 与 `admin` 覆盖）。项目写入不移动 ref，`route_meta` 标为 `.open()`，仓库分支受限令牌可以写项目。
 - 仓库受限 PAT：PAT 中间件允许 `repo` scope 令牌进入 `/projects` 家族（仅干净路径段），随后 handler 按条目重新核对令牌 `repo_allowlist` 是否包含源仓库**当前** `owner/name`。添加条目同样要求当前仓库在允许列表中。
 - 条目可见性 = 项目权限 ∧ 源仓库存在且未软删除 ∧ `repo::service::can_read_repo(actor)` 当前允许 ∧ PAT 允许列表包含当前路径 ∧ 源 Issue/PR 仍存在且归属该仓库。每次请求实时计算，不在添加时缓存结论；权限缓存的失效沿用仓库权限既有失效路径（协作者/组织变更/改名/转移都会失效）。
@@ -108,6 +109,8 @@
 - 项目详情声明 `supports_item_filters`、`supports_item_archive` 和 `supports_stable_item_write`；新客户端在对应请求前确认能力，避免旧服务端忽略字段后误报成功。
 - 新迁移 `m20261225_130000_project_item_archive` 为 `project_items.archived` 加默认 `false` 的非空列，不更改稳定身份索引。回退迁移标记保留该列和归档数据，重放幂等；完整降级需恢复升级前备份。
 
+组织项目的能力探测使用 `GET /projects/capabilities/organization`。受限 PAT 不能管理项目角色、规划定义或草稿。仓库访问权变动、组织成员退出和 Issue 转移后须重新核对访问范围。
+
 ## 后续
 
-跨组织共享与角色、自定义字段、迭代/里程碑、模板、项目级活动流、跨仓看板视图。
+项目级活动流和跨仓看板视图。

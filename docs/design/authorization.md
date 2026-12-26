@@ -1,7 +1,9 @@
 # 授权、审批与团队同步
 
-> 状态（0.8.0）：仓库级三档权限、PAT / Agent 令牌限制、路由元数据注册表、通用审批原语（库）、CI 环境审批、LDAP 组→团队同步**已实现**；Unit 级权限**未实现**（ADR-0002 已裁决）。
+> 状态（0.9.0）：仓库级三档权限、PAT / Agent 令牌限制、路由元数据注册表、通用审批原语（库）、CI 环境审批、LDAP 组→团队同步**已实现**；Unit 级权限**未实现**（ADR-0002 已裁决）。
 > 事实来源：`crates/rg-core/src/authorization/`、`crates/rg-core/src/auth/`、`crates/rg-db/src/entities/`。
+
+组织授权支持显式同意、版本化收窄与撤销。派生会话仅可用于登记的 REST 操作，详见[组织授权](../p2-org-grants.md)。
 
 ## 1. 两层授权
 
