@@ -198,7 +198,9 @@ mod legacy {
         };
         if matches!(
             rest,
-            ["issues", _, "close"] | ["pulls", _, "close" | "lock"]
+            ["issues", _, "close" | "lifecycle"]
+                | ["issues", "deleted"]
+                | ["pulls", _, "close" | "lock"]
         ) {
             return false;
         }
@@ -252,6 +254,10 @@ mod legacy {
                 // Transferring an issue changes repository/number and must not
                 // be replayed from the source URL.
                 | ["repos", _, _, "issues", _, "transfer"]
+                // Lifecycle writes recheck current repository privileges,
+                // identity and version on every request.
+                | ["repos", _, _, "issues", "deleted"]
+                | ["repos", _, _, "issues", _, "lifecycle"]
                 // The binding itself is idempotent. Its reply reflects the
                 // live tag rather than an HTTP idempotency cache.
                 | ["repos", _, _, "releases", "assets", _, "provenance"]
