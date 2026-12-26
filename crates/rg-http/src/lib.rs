@@ -750,6 +750,49 @@ fn build_routes(
         .route("/users/me/work-items", get(api::dashboard::work_items))
         .route("/users/me/milestones", get(api::dashboard::my_milestones))
         .route("/users/me/repositories", get(api::dashboard::my_repositories))
+        .route(
+            "/projects/capabilities/organization",
+            get(api::project_organizations::capabilities),
+        )
+        .route("/projects/{id}/roles", get(api::project_organizations::list_roles))
+        .route(
+            "/projects/{id}/roles/{member}",
+            put(api::project_organizations::put_role).delete(api::project_organizations::delete_role),
+        )
+        .route(
+            "/projects/links/{kind}/{object_id}",
+            get(api::project_organizations::object_links),
+        )
+        .route(
+            "/projects/{id}/fields",
+            get(api::project_planning::list_fields).post(api::project_planning::create_field),
+        )
+        .route(
+            "/projects/{id}/fields/{key}",
+            patch(api::project_planning::edit_field).delete(api::project_planning::remove_field),
+        )
+        .route(
+            "/projects/{id}/iterations",
+            get(api::project_planning::list_iterations).post(api::project_planning::create_iteration),
+        )
+        .route(
+            "/projects/{id}/iterations/{iteration_id}",
+            patch(api::project_planning::edit_iteration).delete(api::project_planning::remove_iteration),
+        )
+        .route(
+            "/projects/{id}/items/{item_id}/planning",
+            patch(api::project_planning::update_planning),
+        )
+        .route(
+            "/projects/{id}/drafts",
+            get(api::project_drafts::list_drafts).post(api::project_drafts::create_draft),
+        )
+        .route(
+            "/projects/{id}/drafts/{draft_id}",
+            get(api::project_drafts::get_draft).patch(api::project_drafts::update_draft),
+        )
+        .route("/projects/{id}/drafts/{draft_id}/convert", post(api::project_drafts::convert_draft))
+        .route("/projects/copy", post(api::project_drafts::copy_structure))
         // Personal cross-repository projects
         .route(
             "/projects",
@@ -1567,6 +1610,7 @@ fn build_routes(
         )
         .route("/ci/oidc/jwks", get(api::ci_oidc::jwks))
         .route("/ci/oidc/token", get(api::ci_oidc::token))
+        .route("/ci/provenance/artifacts", post(api::build_provenance::upload))
         .route(
             "/repos/{owner}/{name}/actions/retention",
             get(api::ci_retention::get_policy).put(api::ci_retention::update_policy),
@@ -1574,6 +1618,34 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/actions/retention/expired",
             get(api::ci_retention::preview_expired).delete(api::ci_retention::cleanup),
+        )
+        .route(
+            "/orgs/{name}/actions/secrets",
+            get(api::ci_scopes::list_org_secrets),
+        )
+        .route(
+            "/orgs/{name}/actions/secrets/{secret_name}",
+            axum::routing::put(api::ci_scopes::put_org_secret).delete(api::ci_scopes::delete_org_secret),
+        )
+        .route(
+            "/orgs/{name}/actions/variables",
+            get(api::ci_scopes::list_org_variables),
+        )
+        .route(
+            "/orgs/{name}/actions/variables/{variable_name}",
+            get(api::ci_scopes::get_org_variable).put(api::ci_scopes::put_org_variable).delete(api::ci_scopes::delete_org_variable),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/environments/by-name/{environment}/secrets",
+            get(api::ci_scopes::list_environment_secrets),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/environments/by-name/{environment}/secrets/{secret_name}",
+            axum::routing::put(api::ci_scopes::put_environment_secret).delete(api::ci_scopes::delete_environment_secret),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/configuration/effective",
+            get(api::ci_scopes::effective),
         )
         .route(
             "/repos/{owner}/{name}/actions/secrets",
@@ -1840,6 +1912,15 @@ fn build_routes(
             get(api::repos::get_combined_status),
         )
         // Organizations
+        .route("/org-grants/capabilities", get(api::org_grants::capabilities))
+        .route("/orgs/{name}/grants", get(api::org_grants::list))
+        .route("/orgs/{name}/grants/requests", post(api::org_grants::start))
+        .route("/orgs/{name}/grants/requests/{request_id}", get(api::org_grants::get_request))
+        .route("/orgs/{name}/grants/requests/{request_id}/decision", post(api::org_grants::decide))
+        .route("/orgs/{name}/grants/{id}", get(api::org_grants::view).patch(api::org_grants::narrow))
+        .route("/orgs/{name}/grants/{id}/revoke", post(api::org_grants::revoke))
+        .route("/orgs/{name}/grants/{id}/sessions", post(api::org_grants::exchange))
+        .route("/orgs/{name}/grants/repositories", get(api::org_grants::repositories))
         .route(
             "/orgs",
             get(api::orgs::list_orgs).post(api::orgs::create_org),
@@ -2015,6 +2096,18 @@ fn build_routes(
             get(api::releases::get_tag_source),
         )
         // Release Assets
+        .route(
+            "/repos/{owner}/{name}/build-provenance",
+            get(api::build_provenance::capability),
+        )
+        .route(
+            "/repos/{owner}/{name}/artifacts/{artifact_id}/provenance",
+            get(api::build_provenance::get_artifact),
+        )
+        .route(
+            "/repos/{owner}/{name}/releases/assets/{asset_id}/provenance",
+            get(api::build_provenance::get_asset).put(api::build_provenance::bind_asset),
+        )
         .route(
             "/repos/{owner}/{name}/releases/{release_id}/assets",
             get(api::releases::list_assets).post(api::releases::upload_asset).put(api::releases::replace_asset),
@@ -2714,6 +2807,12 @@ async fn pat_auth_middleware(
     // The token id header is ours alone: drop whatever the client sent, then set
     // it only when this request is made with a personal access token.
     req.headers_mut().remove(api::audit::ACCESS_TOKEN_ID_HEADER);
+    match api::org_grants::authenticate(&state, &mut req).await {
+        Ok(true) => return next.run(req).await,
+        Ok(false) => {}
+        Err(error) => return error.into_response(),
+    }
+
     let required_scope = required_pat_scope(req.method(), req.uri().path());
     match pat_to_bearer_jwt(
         &state,

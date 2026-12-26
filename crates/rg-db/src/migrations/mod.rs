@@ -150,6 +150,12 @@ pub mod m20261225_120001_issue_pr_actions;
 pub mod m20261225_130000_project_item_archive;
 pub mod m20261225_180001_create_ci_cache_refs;
 pub mod m20261225_190001_repo_event_retention_generation;
+pub mod m20261226_120001_organization_projects;
+pub mod m20261226_120002_project_planning;
+pub mod m20261226_120003_project_drafts;
+pub mod m20261226_130001_create_ci_scopes;
+pub mod m20261226_140001_create_organization_grants;
+pub mod m20261226_150001_build_provenance;
 
 use sea_orm_migration::prelude::*;
 
@@ -293,6 +299,12 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_130000_project_item_archive::Migration),
             Box::new(m20261225_180001_create_ci_cache_refs::Migration),
             Box::new(m20261225_190001_repo_event_retention_generation::Migration),
+            Box::new(m20261226_120001_organization_projects::Migration),
+            Box::new(m20261226_120002_project_planning::Migration),
+            Box::new(m20261226_120003_project_drafts::Migration),
+            Box::new(m20261226_130001_create_ci_scopes::Migration),
+            Box::new(m20261226_140001_create_organization_grants::Migration),
+            Box::new(m20261226_150001_build_provenance::Migration),
         ]
     }
 }

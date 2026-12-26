@@ -30,6 +30,8 @@ pub struct CiJobClaims {
     pub repo_id: i64,
     pub pipeline_id: i64,
     pub job_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<i64>,
     /// Space-separated scope list.
     pub scope: String,
     /// Issuer: "ironforge-ci"
@@ -87,6 +89,26 @@ pub fn generate_ci_job_token_with_ttl(
     secret: &str,
     ttl_seconds: i64,
 ) -> CoreResult<String> {
+    generate_ci_execution_token(
+        repo_id,
+        pipeline_id,
+        job_id,
+        scopes,
+        secret,
+        ttl_seconds,
+        None,
+    )
+}
+
+pub fn generate_ci_execution_token(
+    repo_id: i64,
+    pipeline_id: i64,
+    job_id: i64,
+    scopes: &str,
+    secret: &str,
+    ttl_seconds: i64,
+    attempt: Option<i64>,
+) -> CoreResult<String> {
     let now = Utc::now();
     let exp = now + Duration::seconds(ttl_seconds.clamp(60, 86_700));
     let claims = CiJobClaims {
@@ -94,6 +116,7 @@ pub fn generate_ci_job_token_with_ttl(
         repo_id,
         pipeline_id,
         job_id,
+        attempt,
         scope: scopes.to_string(),
         iss: "ironforge-ci".to_string(),
         iat: now.timestamp(),
@@ -180,6 +203,7 @@ mod tests {
             repo_id: 1,
             pipeline_id: 1,
             job_id: 1,
+            attempt: None,
             scope: "repo:read".into(),
             iss: "ironforge-ci".into(),
             iat: now.timestamp(),

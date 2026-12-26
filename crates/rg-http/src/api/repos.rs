@@ -10,7 +10,7 @@ use axum::{
     extract::{Path, Query, State},
     http::{header, HeaderMap, StatusCode},
     response::IntoResponse,
-    Json,
+    Extension, Json,
 };
 use serde::Deserialize;
 use utoipa::ToSchema;
@@ -142,6 +142,8 @@ pub struct RepoResponse {
     pub supports_release_latest: Option<bool>,
     /// Old issue URLs remain reserved and project links follow a transfer.
     pub supports_issue_transfer_identity: Option<bool>,
+    /// Scoped CI configuration and effective source discovery are available.
+    pub supports_ci_scopes: Option<bool>,
     /// Branch deletion enforces expected SHA, protection and open PR checks.
     pub supports_guarded_branch_delete: Option<bool>,
     /// Branch deletion can be pinned to a stable repository ID.
@@ -486,10 +488,14 @@ pub async fn list_repos(
 pub async fn get_repo(
     State(state): State<AppState>,
     headers: HeaderMap,
+    grant: Option<Extension<super::org_grants::GrantAccess>>,
     Path((owner, name)): Path<(String, String)>,
 ) -> impl IntoResponse {
     match require_read(&state, &headers, &owner, &name).await {
         Ok(repo) => {
+            if let Err(error) = super::org_grants::ensure_repository(grant.as_deref(), &repo) {
+                return error.into_response();
+            }
             let actor = super::auth::extract_user_id(&headers, &state.jwt_secret);
             let can_write = rg_core::repo::service::can_write_repo(&state.db, &repo, actor)
                 .await
@@ -498,11 +504,13 @@ pub async fn get_repo(
                     false
                 });
             let mut response = repo_with_settings_version(&repo);
-            response["viewer_can_write"] = serde_json::json!(can_write);
+            response["viewer_can_write"] =
+                serde_json::json!(can_write && grant.is_none_or(|g| g.can_write));
             response["supports_org_fork"] = serde_json::json!(true);
             response["supports_issue_relation_writes"] = serde_json::json!(true);
             response["supports_release_latest"] = serde_json::json!(true);
             response["supports_issue_transfer_identity"] = serde_json::json!(true);
+            response["supports_ci_scopes"] = serde_json::json!(true);
             response["supports_guarded_branch_delete"] = serde_json::json!(true);
             response["supports_branch_delete_repo_id"] = serde_json::json!(true);
             (

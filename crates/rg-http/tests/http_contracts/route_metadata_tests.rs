@@ -53,6 +53,26 @@ mod legacy {
         if path == "/users/me/credential" {
             return None;
         }
+        // Grant operations authenticate and enforce their ceilings in their
+        // handlers, including when a repository-limited PAT is the caller.
+        // Only the registered shapes have this behavior.
+        let segments: Vec<_> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+        let safe_segments = segments
+            .iter()
+            .all(|part| !matches!(*part, "" | "." | ".."));
+        if safe_segments
+            && matches!(
+                segments.as_slice(),
+                ["org-grants", "capabilities"]
+                    | ["orgs", _, "grants"]
+                    | ["orgs", _, "grants", _]
+                    | ["orgs", _, "grants", "requests", _]
+                    | ["orgs", _, "grants", "requests", _, "decision"]
+                    | ["orgs", _, "grants", _, "revoke" | "sessions"]
+            )
+        {
+            return None;
+        }
         if path.starts_with("/admin") || path == "/runners/register" {
             return Some("admin");
         }
@@ -149,8 +169,8 @@ mod legacy {
         {
             return false;
         }
-        // Personal project writes move no ref; the handler applies the
-        // token's repository allow-list item by item.
+        // Project routes move no ref. Source items use the current repository
+        // allow-list, and organization metadata has its own handler checks.
         if matches!(
             segments.as_slice(),
             ["projects"]
@@ -159,6 +179,17 @@ mod legacy {
                 | ["projects", _, "reopen"]
                 | ["projects", _, "items"]
                 | ["projects", _, "items", _]
+                | ["projects", "capabilities", "organization"]
+                | ["projects", "links", _, _]
+                | ["projects", _, "roles" | "fields" | "iterations" | "drafts"]
+                | [
+                    "projects",
+                    _,
+                    "roles" | "fields" | "iterations" | "drafts",
+                    _
+                ]
+                | ["projects", _, "items", _, "planning"]
+                | ["projects", _, "drafts", _, "convert"]
         ) {
             return true;
         }
@@ -221,6 +252,9 @@ mod legacy {
                 // Transferring an issue changes repository/number and must not
                 // be replayed from the source URL.
                 | ["repos", _, _, "issues", _, "transfer"]
+                // The binding itself is idempotent. Its reply reflects the
+                // live tag rather than an HTTP idempotency cache.
+                | ["repos", _, _, "releases", "assets", _, "provenance"]
         ) {
             return false;
         }

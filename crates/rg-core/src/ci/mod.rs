@@ -1,6 +1,7 @@
 //! CI/CD business logic and utilities.
 
 pub mod log_write_queue;
+pub mod scopes;
 pub mod workflow;
 pub mod workflow_inputs;
 

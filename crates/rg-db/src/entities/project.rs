@@ -8,8 +8,10 @@ use serde::{Deserialize, Serialize};
 pub struct Model {
     #[sea_orm(primary_key)]
     pub id: i64,
-    /// The single account that owns this personal project.
+    /// The personal owner or the owning organization’s owner account.
     pub owner_id: i64,
+    /// Null for personal projects. Organization ownership is immutable.
+    pub organization_id: Option<i64>,
     pub name: String,
     pub description: Option<String>,
     /// `open` or `closed`. A closed project refuses item writes.

@@ -1,11 +1,14 @@
-//! Personal cross-repository projects.
+//! Cross-repository projects.
 //!
 //! A project is owned by one account and holds items that point at issues and
 //! pull requests in any repository on the instance. See
 //! `docs/design/projects.md` for the model, authorization boundary and the
 //! visibility rules; [`service`] implements them.
 
+pub mod access;
+pub mod drafts;
 mod filters;
+pub mod planning;
 pub mod service;
 
 use serde::{Deserialize, Serialize};
@@ -117,6 +120,7 @@ pub struct VisibleItem {
 /// over every visible item, independent of these filters.
 #[derive(Debug, Clone, Default)]
 pub struct ItemFilter {
+    pub search: Option<String>,
     pub status: Option<String>,
     pub object_type: Option<String>,
     /// Current `owner/name` of a source repository.

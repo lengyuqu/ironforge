@@ -75,6 +75,7 @@ struct OrgResponse {
 
 #[derive(Serialize)]
 struct OrgDetails {
+    supports_ci_scopes: bool,
     #[serde(flatten)]
     org: OrgResponse,
     can_edit: bool,
@@ -251,6 +252,7 @@ pub async fn get_org(
                 None => false,
             };
             Json(OrgDetails {
+                supports_ci_scopes: true,
                 org: org_to_response(&org),
                 can_edit,
                 can_delete: actor_id == Some(org.owner_id),

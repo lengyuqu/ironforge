@@ -204,16 +204,11 @@ pub async fn delete(
         Ok(_) => return AppError::not_found("environment not found").into_response(),
         Err(error) => return AppError::internal(error).into_response(),
     }
-    match rg_db::ops::ci_environment_ops::has_jobs(&state.db, id).await {
-        Ok(true) => {
-            return AppError::conflict("environment is referenced by pipeline history")
-                .into_response()
-        }
-        Ok(false) => {}
-        Err(error) => return AppError::internal(error).into_response(),
-    }
     match rg_db::ops::ci_environment_ops::delete(&state.db, id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) if error.is::<rg_db::ops::ci_environment_ops::InUse>() => {
+            AppError::conflict("environment is referenced by pipeline history").into_response()
+        }
         Err(error) => AppError::internal(error).into_response(),
     }
 }
@@ -309,10 +304,13 @@ pub async fn approve(
         Ok(false) => return AppError::conflict("user already approved this job").into_response(),
         Err(error) => return AppError::internal(error).into_response(),
     }
-    let approvals = match rg_db::ops::ci_environment_ops::count_approvals(&state.db, job_id).await {
-        Ok(count) => count,
-        Err(error) => return AppError::internal(error).into_response(),
-    };
+    let approvals =
+        match rg_core::ci::scopes::current_approval_count(&state.db, &repo, job_id, &environment)
+            .await
+        {
+            Ok(count) => count,
+            Err(error) => return AppError::internal(error).into_response(),
+        };
     let mut released = false;
     if approvals >= environment.required_approvals as u64 {
         released =

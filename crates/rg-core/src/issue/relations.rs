@@ -41,7 +41,7 @@ pub enum Change {
 // Lock one graph per repository, not just the two endpoints. Concurrent
 // disjoint edges could otherwise complete a longer cycle. On SQLite take
 // the writer lock before the first read, without changing any row.
-pub(super) async fn lock_repository(tx: &DatabaseTransaction, repo: i64) -> CoreResult<()> {
+pub(crate) async fn lock_repository(tx: &DatabaseTransaction, repo: i64) -> CoreResult<()> {
     let mut query = repository::Entity::find_by_id(repo)
         .filter(repository::Column::DeletedAt.is_null())
         .select_only()

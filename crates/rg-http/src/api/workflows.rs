@@ -472,7 +472,7 @@ fn decode_workflow_id(raw: &str) -> String {
 }
 
 /// Resolve a repository's bare git directory, or fail with the reason.
-async fn repo_storage_path(
+pub(crate) async fn repo_storage_path(
     state: &AppState,
     repo: &rg_db::entities::repository::Model,
     owner: &str,

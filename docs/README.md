@@ -20,6 +20,7 @@
 | [design/agent-principals.md](design/agent-principals.md) | Agent 账号、owner 上限、令牌、审计、通知、提交身份 |
 | [design/authorization.md](design/authorization.md) | 仓库三档权限、PAT 阶梯、路由元数据、审批原语、LDAP 组同步、Unit 级权限决策 |
 | [design/ci.md](design/ci.md) | CI 配置、Runner、第三方 Action 边界、Secret、密钥扫描、配额 |
+| [CI configuration scopes](p2-ci-scopes.md) | Organization and environment configuration, dispatch and recovery |
 | [design/adr-0001-third-party-actions.md](design/adr-0001-third-party-actions.md) | ADR：第三方 Action 执行与安全边界（Accepted） |
 | [design/data.md](design/data.md) | 数据库后端、BlobStorage、附件、Markdown 模板、备份边界 |
 | [design/issue-relations.md](design/issue-relations.md) | 父子 Issue 与阻塞依赖、权限、并发防环及迁移 |
@@ -36,6 +37,8 @@
 | [operations.md](operations.md) | 支持边界、失效矩阵、备份恢复、单实例升级、多实例阻塞项 |
 | [releasing.md](releasing.md) | 发布流程：版本、文档同步、检查门禁、双端推送 |
 | [p2-auth-refresh.md](p2-auth-refresh.md) | P2 C：凭据元数据自省、组织访问诊断与后续组织授权协议设计 |
+| [p2-org-grants.md](p2-org-grants.md) | P2 C：组织授权、用户同意、收窄与撤销 |
+| [p2-build-provenance.md](p2-build-provenance.md) | CI 制品来源、Release 关联、签发密钥和恢复 |
 
 ## Agent 接入
 

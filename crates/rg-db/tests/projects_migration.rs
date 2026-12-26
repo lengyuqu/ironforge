@@ -19,6 +19,7 @@ use rg_db::sea_orm::{
     ActiveValue::Set, ColumnTrait, ConnectionTrait, DatabaseBackend, EntityTrait, QueryFilter,
     Statement,
 };
+use sea_orm::QuerySelect;
 use sea_orm_migration::MigratorTrait;
 
 const MIGRATION: &str = "m20261224_120001_create_projects";
@@ -203,25 +204,24 @@ async fn projects_migration_round_trip_and_delete_semantics() {
 
     // 3. Use the new tables: create a project and an item.
     let now = Utc::now();
-    let project = project_ops::create_project(
-        &db,
-        project::ActiveModel {
-            owner_id: Set(user_id),
-            name: Set("migration-project".into()),
-            description: Set(None),
-            state: Set("open".into()),
-            version: Set(1),
-            created_at: Set(now),
-            updated_at: Set(now),
-            ..Default::default()
-        },
-    )
+    let project_id = project::Entity::insert(project::ActiveModel {
+        owner_id: Set(user_id),
+        name: Set("migration-project".into()),
+        description: Set(None),
+        state: Set("open".into()),
+        version: Set(1),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    })
+    .exec(&db)
     .await
-    .unwrap();
+    .unwrap()
+    .last_insert_id;
     // This step exercises the historical schema before later columns exist;
     // do not use a current model's returning query until all upgrades run.
     project_item::Entity::insert(project_item::ActiveModel {
-        project_id: Set(project.id),
+        project_id: Set(project_id),
         source_repo_id: Set(repo_id),
         object_type: Set("issue".into()),
         object_id: Set(42),
@@ -242,11 +242,14 @@ async fn projects_migration_round_trip_and_delete_semantics() {
     let db = rg_db::connect_with_pool(&url, 20, 60, 4)
         .await
         .expect("reconnect");
-    let project = project_ops::find_project_by_id(&db, project.id)
+    let project_name = project::Entity::find_by_id(project_id)
+        .select_only()
+        .column(project::Column::Name)
+        .into_tuple::<String>()
+        .one(&db)
         .await
-        .unwrap()
-        .expect("project persisted across restart");
-    assert_eq!(project.name, "migration-project");
+        .unwrap();
+    assert_eq!(project_name.as_deref(), Some("migration-project"));
     // Exercise the schema through the archive marker. Later cache and
     // retention migrations are intentionally forward-only.
     let archive_name = "m20261225_130000_project_item_archive";
@@ -259,7 +262,7 @@ async fn projects_migration_round_trip_and_delete_semantics() {
         .await
         .expect("upgrade through archive");
     assert_eq!(applied_names(&db).await.last().unwrap(), archive_name);
-    let items = project_ops::list_items_by_project(&db, project.id)
+    let items = project_ops::list_items_by_project(&db, project_id)
         .await
         .unwrap();
     assert_eq!(items.len(), 1);
@@ -305,7 +308,7 @@ async fn projects_migration_round_trip_and_delete_semantics() {
     let duplicate = project_ops::create_item(
         &db,
         project_item::ActiveModel {
-            project_id: Set(project.id),
+            project_id: Set(project_id),
             source_repo_id: Set(repo_id),
             object_type: Set("issue".into()),
             object_id: Set(42),
@@ -328,7 +331,7 @@ async fn projects_migration_round_trip_and_delete_semantics() {
     let repo_item = project_ops::create_item(
         &db,
         project_item::ActiveModel {
-            project_id: Set(project.id),
+            project_id: Set(project_id),
             source_repo_id: Set(repo_id),
             object_type: Set("pr".into()),
             object_id: Set(7),
@@ -355,7 +358,7 @@ async fn projects_migration_round_trip_and_delete_semantics() {
         "repository delete cascades its project items"
     );
     assert_eq!(
-        project_ops::list_items_by_project(&db, project.id)
+        project_ops::list_items_by_project(&db, project_id)
             .await
             .unwrap()
             .len(),
@@ -367,7 +370,7 @@ async fn projects_migration_round_trip_and_delete_semantics() {
     let item2 = project_ops::create_item(
         &db,
         project_item::ActiveModel {
-            project_id: Set(project.id),
+            project_id: Set(project_id),
             source_repo_id: Set(repo2),
             object_type: Set("issue".into()),
             object_id: Set(99),
@@ -386,7 +389,11 @@ async fn projects_migration_round_trip_and_delete_semantics() {
         .exec(&db)
         .await
         .expect("account delete must not be blocked");
-    assert!(project_ops::find_project_by_id(&db, project.id)
+    assert!(project::Entity::find_by_id(project_id)
+        .select_only()
+        .column(project::Column::Id)
+        .into_tuple::<i64>()
+        .one(&db)
         .await
         .unwrap()
         .is_none());

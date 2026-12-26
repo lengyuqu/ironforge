@@ -138,15 +138,39 @@ pub async fn update_org<C: ConnectionTrait>(
     active.update(db).await.context("db: update org")
 }
 
-/// Delete an organization.
-pub async fn delete_org<C: ConnectionTrait>(db: &C, id: i64) -> Result<()> {
-    let model = organization::Entity::find_by_id(id)
-        .one(db)
-        .await
-        .context("db: find org for delete")?
-        .ok_or_else(|| anyhow::anyhow!("org {} not found", id))?;
+/// Lock an organization before creating or deleting organization-owned data.
+pub async fn lock_org(tx: &DatabaseTransaction, id: i64) -> Result<Option<organization::Model>> {
+    use sea_orm::sea_query::Expr;
 
-    model.delete(db).await.context("db: delete org")?;
+    organization::Entity::update_many()
+        .col_expr(
+            organization::Column::Id,
+            Expr::col(organization::Column::Id),
+        )
+        .filter(organization::Column::Id.eq(id))
+        .exec(tx)
+        .await
+        .context("db: lock organization")?;
+    get_org(tx, id).await
+}
+
+/// Delete an organization and its projects in one transaction.
+pub async fn delete_org(db: &DatabaseConnection, id: i64) -> Result<()> {
+    use crate::entities::project;
+
+    let tx = db.begin().await.context("db: begin delete organization")?;
+    let model = lock_org(&tx, id)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("org {} not found", id))?;
+    project::Entity::delete_many()
+        .filter(project::Column::OrganizationId.eq(id))
+        .exec(&tx)
+        .await
+        .context("db: delete organization projects")?;
+    model.delete(&tx).await.context("db: delete org")?;
+    tx.commit()
+        .await
+        .context("db: commit delete organization")?;
     Ok(())
 }
 
