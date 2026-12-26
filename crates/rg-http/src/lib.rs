@@ -783,6 +783,16 @@ fn build_routes(
             "/projects/{id}/items/{item_id}/planning",
             patch(api::project_planning::update_planning),
         )
+        .route(
+            "/projects/{id}/drafts",
+            get(api::project_drafts::list_drafts).post(api::project_drafts::create_draft),
+        )
+        .route(
+            "/projects/{id}/drafts/{draft_id}",
+            get(api::project_drafts::get_draft).patch(api::project_drafts::update_draft),
+        )
+        .route("/projects/{id}/drafts/{draft_id}/convert", post(api::project_drafts::convert_draft))
+        .route("/projects/copy", post(api::project_drafts::copy_structure))
         // Personal cross-repository projects
         .route(
             "/projects",

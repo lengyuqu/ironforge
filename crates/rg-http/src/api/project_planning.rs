@@ -111,7 +111,7 @@ pub struct UpdateItemPlanning {
     pub expected_version: i64,
 }
 
-fn nullable_id<'de, D: serde::Deserializer<'de>>(
+pub(super) fn nullable_id<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Option<Option<i64>>, D::Error> {
     Option::<i64>::deserialize(deserializer).map(Some)

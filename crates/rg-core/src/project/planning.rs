@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{NaiveDate, Utc};
 use rg_db::entities::{
-    project, project_field as field, project_item, project_item_planning as item,
-    project_iteration as iteration,
+    project, project_draft as draft, project_field as field, project_item,
+    project_item_planning as item, project_iteration as iteration,
 };
 use rg_db::ops::project_ops;
 use sea_orm::sea_query::{Expr, ExprTrait};
@@ -290,6 +290,24 @@ pub async fn remove_field(
             bump_item(&tx, id).await?;
         }
     }
+    let drafts = draft::Entity::find()
+        .filter(draft::Column::ProjectId.eq(project_id))
+        .all(&tx)
+        .await?;
+    for mut row in drafts {
+        if row
+            .field_values
+            .as_object_mut()
+            .is_some_and(|values| values.remove(key).is_some())
+        {
+            let version = row.version + 1;
+            let mut update: draft::ActiveModel = row.clone().into();
+            update.field_values = Set(row.field_values);
+            update.version = Set(version);
+            update.updated_at = Set(Utc::now());
+            update.update(&tx).await?;
+        }
+    }
     access::touch_project(&tx, &project).await?;
     tx.commit().await?;
     Ok(())
@@ -401,6 +419,17 @@ pub async fn remove_iteration(
         .filter(item::Column::IterationId.eq(id))
         .filter(item::Column::ProjectId.eq(project_id))
         .all(&tx)
+        .await?;
+    draft::Entity::update_many()
+        .filter(draft::Column::ProjectId.eq(project_id))
+        .filter(draft::Column::IterationId.eq(id))
+        .col_expr(draft::Column::IterationId, Expr::value(Option::<i64>::None))
+        .col_expr(
+            draft::Column::Version,
+            Expr::col(draft::Column::Version).add(1),
+        )
+        .col_expr(draft::Column::UpdatedAt, Expr::value(Utc::now()))
+        .exec(&tx)
         .await?;
     let result = iteration::Entity::delete_by_id(id)
         .filter(iteration::Column::ProjectId.eq(project_id))
@@ -544,4 +573,52 @@ pub async fn update_item(
             .ok_or_else(|| missing("project item not found"))?;
     tx.commit().await?;
     Ok((entry, planning))
+}
+
+/// Copy definitions with a stable source namespace and a new, independently authorized owner.
+pub async fn copy_structure(
+    db: &DatabaseConnection,
+    dest: Actor<'_>,
+    source_project_id: i64,
+    source_organization_id: Option<i64>,
+    name: &str,
+    description: Option<&str>,
+) -> ProjectResult<project::Model> {
+    if dest.allow_repos.is_some() {
+        return Err(ProjectError::Forbidden(
+            "copying project definitions requires an unrestricted credential".into(),
+        ));
+    }
+    let source = Actor {
+        organization_id: source_organization_id,
+        ..dest
+    };
+    access::get(db, source, source_project_id, Role::Viewer).await?;
+    let tx = access::begin(db).await?;
+    let project = service::create_in_transaction(&tx, dest, name, description).await?;
+    access::lock(&tx, source, source_project_id, Role::Viewer).await?;
+    for row in fields_in(&tx, source_project_id).await? {
+        field::ActiveModel {
+            project_id: Set(project.id),
+            key: Set(row.key),
+            name: Set(row.name),
+            kind: Set(row.kind),
+            options: Set(row.options),
+        }
+        .insert(&tx)
+        .await?;
+    }
+    for row in iterations_in(&tx, source_project_id).await? {
+        iteration::ActiveModel {
+            project_id: Set(project.id),
+            name: Set(row.name),
+            start_date: Set(row.start_date),
+            end_date: Set(row.end_date),
+            ..Default::default()
+        }
+        .insert(&tx)
+        .await?;
+    }
+    tx.commit().await?;
+    Ok(project)
 }

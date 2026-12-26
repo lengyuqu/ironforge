@@ -91,6 +91,7 @@ pub mod pr_event;
 pub mod pr_review;
 pub mod pr_reviewer_request;
 pub mod project;
+pub mod project_draft;
 pub mod project_field;
 pub mod project_item;
 pub mod project_item_planning;

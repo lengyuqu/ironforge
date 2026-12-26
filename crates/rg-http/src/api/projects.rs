@@ -116,6 +116,7 @@ pub struct UpdateProjectItemRequest {
 #[derive(Debug, Deserialize)]
 pub struct ListProjectsQuery {
     pub organization_id: Option<i64>,
+    pub search: Option<String>,
     /// `open`, `closed` or `all` (default)
     #[serde(default)]
     pub state: Option<String>,
@@ -126,6 +127,7 @@ pub struct ListProjectsQuery {
 #[derive(Debug, Deserialize)]
 pub struct ListProjectItemsQuery {
     pub organization_id: Option<i64>,
+    pub search: Option<String>,
     /// `todo`, `in_progress` or `done`
     #[serde(default)]
     pub status: Option<String>,
@@ -387,6 +389,16 @@ async fn item_response(
     Ok(item_with_planning(entry, metadata))
 }
 
+fn search_term(raw: Option<&str>) -> Result<Option<&str>, AppError> {
+    let term = raw.map(str::trim);
+    if term.is_some_and(|term| term.is_empty() || term.chars().count() > 200) {
+        return Err(AppError::bad_request(
+            "search must contain 1 to 200 characters",
+        ));
+    }
+    Ok(term)
+}
+
 pub(super) fn split_repo(repo: &str) -> Result<(String, String), AppError> {
     let Some((owner, name)) = repo.split_once('/') else {
         return Err(AppError::bad_request(
@@ -447,6 +459,7 @@ pub async fn create_project(
     params(
         ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("state" = Option<String>, Query, description = "open (default all), closed or all"),
+        ("search" = Option<String>, Query, description = "Match visible project names and descriptions"),
         ("page" = Option<u64>, Query, description = "Page number (1-based, default 1)"),
         ("per_page" = Option<u64>, Query, description = "Items per page (default 20, max 100)"),
     ),
@@ -469,6 +482,7 @@ pub async fn list_projects(
         &state.db,
         caller.actor(query.organization_id),
         state_filter,
+        search_term(query.search.as_deref())?,
         (pagination.page - 1).saturating_mul(pagination.per_page),
         pagination.per_page,
     )
@@ -631,6 +645,7 @@ pub async fn reopen_project(
     path = "/projects/{id}/items",
     tag = "Projects",
     params(
+        ("search" = Option<String>, Query, description = "Match titles, notes and field values of visible items"),
         ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("id" = i64, Path, description = "Project id"),
         ("status" = Option<String>, Query, description = "todo, in_progress or done"),
@@ -660,6 +675,7 @@ pub async fn list_project_items(
     let caller = caller(&state, &headers).await?;
     let pagination = query.pagination.clamp();
     let filter = rg_core::project::ItemFilter {
+        search: search_term(query.search.as_deref())?.map(str::to_owned),
         status: match query.status.as_deref() {
             None | Some("") | Some("all") => None,
             Some(raw) => Some(rg_core::project::service::normalize_status(raw).ok_or_else(

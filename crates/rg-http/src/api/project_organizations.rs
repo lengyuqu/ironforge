@@ -22,6 +22,9 @@ pub struct CapabilitiesQuery {
 pub struct ProjectCapabilities {
     pub organization_projects: bool,
     pub project_planning: bool,
+    pub project_search: bool,
+    pub project_drafts: bool,
+    pub project_structure_copy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organization_id: Option<i64>,
 }
@@ -60,6 +63,9 @@ pub async fn capabilities(
     Ok(Json(ProjectCapabilities {
         organization_projects: true,
         project_planning: true,
+        project_search: true,
+        project_drafts: true,
+        project_structure_copy: true,
         organization_id,
     }))
 }

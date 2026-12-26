@@ -6,6 +6,7 @@
 //! visibility rules; [`service`] implements them.
 
 pub mod access;
+pub mod drafts;
 mod filters;
 pub mod planning;
 pub mod service;
@@ -119,6 +120,7 @@ pub struct VisibleItem {
 /// over every visible item, independent of these filters.
 #[derive(Debug, Clone, Default)]
 pub struct ItemFilter {
+    pub search: Option<String>,
     pub status: Option<String>,
     pub object_type: Option<String>,
     /// Current `owner/name` of a source repository.

@@ -309,6 +309,10 @@ async fn collect_visible_items(
     Ok(visible)
 }
 
+fn contains_folded(text: &str, lowercase_needle: &str) -> bool {
+    text.to_lowercase().contains(lowercase_needle)
+}
+
 fn count_statuses(items: &[VisibleItem]) -> StatusCounts {
     let mut counts = StatusCounts::default();
     for entry in items {
@@ -374,6 +378,7 @@ pub async fn list_projects(
     db: &DatabaseConnection,
     actor: Actor<'_>,
     state: Option<&str>,
+    search: Option<&str>,
     offset: u64,
     limit: u64,
 ) -> ProjectResult<(Vec<Project>, u64)> {
@@ -382,9 +387,18 @@ pub async fn list_projects(
     }
     let candidates =
         project_ops::list_projects_by_owner(db, actor.id, actor.organization_id, state).await?;
+    let term = search.map(str::to_lowercase);
     let mut all = Vec::new();
     for project in candidates {
-        if access::role_for(db, actor, &project).await?.is_some() {
+        if access::role_for(db, actor, &project).await?.is_some()
+            && term.as_ref().is_none_or(|term| {
+                contains_folded(&project.name, term)
+                    || project
+                        .description
+                        .as_deref()
+                        .is_some_and(|text| contains_folded(text, term))
+            })
+        {
             all.push(project);
         }
     }
@@ -510,7 +524,8 @@ pub async fn list_items(
     let advanced = filter.assignee.is_some()
         || filter.label.is_some()
         || filter.object_state.is_some()
-        || filter.archived.is_some();
+        || filter.archived.is_some()
+        || filter.search.is_some();
     let assignee = match filter.assignee.as_deref() {
         None => None,
         Some("@me") => Some(actor.id),
@@ -528,6 +543,12 @@ pub async fn list_items(
             }
         },
     };
+    let search = filter.search.as_deref().map(str::to_lowercase);
+    let planning = if search.is_some() {
+        super::planning::for_visible_items(db, &basic).await?
+    } else {
+        HashMap::new()
+    };
     let mut filtered = Vec::new();
     for entry in basic {
         if filter.archived.is_some_and(|v| entry.item.archived != v)
@@ -543,6 +564,22 @@ pub async fn list_items(
                 .await?
         {
             continue;
+        }
+        if let Some(needle) = search.as_deref() {
+            let matches = contains_folded(&entry.object_title, needle)
+                || entry
+                    .item
+                    .note
+                    .as_deref()
+                    .is_some_and(|note| contains_folded(note, needle))
+                || planning.get(&entry.item.id).is_some_and(|data| {
+                    data.field_values
+                        .values()
+                        .any(|value| contains_folded(value, needle))
+                });
+            if !matches {
+                continue;
+            }
         }
         filtered.push(entry);
     }
