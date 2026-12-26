@@ -161,6 +161,7 @@ mod m20261226_170001_repository_git_size_observations;
 mod m20261227_000001_widen_pipeline_job_script;
 pub mod m20261227_110001_project_lifecycle;
 mod m20261227_210001_repository_merge_policy;
+pub mod m20261227_410001_issue_lifecycle;
 
 use sea_orm_migration::prelude::*;
 
@@ -315,6 +316,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261227_000001_widen_pipeline_job_script::Migration),
             Box::new(m20261227_110001_project_lifecycle::Migration),
             Box::new(m20261227_210001_repository_merge_policy::Migration),
+            Box::new(m20261227_410001_issue_lifecycle::Migration),
         ]
     }
 }

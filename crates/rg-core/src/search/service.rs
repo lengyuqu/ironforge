@@ -67,6 +67,8 @@ pub struct SearchResult {
     /// For issues and pull requests: the number within the repository.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub number: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub issue_type: Option<String>,
 }
 
 /// One result type's contribution: its rows and its post-visibility count.
@@ -483,6 +485,7 @@ async fn search_repos(
             repo_name: Some(title),
             state: None,
             number: None,
+            issue_type: None,
         });
     }
 
@@ -691,6 +694,13 @@ async fn search_issues(
         where_
             .push("NOT EXISTS (SELECT 1 FROM issue_labels il_none WHERE il_none.issue_id = i.id)");
     }
+    if let Some(kind) = filters.issue_type.as_deref() {
+        if kind == "none" {
+            where_.push("i.issue_type IS NULL");
+        } else {
+            where_.bind("i.issue_type = ?", Value::from(kind));
+        }
+    }
     where_.push("i.deleted_at IS NULL");
     let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
@@ -726,7 +736,7 @@ async fn search_issues(
     let sql = format!(
         r#"
         SELECT i.id, i.title, i.body as excerpt, r.name as repo_name,
-               COALESCE(o.name, u.username) as owner_name, i.state, i.number
+               COALESCE(o.name, u.username) as owner_name, i.state, i.number, i.issue_type
         {source}
         JOIN repositories r ON r.id = i.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
@@ -763,6 +773,7 @@ async fn search_issues(
             repo_name,
             state,
             number,
+            issue_type: row.try_get_by_index(7).ok(),
         });
     }
 
@@ -1006,6 +1017,7 @@ async fn search_pulls(
             repo_name,
             state,
             number,
+            issue_type: None,
         });
     }
 
@@ -1122,6 +1134,7 @@ async fn search_wiki(
             repo_name,
             state: None,
             number: None,
+            issue_type: None,
         });
     }
 

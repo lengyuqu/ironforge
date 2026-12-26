@@ -58,6 +58,7 @@ pub mod device;
 pub mod drafts;
 pub mod gitea_compat;
 pub mod imports;
+pub mod issue_lifecycle;
 pub mod issue_relations;
 pub mod issues;
 pub mod labels;

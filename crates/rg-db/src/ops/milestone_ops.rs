@@ -155,6 +155,7 @@ pub async fn count_open_by_milestone(db: &DatabaseConnection, milestone_id: i64)
     use crate::entities::issue;
     let count = issue::Entity::find()
         .filter(issue::Column::MilestoneId.eq(milestone_id))
+        .filter(issue::Column::DeletedAt.is_null())
         .filter(issue::Column::State.ne("closed"))
         .count(db)
         .await

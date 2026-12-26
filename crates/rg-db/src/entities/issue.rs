@@ -28,6 +28,9 @@ pub struct Model {
     pub updated_at: DateTimeUtc,
     pub closed_at: Option<DateTimeUtc>,
     pub deleted_at: Option<DateTimeUtc>,
+    /// bug / feature / task, or unset.
+    #[serde(default)]
+    pub issue_type: Option<String>,
     /// Pinned to the top of the repository issue list.
     pub is_pinned: bool,
     /// Locked conversations only accept comments from users with write access.

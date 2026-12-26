@@ -996,6 +996,14 @@ fn build_routes(
             get(api::issues::list_issues).post(api::issues::create_issue),
         )
         .route(
+            "/repos/{owner}/{name}/issues/deleted",
+            get(api::issue_lifecycle::list_deleted),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/lifecycle",
+            get(api::issue_lifecycle::get).put(api::issue_lifecycle::set),
+        )
+        .route(
             "/repos/{owner}/{name}/issues/{number}",
             get(api::issues::get_issue).patch(api::issues::update_issue),
         )
