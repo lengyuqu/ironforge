@@ -22,8 +22,8 @@ use rg_db::{
     ops::{artifact_ops, ci_retention_ops, pipeline_ops, release_ops},
 };
 use sea_orm::{
-    sea_query::Expr, ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseTransaction,
-    EntityTrait, QueryFilter, Set, TransactionTrait,
+    sea_query::Expr, ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend,
+    DatabaseTransaction, EntityTrait, QueryFilter, QuerySelect, Select, Set, TransactionTrait,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -177,7 +177,7 @@ pub async fn upload(
     let stored_result = async {
         lock_execution(&tx, claims.pipeline_id, claims.job_id).await?;
         let (job, attempt, source) = live_execution(&tx, &claims).await?;
-        if let Some(previous) = observation::Entity::find()
+        if let Some(previous) = observed_artifacts(&tx)
             .filter(observation::Column::TokenId.eq(&claims.jti))
             .one(&tx)
             .await?
@@ -208,7 +208,7 @@ pub async fn upload(
             )),
         )
         .await?;
-        observation::ActiveModel {
+        observation::Entity::insert(observation::ActiveModel {
             artifact_id: Set(inserted.id),
             pipeline_id: Set(claims.pipeline_id),
             attempt: Set(attempt),
@@ -217,8 +217,8 @@ pub async fn upload(
             job_started_at: Set(job.started_at.expect("live job has a start time")),
             token_id: Set(claims.jti),
             sha256: Set(sha256),
-        }
-        .insert(&tx)
+        })
+        .exec_without_returning(&tx)
         .await?;
         Ok((inserted.id, true))
     }
@@ -243,6 +243,31 @@ fn expired(artifact: &artifact::Model) -> bool {
     artifact
         .expires_at
         .is_some_and(|expires| expires <= Utc::now())
+}
+
+fn observed_artifacts(db: &impl ConnectionTrait) -> Select<observation::Entity> {
+    use observation::Column;
+    let query = observation::Entity::find();
+    if db.get_database_backend() != DatabaseBackend::MySql {
+        return query;
+    }
+    // SQLx decodes a naive job start time from MySQL DATETIME. The migration
+    // stores it as TIMESTAMP, so use the same projection as CI job queries.
+    query
+        .select_only()
+        .columns([
+            Column::ArtifactId,
+            Column::PipelineId,
+            Column::Attempt,
+            Column::WorkflowPath,
+            Column::RunnerId,
+            Column::TokenId,
+            Column::Sha256,
+        ])
+        .expr_as(
+            Expr::cust("CAST(job_started_at AS DATETIME)"),
+            "job_started_at",
+        )
 }
 
 struct Source {
@@ -304,7 +329,10 @@ async fn load_source<C: ConnectionTrait>(
         .await?
         .filter(|pipeline| pipeline.repo_id == repo_id)
         .ok_or_else(missing)?;
-    let observation = observation::Entity::find_by_id(artifact_id).one(db).await?;
+    let observation = observed_artifacts(db)
+        .filter(observation::Column::ArtifactId.eq(artifact_id))
+        .one(db)
+        .await?;
     Ok(Source {
         artifact,
         job,
