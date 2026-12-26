@@ -147,7 +147,7 @@ pub(super) async fn check_tag<C: sea_orm::ConnectionTrait>(
     actor: i64,
     name: &str,
 ) -> Result<(), AppError> {
-    let rules = rg_db::ops::protected_tag_ops::list_by_repo(db, repo_id).await?;
+    let rules = rg_db::ops::protected_tag_ops::list_by_repo_on(db, repo_id).await?;
     let full = format!("refs/tags/{name}");
     if let Some((_, reason)) = crate::tag_protection_rejected_refs(rules, Some(actor))
         .into_iter()

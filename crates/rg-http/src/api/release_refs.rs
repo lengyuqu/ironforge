@@ -111,7 +111,7 @@ impl RepoScope<'_> {
                 }
             }
         }
-        let repo = rg_core::repo::service::find_repo_by_owner_name(db, self.owner, self.name)
+        let repo = rg_core::repo::service::find_repo_by_owner_name_on(db, self.owner, self.name)
             .await?
             .ok_or_else(|| AppError::not_found("repository not found"))?;
         rg_core::repo::service::require_current_write(db, &repo, actor).await?;

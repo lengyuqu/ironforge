@@ -176,7 +176,16 @@ async fn resolve_owner(
 }
 
 /// Find a repository by owner name (user or org) and repo name.
-pub async fn find_repo_by_owner_name<C: ConnectionTrait>(
+pub async fn find_repo_by_owner_name(
+    db: &DatabaseConnection,
+    owner: &str,
+    repo_name: &str,
+) -> CoreResult<Option<rg_db::entities::repository::Model>> {
+    find_repo_by_owner_name_on(db, owner, repo_name).await
+}
+
+/// Resolve repository identity in an existing database transaction.
+pub async fn find_repo_by_owner_name_on<C: ConnectionTrait>(
     db: &C,
     owner: &str,
     repo_name: &str,
