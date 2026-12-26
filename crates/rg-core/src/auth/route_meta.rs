@@ -221,6 +221,10 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/projects/{id}/roles/{member}").open(),
     repo("/projects/links/{kind}/{object_id}").open(),
     repo("/projects/{id}").open(),
+    repo("/projects/deleted").open(),
+    repo("/projects/{id}/restore").open(),
+    repo("/projects/{id}/template").open(),
+    repo("/projects/{id}/links").open(),
     repo("/projects/{id}/fields").open(),
     repo("/projects/{id}/fields/{key}").open(),
     repo("/projects/{id}/iterations").open(),
@@ -295,6 +299,8 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/pull_request_template"),
     repo("/repos/{owner}/{name}/issues").open().idem(),
     repo("/repos/{owner}/{name}/write-receipts/{operation}/{operation_id}"),
+    repo("/repos/{owner}/{name}/issues/deleted"),
+    repo("/repos/{owner}/{name}/issues/{number}/lifecycle"),
     repo("/repos/{owner}/{name}/issues/{number}").open().idem(),
     repo("/repos/{owner}/{name}/issues/{number}/reopen")
         .open()
@@ -591,6 +597,8 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/releases/tags/{tag}").idem(),
     repo("/repos/{owner}/{name}/releases/generate-notes").idem(),
     repo("/repos/{owner}/{name}/releases/{id}").idem(),
+    repo("/repos/{owner}/{name}/releases/{id}/target").idem(),
+    repo("/repos/{owner}/{name}/releases/{id}/cleanup-tag").idem(),
     repo("/repos/{owner}/{name}/releases/{id}/pipelines"),
     repo("/repos/{owner}/{name}/releases/{id}/archive/{archive}").idem(),
     repo("/repos/{owner}/{name}/git/tags/{tag}"),

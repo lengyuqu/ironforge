@@ -57,6 +57,8 @@ pub struct ConvertDraft {
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CopyProjectStructure {
     pub source_project_id: i64,
+    #[serde(default)]
+    pub drafts: bool,
     pub source_organization_id: Option<i64>,
     pub name: String,
     pub description: Option<String>,
@@ -268,8 +270,11 @@ pub async fn copy_structure(
         caller.actor(query.organization_id),
         body.source_project_id,
         body.source_organization_id,
-        &body.name,
-        body.description.as_deref(),
+        planning::CopyOptions {
+            name: &body.name,
+            description: body.description.as_deref(),
+            drafts: body.drafts,
+        },
     )
     .await?;
     Ok((

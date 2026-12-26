@@ -51,6 +51,18 @@ pub async fn find_by_repo_and_number<C: ConnectionTrait>(
     repo_id: i64,
     number: i64,
 ) -> Result<Option<Issue>> {
+    Ok(find_coordinate(db, repo_id, number)
+        .await?
+        .filter(|row| row.deleted_at.is_none()))
+}
+
+/// Resolve only the current coordinate, including a tombstone. Historical
+/// claims protect identity and are never followed by this lookup.
+pub async fn find_coordinate<C: ConnectionTrait>(
+    db: &C,
+    repo_id: i64,
+    number: i64,
+) -> Result<Option<Issue>> {
     let owner = number_owner(db, repo_id, number).await?;
     let found = IssueEntity::find()
         .filter(issue::Column::RepoId.eq(repo_id))
@@ -69,6 +81,7 @@ pub async fn find_by_repo_and_number<C: ConnectionTrait>(
 /// Find an issue by ID.
 pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<Issue>> {
     IssueEntity::find_by_id(id)
+        .filter(issue::Column::DeletedAt.is_null())
         .one(db)
         .await
         .context("db: find issue by id")
@@ -82,6 +95,7 @@ pub async fn find_by_ids(db: &DatabaseConnection, ids: &[i64]) -> Result<Vec<Iss
     }
     IssueEntity::find()
         .filter(issue::Column::Id.is_in(ids.iter().copied()))
+        .filter(issue::Column::DeletedAt.is_null())
         .all(db)
         .await
         .context("db: find issues by ids")
@@ -108,6 +122,7 @@ pub struct IssueFilters<'a> {
     /// Filter by issue author user id.
     pub author_id: Option<i64>,
     pub keyword: Option<&'a str>,
+    pub issue_type: Option<&'a str>,
     pub sort: IssueSort,
 }
 
@@ -127,7 +142,9 @@ pub async fn list_by_repo(
     repo_id: i64,
     state: Option<&str>,
 ) -> Result<Vec<Issue>> {
-    let mut query = IssueEntity::find().filter(issue::Column::RepoId.eq(repo_id));
+    let mut query = IssueEntity::find()
+        .filter(issue::Column::RepoId.eq(repo_id))
+        .filter(issue::Column::DeletedAt.is_null());
     if let Some(s) = state {
         if !super::state_means_every_state(s) {
             query = query.filter(issue::Column::State.eq(s));
@@ -208,6 +225,13 @@ pub async fn list_by_repo_filtered(
                     .to_owned(),
             ),
         );
+    }
+    if let Some(issue_type) = filters.issue_type {
+        base = base.filter(if issue_type == "none" {
+            issue::Column::IssueType.is_null()
+        } else {
+            issue::Column::IssueType.eq(issue_type)
+        });
     }
     if let Some(author) = filters.author_id {
         base = base.filter(issue::Column::AuthorId.eq(author));
@@ -307,6 +331,10 @@ pub async fn update_if_unchanged<C: ConnectionTrait>(
         .col_expr(issue::Column::Title, Expr::value(desired.title.clone()))
         .col_expr(issue::Column::Body, Expr::value(desired.body.clone()))
         .col_expr(issue::Column::State, Expr::value(desired.state.clone()))
+        .col_expr(
+            issue::Column::IssueType,
+            Expr::value(desired.issue_type.clone()),
+        )
         .col_expr(issue::Column::Labels, Expr::value(desired.labels.clone()))
         .col_expr(issue::Column::AssigneeId, Expr::value(desired.assignee_id))
         .col_expr(
@@ -316,20 +344,14 @@ pub async fn update_if_unchanged<C: ConnectionTrait>(
         .col_expr(issue::Column::ClosedAt, Expr::value(desired.closed_at))
         .col_expr(issue::Column::UpdatedAt, Expr::value(desired.updated_at))
         .filter(issue::Column::Id.eq(desired.id))
+        .filter(issue::Column::RepoId.eq(desired.repo_id))
+        .filter(issue::Column::Number.eq(desired.number))
+        .filter(issue::Column::DeletedAt.is_null())
         .filter(issue::Column::UpdatedAt.eq(expected_updated_at))
         .exec(db)
         .await
         .context("db: update issue with version guard")?;
     Ok(result.rows_affected == 1)
-}
-
-/// Delete an issue by id.
-pub async fn delete_by_id(db: &DatabaseConnection, id: i64) -> Result<()> {
-    IssueEntity::delete_by_id(id)
-        .exec(db)
-        .await
-        .context("db: delete issue")?;
-    Ok(())
 }
 
 #[cfg(test)]
@@ -389,6 +411,7 @@ mod tests {
             lock_reason: Set(None),
             original_repo_id: Set(None),
             original_number: Set(None),
+            issue_type: Set(None),
         };
         create(db, model).await.expect("create test issue")
     }

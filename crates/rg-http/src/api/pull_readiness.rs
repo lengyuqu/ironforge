@@ -43,7 +43,7 @@ use crate::AppState;
 /// Query of the readiness read.
 #[derive(Deserialize)]
 pub struct ReadinessQuery {
-    /// `merge` (default), `squash` or `rebase`.
+    /// `merge`, `squash` or `rebase`; omit for the repository default.
     #[serde(default)]
     pub strategy: Option<String>,
     /// Start the conflict list after this path: the value a cut answer's
@@ -61,7 +61,7 @@ pub struct ReadinessQuery {
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
         ("number" = i64, Path, description = "pull request number"),
-        ("strategy" = Option<String>, Query, description = "merge (default), squash or rebase"),
+        ("strategy" = Option<String>, Query, description = "merge, squash or rebase; omit for the repository default"),
         ("conflicts_after" = Option<String>, Query, description = "continue the conflict list after this path"),
     ),
     responses(
@@ -81,7 +81,12 @@ pub async fn get_merge_readiness(
     if let Err(e) = require_read(&state, &headers, &owner, &repo).await {
         return e.into_response();
     }
-    let strategy = match MergeStrategy::parse(query.strategy.as_deref().unwrap_or("merge")) {
+    let strategy = match query
+        .strategy
+        .as_deref()
+        .map(MergeStrategy::parse)
+        .transpose()
+    {
         Ok(strategy) => strategy,
         Err(error) => return AppError::from(error).into_response(),
     };

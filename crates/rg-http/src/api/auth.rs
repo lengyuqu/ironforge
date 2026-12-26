@@ -107,8 +107,8 @@ pub(crate) fn extract_bearer_claims(headers: &HeaderMap, jwt_secret: &str) -> Op
 /// one. `Ok(None)` is an ordinary login. A token that has since been revoked, has
 /// expired, or belongs to someone else is an error, not "no token": deleting a
 /// token also ends the sessions it already minted.
-pub(crate) async fn session_access_token(
-    db: &sea_orm::DatabaseConnection,
+pub(crate) async fn session_access_token<C: sea_orm::ConnectionTrait>(
+    db: &C,
     claims: &Claims,
 ) -> Result<Option<rg_db::entities::access_token::Model>, crate::error::AppError> {
     use crate::error::AppError;
@@ -271,8 +271,8 @@ pub(crate) fn extract_ci_job_claims(
 ///
 /// Pre-migration tokens carry no `ver` claim (decodes to 0) and match the
 /// column default, so sessions issued before this feature survive deploys.
-pub(crate) async fn validate_session(
-    db: &sea_orm::DatabaseConnection,
+pub(crate) async fn validate_session<C: sea_orm::ConnectionTrait>(
+    db: &C,
     claims: &Claims,
 ) -> Option<i64> {
     let user_id = claims.sub.parse::<i64>().ok()?;

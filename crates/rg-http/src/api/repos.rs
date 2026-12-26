@@ -148,12 +148,20 @@ pub struct RepoResponse {
     pub recovery_actor_id: Option<i64>,
     /// The release API accepts explicit latest selection and clearing.
     pub supports_release_latest: Option<bool>,
+    /// Release targets and tag cleanup support guarded reference changes.
+    pub supports_release_ref_changes: Option<bool>,
     /// Old issue URLs remain reserved and project links follow a transfer.
     pub supports_issue_transfer_identity: Option<bool>,
+    pub supports_issue_type: Option<bool>,
     /// Scoped CI configuration and effective source discovery are available.
     pub supports_ci_scopes: Option<bool>,
     /// Branch deletion enforces expected SHA, protection and open PR checks.
     pub supports_guarded_branch_delete: Option<bool>,
+    /// Repository-local merge policy is available and editable.
+    pub supports_repo_merge_policy: Option<bool>,
+    /// Effective repository merge policy and its write version.
+    #[schema(value_type = Object)]
+    pub merge_policy: Option<rg_core::repo::merge_policy::MergePolicy>,
     /// Branch deletion can be pinned to a stable repository ID.
     pub supports_branch_delete_repo_id: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -511,7 +519,11 @@ pub async fn get_repo(
                     tracing::warn!(repo_id = repo.id, %error, "failed to read repository write grant");
                     false
                 });
-            let mut response = repo_with_settings_version(&repo);
+            let policy = match rg_core::repo::merge_policy::get(&state.db, repo.id).await {
+                Ok(policy) => policy,
+                Err(error) => return AppError::from(error).into_response(),
+            };
+            let mut response = repo_with_merge_policy(&repo, policy);
             response["viewer_can_write"] =
                 serde_json::json!(can_write && grant.is_none_or(|g| g.can_write));
             response["supports_org_fork"] = serde_json::json!(true);
@@ -521,7 +533,9 @@ pub async fn get_repo(
             response["recovery_actor_id"] = serde_json::json!(actor);
             response["supports_issue_relation_writes"] = serde_json::json!(true);
             response["supports_release_latest"] = serde_json::json!(true);
+            response["supports_release_ref_changes"] = serde_json::json!(true);
             response["supports_issue_transfer_identity"] = serde_json::json!(true);
+            response["supports_issue_type"] = serde_json::json!(true);
             response["supports_ci_scopes"] = serde_json::json!(true);
             response["supports_guarded_branch_delete"] = serde_json::json!(true);
             response["supports_branch_delete_repo_id"] = serde_json::json!(true);
@@ -547,6 +561,16 @@ fn repo_with_settings_version(repo: &rg_db::entities::repository::Model) -> serd
     value
 }
 
+fn repo_with_merge_policy(
+    repo: &rg_db::entities::repository::Model,
+    policy: rg_core::repo::merge_policy::MergePolicy,
+) -> serde_json::Value {
+    let mut value = repo_with_settings_version(repo);
+    value["merge_policy"] = serde_json::json!(policy);
+    value["supports_repo_merge_policy"] = serde_json::json!(true);
+    value
+}
+
 #[derive(Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct UpdateRepoSettingsRequest {
@@ -561,6 +585,11 @@ pub struct UpdateRepoSettingsRequest {
     /// Replace the repository topics (normalized to lowercase, deduplicated).
     #[serde(default)]
     pub topics: Option<Vec<String>>,
+    /// Partial merge policy update; omitted flags keep their current values.
+    #[schema(value_type = Object)]
+    pub merge_policy: Option<rg_core::repo::merge_policy::MergePolicyPatch>,
+    /// Required together with merge_policy, from the repository detail response.
+    pub expected_merge_policy_version: Option<i64>,
 }
 
 /// Change the bare repository's symbolic HEAD with a compare-and-swap.
@@ -726,7 +755,9 @@ pub async fn update_repo_settings(
     Json(body): Json<UpdateRepoSettingsRequest>,
 ) -> impl IntoResponse {
     match update_repo_settings_inner(&state, &headers, &owner, &name, body).await {
-        Ok(repo) => (StatusCode::OK, Json(repo_with_settings_version(&repo))).into_response(),
+        Ok((repo, policy)) => {
+            (StatusCode::OK, Json(repo_with_merge_policy(&repo, policy))).into_response()
+        }
         Err(err) => err.into_response(),
     }
 }
@@ -766,10 +797,21 @@ async fn update_repo_settings_inner(
     owner: &str,
     name: &str,
     body: UpdateRepoSettingsRequest,
-) -> Result<rg_db::entities::repository::Model, AppError> {
+) -> Result<
+    (
+        rg_db::entities::repository::Model,
+        rg_core::repo::merge_policy::MergePolicy,
+    ),
+    AppError,
+> {
     use rg_db::entities::repository;
     use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
-    let (repo, _) = require_admin(state, headers, owner, name).await?;
+    let (repo, actor_id) = require_admin(state, headers, owner, name).await?;
+    if body.merge_policy.is_some() != body.expected_merge_policy_version.is_some() {
+        return Err(AppError::bad_request(
+            "merge_policy and expected_merge_policy_version must be provided together",
+        ));
+    }
     if let Some(Some(description)) = &body.description {
         super::validation::validate_length(
             description,
@@ -853,6 +895,18 @@ async fn update_repo_settings_inner(
             "repository settings changed; reload before saving",
         ));
     }
+    let policy = if let (Some(patch), Some(version)) =
+        (body.merge_policy, body.expected_merge_policy_version)
+    {
+        // Recheck the administrator's grant at the write, after locking the
+        // repository, so a stale route authorization cannot update the policy.
+        if !rg_core::repo::service::can_admin_repo(&txn, &current, Some(actor_id)).await? {
+            return Err(AppError::forbidden("repository admin access required"));
+        }
+        rg_core::repo::merge_policy::update_locked(&txn, current.id, version, patch).await?
+    } else {
+        rg_core::repo::merge_policy::get(&txn, current.id).await?
+    };
     let old_branch = current.default_branch.clone();
     let new_branch = body
         .default_branch
@@ -898,7 +952,7 @@ async fn update_repo_settings_inner(
         return Err(AppError::from(error));
     }
     rg_core::repo::service::invalidate_perm_cache_repo(repo.id);
-    Ok(updated)
+    Ok((updated, policy))
 }
 
 // ── Star/Watch/Delete handlers ───────────────────────────────────────────────

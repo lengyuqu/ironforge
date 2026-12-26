@@ -19,6 +19,7 @@ pub async fn create_project<C: ConnectionTrait>(db: &C, model: ProjectAM) -> Res
 
 pub async fn find_project_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<Project>> {
     ProjectEntity::find_by_id(id)
+        .filter(project::Column::DeletedAt.is_null())
         .one(db)
         .await
         .context("db: find project")
@@ -31,6 +32,7 @@ pub async fn list_projects_by_owner(
     owner_id: i64,
     organization_id: Option<i64>,
     state: Option<&str>,
+    templates_only: bool,
 ) -> Result<Vec<Project>> {
     let mut query = match organization_id {
         Some(id) => ProjectEntity::find().filter(project::Column::OrganizationId.eq(id)),
@@ -38,6 +40,10 @@ pub async fn list_projects_by_owner(
             .filter(project::Column::OrganizationId.is_null())
             .filter(project::Column::OwnerId.eq(owner_id)),
     };
+    query = query.filter(project::Column::DeletedAt.is_null());
+    if templates_only {
+        query = query.filter(project::Column::IsTemplate.eq(true));
+    }
     if let Some(state) = state {
         query = query.filter(project::Column::State.eq(state));
     }
@@ -67,6 +73,7 @@ pub async fn update_project_if_version<C: ConnectionTrait>(
         )
         .col_expr(project::Column::UpdatedAt, Expr::value(now))
         .filter(project::Column::Id.eq(id))
+        .filter(project::Column::DeletedAt.is_null())
         .filter(project::Column::Version.eq(expected_version));
     if let Some(name) = name {
         update = update.col_expr(project::Column::Name, Expr::value(name));
@@ -105,7 +112,10 @@ pub async fn lock_project_for_item_write(
         .exec(tx)
         .await
         .context("db: lock project for item write")?;
-    find_project_by_id(tx, id).await
+    ProjectEntity::find_by_id(id)
+        .one(tx)
+        .await
+        .context("db: reload locked project")
 }
 
 pub async fn create_item<C: ConnectionTrait>(db: &C, model: ItemAM) -> Result<ProjectItem> {

@@ -1459,6 +1459,7 @@ async fn import_github_issue(
         lock_reason: Set(None),
         original_repo_id: Set(None),
         original_number: Set(None),
+        issue_type: Set(None),
     };
 
     // A failed child write must leave no parent row that would prevent an
@@ -2743,6 +2744,7 @@ async fn import_gitlab_issue(
         lock_reason: Set(None),
         original_repo_id: Set(None),
         original_number: Set(None),
+        issue_type: Set(None),
     };
 
     let txn = crate::issue::relations::begin_graph_write(db, repo_id).await?;

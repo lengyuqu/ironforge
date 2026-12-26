@@ -120,6 +120,8 @@ pub struct ListProjectsQuery {
     /// `open`, `closed` or `all` (default)
     #[serde(default)]
     pub state: Option<String>,
+    #[serde(default)]
+    pub templates: bool,
     #[serde(flatten)]
     pub pagination: PaginationParams,
 }
@@ -179,6 +181,10 @@ pub struct ProjectResponse {
     pub description: Option<String>,
     /// `open` or `closed`
     pub state: String,
+    #[serde(default)]
+    pub is_template: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deleted_at: Option<String>,
     pub version: i64,
     pub created_at: String,
     pub updated_at: String,
@@ -324,10 +330,12 @@ pub(super) fn project_response(
             .and(role.map(|role| role.as_str().into())),
         can_edit_items: project
             .organization_id
-            .and(role.map(|role| role >= Role::Editor)),
+            .and(role.map(|role| project.deleted_at.is_none() && role >= Role::Editor)),
         name: project.name,
         description: project.description,
         state: project.state,
+        is_template: project.is_template,
+        deleted_at: project.deleted_at.map(rfc3339),
         version: project.version,
         created_at: rfc3339(project.created_at),
         updated_at: rfc3339(project.updated_at),
@@ -339,7 +347,7 @@ pub(super) fn project_response(
     }
 }
 
-async fn project_with_stats(
+pub(super) async fn project_with_stats(
     state: &AppState,
     actor: Actor<'_>,
     project: rg_db::entities::project::Model,
@@ -459,6 +467,7 @@ pub async fn create_project(
     params(
         ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("state" = Option<String>, Query, description = "open (default all), closed or all"),
+        ("templates" = Option<bool>, Query, description = "Only show visible templates"),
         ("search" = Option<String>, Query, description = "Match visible project names and descriptions"),
         ("page" = Option<u64>, Query, description = "Page number (1-based, default 1)"),
         ("per_page" = Option<u64>, Query, description = "Items per page (default 20, max 100)"),
@@ -482,6 +491,7 @@ pub async fn list_projects(
         &state.db,
         caller.actor(query.organization_id),
         state_filter,
+        query.templates,
         search_term(query.search.as_deref())?,
         (pagination.page - 1).saturating_mul(pagination.per_page),
         pagination.per_page,

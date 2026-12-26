@@ -77,7 +77,17 @@ async fn require_card_on<C: ConnectionTrait>(
         .await?
         .ok_or_else(|| CoreError::not_found("card not found"))?;
     match rg_db::ops::board_ops::find_column_by_id(db, card.column_id).await? {
-        Some(column) if column.board_id == board_id => Ok(card),
+        Some(column) if column.board_id == board_id => {
+            if let Some(id) = card.issue_id {
+                if !rg_db::ops::issue_ops::find_by_id(db, id)
+                    .await?
+                    .is_some_and(|issue| issue.repo_id == repo_id)
+                {
+                    return Err(CoreError::not_found("card not found"));
+                }
+            }
+            Ok(card)
+        }
         _ => Err(CoreError::not_found("card not found")),
     }
 }
@@ -219,7 +229,11 @@ pub async fn get_board(db: &DatabaseConnection, repo_id: i64, id: i64) -> CoreRe
                 Some(issue_id) => rg_db::ops::issue_ops::find_by_id(db, issue_id).await?,
                 None => None,
             };
-            cards_full.push(CardFull { card, issue });
+            if card.issue_id.is_none()
+                || issue.as_ref().is_some_and(|issue| issue.repo_id == repo_id)
+            {
+                cards_full.push(CardFull { card, issue });
+            }
         }
         columns_full.push(ColumnFull {
             column: col,

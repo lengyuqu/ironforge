@@ -181,6 +181,15 @@ pub async fn find_repo_by_owner_name(
     owner: &str,
     repo_name: &str,
 ) -> CoreResult<Option<rg_db::entities::repository::Model>> {
+    find_repo_by_owner_name_on(db, owner, repo_name).await
+}
+
+/// Resolve repository identity in an existing database transaction.
+pub async fn find_repo_by_owner_name_on<C: ConnectionTrait>(
+    db: &C,
+    owner: &str,
+    repo_name: &str,
+) -> CoreResult<Option<rg_db::entities::repository::Model>> {
     // Try as user
     if let Some(user) = user_ops::find_by_username(db, owner).await? {
         return Ok(repo_ops::find_by_owner_and_name(db, user.id, repo_name).await?);
@@ -335,6 +344,19 @@ pub(crate) async fn project_repo_access<C: ConnectionTrait>(
         }
     }
     Ok(true)
+}
+
+/// Verify the current write grant without consulting or populating the process
+/// cache, including the agent's owner cap and repository archive state.
+pub async fn require_current_write<C: ConnectionTrait>(
+    db: &C,
+    repo: &rg_db::entities::repository::Model,
+    actor: i64,
+) -> CoreResult<()> {
+    if project_repo_access(db, repo, actor, true).await? {
+        return Ok(());
+    }
+    Err(CoreError::forbidden("repository write access denied"))
 }
 
 /// Recheck access after acquiring repository and object locks. Never use or

@@ -298,6 +298,7 @@ async fn an_event_in_a_rolled_back_transaction_is_neither_logged_nor_delivered()
         lock_reason: Set(None),
         original_repo_id: Set(None),
         original_number: Set(None),
+        issue_type: Set(None),
     }
     .insert(&txn)
     .await

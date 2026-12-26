@@ -187,9 +187,11 @@ pub async fn merge_readiness(
     owner: &str,
     repo_name: &str,
     pr: &PullRequest,
-    strategy: MergeStrategy,
+    strategy: Option<MergeStrategy>,
     conflicts_after: Option<String>,
 ) -> CoreResult<Value> {
+    let policy = crate::repo::merge_policy::get(db, pr.repo_id).await?;
+    let strategy = strategy.unwrap_or(policy.default_merge_method);
     let repo_path = repo_root.join(format!("{owner}/{repo_name}.git"));
     let is_fork = pr.head_repo_id.is_some();
 
@@ -210,6 +212,15 @@ pub async fn merge_readiness(
     // ── gates that need no repository ──────────────────────────────────
     let mut unavailable: Vec<Value> = Vec::new();
     let mut state_gates: Vec<Gate> = vec![state_gate(pr), draft_gate(pr)];
+    if let Err(crate::error::CoreError::Coded { code, message, .. }) = policy.require(strategy) {
+        state_gates.push(Gate {
+            gate: "repository_merge_policy",
+            code,
+            result: GateResult::Fail,
+            detail: Some(message),
+            observed: json!({ "strategy": strategy.as_str() }),
+        });
+    }
 
     // A branch that is gone is a verdict of its own, not a server error.
     for (role, tip, deleted_code) in [
@@ -382,6 +393,7 @@ pub async fn merge_readiness(
         "as_of": Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
         "consistency": "live",
         "strategy": strategy.as_str(),
+        "merge_policy": policy,
         "state": pr.state,
         "head": branch_view(&pr.head_branch, head_tip.sha(), head_tip.state(), pr.head_sha.as_deref()),
         "base": branch_view(&pr.base_branch, base_tip.sha(), base_tip.state(), None),

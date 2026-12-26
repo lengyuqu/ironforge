@@ -508,7 +508,7 @@ pub async fn bind_asset(
     }
     let issuer = instance(&state).ok_or_else(disabled)?;
     let key = signing_key().await?;
-    let tx = state.db.begin().await?;
+    let tx = releases::begin_locked_release(&state.db, repo.id).await?;
     if !release_ops::lock_release(&tx, repo.id, release.id).await? {
         return Err(AppError::not_found("release not found"));
     }

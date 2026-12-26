@@ -802,6 +802,15 @@ fn build_routes(
         )
         .route("/projects/{id}/drafts/{draft_id}/convert", post(api::project_drafts::convert_draft))
         .route("/projects/copy", post(api::project_drafts::copy_structure))
+        .route("/projects/deleted", get(api::project_lifecycle::list_deleted))
+        .route("/projects/{id}/restore", post(api::project_lifecycle::restore_project))
+        .route("/projects/{id}/template", put(api::project_lifecycle::set_template))
+        .route(
+            "/projects/{id}/links",
+            get(api::project_lifecycle::list_links)
+                .put(api::project_lifecycle::add_link)
+                .delete(api::project_lifecycle::remove_link),
+        )
         // Personal cross-repository projects
         .route(
             "/projects",
@@ -809,7 +818,9 @@ fn build_routes(
         )
         .route(
             "/projects/{id}",
-            get(api::projects::get_project).patch(api::projects::update_project),
+            get(api::projects::get_project)
+                .patch(api::projects::update_project)
+                .delete(api::project_lifecycle::delete_project),
         )
         .route("/projects/{id}/close", post(api::projects::close_project))
         .route("/projects/{id}/reopen", post(api::projects::reopen_project))
@@ -983,6 +994,14 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/issues",
             get(api::issues::list_issues).post(api::issues::create_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/deleted",
+            get(api::issue_lifecycle::list_deleted),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/lifecycle",
+            get(api::issue_lifecycle::get).put(api::issue_lifecycle::set),
         )
         .route(
             "/repos/{owner}/{name}/issues/{number}",
@@ -2122,6 +2141,14 @@ fn build_routes(
             get(api::releases::get_release)
                 .patch(api::releases::update_release)
                 .delete(api::releases::delete_release),
+        )
+        .route(
+            "/repos/{owner}/{name}/releases/{id}/target",
+            get(api::release_refs::preview_target).patch(api::release_refs::edit_target),
+        )
+        .route(
+            "/repos/{owner}/{name}/releases/{id}/cleanup-tag",
+            get(api::release_refs::preview_cleanup).post(api::release_refs::delete_and_cleanup),
         )
         .route(
             "/repos/{owner}/{name}/releases/{id}/pipelines",

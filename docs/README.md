@@ -24,7 +24,9 @@
 | [design/adr-0001-third-party-actions.md](design/adr-0001-third-party-actions.md) | ADR：第三方 Action 执行与安全边界（Accepted） |
 | [design/data.md](design/data.md) | 数据库后端、BlobStorage、附件、Markdown 模板、备份边界 |
 | [design/issue-relations.md](design/issue-relations.md) | 父子 Issue 与阻塞依赖、权限、并发防环及迁移 |
+| [design/issue-lifecycle.md](design/issue-lifecycle.md) | Issue 类型、软删除、恢复及审计 |
 | [design/code-intelligence.md](design/code-intelligence.md) | 仓库地图、符号索引、PR 上下文包 |
+| [design/repository-merge-policy.md](design/repository-merge-policy.md) | 仓库默认合并方式、允许的方式与合并后源分支清理 |
 | [design/projects.md](design/projects.md) | 个人跨仓项目：数据模型、条目可见性、并发版本、删除语义与 API |
 
 ## 指南与基线
@@ -38,6 +40,7 @@
 | [releasing.md](releasing.md) | 发布流程：版本、文档同步、检查门禁、双端推送 |
 | [p2-auth-refresh.md](p2-auth-refresh.md) | P2 C：凭据元数据自省、组织访问诊断与后续组织授权协议设计 |
 | [p2-org-grants.md](p2-org-grants.md) | P2 C：组织授权、用户同意、收窄与撤销 |
+| [release-ref-changes.md](release-ref-changes.md) | 条件修改发布目标、保护验证与标签清理 |
 | [p2-build-provenance.md](p2-build-provenance.md) | CI 制品来源、Release 关联、签发密钥和恢复 |
 
 ## Agent 接入
