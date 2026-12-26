@@ -108,6 +108,18 @@ pub async fn delete_branch(
     dry_run: bool,
 ) -> Result<DeleteBranchReport, DeleteBranchError> {
     let _guard = super::ref_safety::lock_repositories(&[repo.id]).await;
+    delete_branch_locked(db, repo, repo_path, branch, expected_sha, dry_run).await
+}
+
+/// Caller holds the repository safety lock.
+pub(crate) async fn delete_branch_locked(
+    db: &DatabaseConnection,
+    repo: &rg_db::entities::repository::Model,
+    repo_path: &std::path::Path,
+    branch: &str,
+    expected_sha: Option<&str>,
+    dry_run: bool,
+) -> Result<DeleteBranchReport, DeleteBranchError> {
     let current_repo = rg_db::ops::repo_ops::find_by_id(db, repo.id)
         .await?
         .filter(|current| current.deleted_at.is_none())

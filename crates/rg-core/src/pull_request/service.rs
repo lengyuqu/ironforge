@@ -1082,7 +1082,7 @@ fn resolve_ref_for_diff<'repo>(
 // ── Merge ───────────────────────────────────────────────────────────────
 
 /// Merge strategy for a PR.
-#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MergeStrategy {
     Merge,
@@ -1172,6 +1172,9 @@ pub async fn enable_auto_merge_with_expected_head(
             "auto-merge cannot be enabled for a draft pull request",
         ));
     }
+    crate::repo::merge_policy::get(db, pr.repo_id)
+        .await?
+        .require(strategy)?;
     if let Some(entry) = rg_db::ops::merge_queue_ops::find_by_pr(db, pr.id).await? {
         if entry.status == "running" {
             return Err(CoreError::Conflict(
@@ -1354,6 +1357,14 @@ async fn try_auto_merge_pinned(
             .as_deref()
             .context("auto-merge strategy is missing")?,
     )?;
+    let Some(actor_id) = pr.auto_merge_enabled_by_id else {
+        return Ok(AutoMergeOutcome {
+            status: "pending".into(),
+            reason: Some("the auto-merge actor no longer has repository write access".into()),
+            merge: None,
+            expected_head_sha: bound,
+        });
+    };
     if !pull_request_ops::claim_auto_merge(db, pr.id).await? {
         return Ok(AutoMergeOutcome {
             status: "pending".into(),
@@ -1362,7 +1373,7 @@ async fn try_auto_merge_pinned(
             expected_head_sha: bound,
         });
     }
-    let merge = match merge_pr_expecting_head(
+    let merge = match merge_pr_with_message_as(
         db,
         repo_root,
         owner,
@@ -1370,6 +1381,8 @@ async fn try_auto_merge_pinned(
         number,
         strategy,
         evaluated_head.as_deref(),
+        &MergeMessage::default(),
+        Some(actor_id),
     )
     .await
     {
@@ -1425,6 +1438,19 @@ async fn try_auto_merge_pinned(
         Err(MergeError::Core(error)) => {
             if let Err(restore_error) = pull_request_ops::restore_auto_merge(db, pr.id).await {
                 tracing::error!(pr_id = pr.id, %restore_error, "failed to restore auto-merge after merge error");
+            }
+            if let CoreError::Coded { code, message, .. } = &error {
+                if matches!(
+                    *code,
+                    crate::repo::merge_policy::STRATEGY_DISABLED | MERGE_WRITE_REVOKED
+                ) {
+                    return Ok(AutoMergeOutcome {
+                        status: "pending".into(),
+                        reason: Some(message.clone()),
+                        merge: None,
+                        expected_head_sha: bound,
+                    });
+                }
             }
             return Err(error);
         }
@@ -1510,6 +1536,8 @@ pub async fn try_auto_merges_for_head_commit(
 pub struct MergeResult {
     pub merge_commit_sha: String,
     pub strategy: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch_cleanup: Option<super::merge_cleanup::MergeBranchCleanup>,
 }
 
 /// Why a merge that was pinned to an expected head commit did not happen.
@@ -1643,6 +1671,34 @@ pub async fn merge_pr_with_message(
     expected_head: Option<&str>,
     message: &MergeMessage,
 ) -> Result<MergeResult, MergeError> {
+    merge_pr_with_message_as(
+        db,
+        repo_root,
+        owner,
+        repo_name,
+        number,
+        strategy,
+        expected_head,
+        message,
+        None,
+    )
+    .await
+}
+
+const MERGE_WRITE_REVOKED: &str = "MERGE_WRITE_REVOKED";
+
+#[allow(clippy::too_many_arguments)]
+pub async fn merge_pr_with_message_as(
+    db: &DatabaseConnection,
+    repo_root: &std::path::Path,
+    owner: &str,
+    repo_name: &str,
+    number: i64,
+    strategy: MergeStrategy,
+    expected_head: Option<&str>,
+    message: &MergeMessage,
+    actor_id: Option<i64>,
+) -> Result<MergeResult, MergeError> {
     message.validate(strategy)?;
     let mut pr = get_pr(db, owner, repo_name, number).await?;
     crate::repo::service::ensure_repo_writable(db, pr.repo_id)
@@ -1693,6 +1749,7 @@ pub async fn merge_pr_with_message(
         strategy,
         expected_head,
         message,
+        actor_id,
     )
     .await;
     if result.is_err() {
@@ -1792,7 +1849,32 @@ async fn merge_claimed_pr(
     strategy: MergeStrategy,
     expected_head: Option<&str>,
     message: &MergeMessage,
+    actor_id: Option<i64>,
 ) -> Result<MergeResult, MergeError> {
+    // Serialize the final policy check and ref update with settings edits.
+    let guard = crate::repo::ref_safety::lock_repositories(&[pr.repo_id]).await;
+    let repository = rg_db::ops::repo_ops::find_by_id(db, pr.repo_id)
+        .await?
+        .filter(|repo| repo.deleted_at.is_none())
+        .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    if repository.name != repo_name || repository_namespace(db, &repository).await? != owner {
+        return Err(CoreError::conflict("repository identity changed; resolve it again").into());
+    }
+    if repository.archived {
+        return Err(CoreError::forbidden("repository is archived").into());
+    }
+    if let Some(actor_id) = actor_id {
+        if !crate::repo::service::can_write_repo(db, &repository, Some(actor_id)).await? {
+            return Err(CoreError::coded(
+                403,
+                MERGE_WRITE_REVOKED,
+                "the merging actor no longer has repository write access",
+            )
+            .into());
+        }
+    }
+    let policy = crate::repo::merge_policy::get(db, pr.repo_id).await?;
+    policy.require(strategy)?;
     let repo_path = repo_root.join(format!("{}/{}.git", owner, repo_name));
     if !repo_path.exists() {
         return Err(CoreError::internal(format!(
@@ -1871,37 +1953,61 @@ async fn merge_claimed_pr(
                 .map_err(|e| CoreError::internal(format!("spawn_blocking task failed: {}", e)))??
             };
 
-            return Ok(update_pr_merged(db, pr, merge_commit_sha, strategy).await?);
+            let mut result = update_pr_merged(db, pr.clone(), merge_commit_sha, strategy).await?;
+            drop(guard);
+            if policy.delete_branch_on_merge {
+                result.branch_cleanup = Some(
+                    super::merge_cleanup::cleanup(db, &repository, &repo_path, &pr, actor_id, None)
+                        .await,
+                );
+            }
+            return Ok(result);
         }
+        return Err(CoreError::conflict("fork repository storage is unavailable").into());
     }
 
     // Same-repo merge — offload gix merge operations to spawn_blocking
     let expected = expected_head.map(str::to_string);
-    let merge_commit_sha = {
+    let (merge_commit_sha, merged_head) = {
         let repo_path = repo_path.clone();
         let pr = pr.clone();
         let message = message.clone();
-        tokio::task::spawn_blocking(move || -> Result<String, MergeError> {
+        tokio::task::spawn_blocking(move || -> Result<(String, String), MergeError> {
             let ref_name = format!("refs/heads/{}", pr.head_branch);
-            let head = if let Some(expected) = expected {
-                let current =
-                    rg_git::ops::try_rev_parse(&repo_path, &ref_name).map_err(CoreError::from)?;
+            let current =
+                rg_git::ops::try_rev_parse(&repo_path, &ref_name).map_err(CoreError::from)?;
+            if let Some(expected) = expected {
                 if current.as_deref() != Some(expected.as_str()) {
                     return Err(MergeError::HeadMoved { current, expected });
                 }
-                expected
-            } else {
-                ensure_branch_exists(&repo_path, &pr.head_branch, "head")?;
-                ref_name
-            };
+            }
+            let head = current.ok_or_else(|| {
+                CoreError::conflict(format!("head branch '{}' no longer exists", pr.head_branch))
+            })?;
             ensure_branch_exists(&repo_path, &pr.base_branch, "base")?;
-            Ok(merge_from_ref(&repo_path, &pr, &head, strategy, &message)?)
+            let merged = merge_from_ref(&repo_path, &pr, &head, strategy, &message)?;
+            Ok((merged, head))
         })
         .await
         .map_err(|e| CoreError::internal(format!("spawn_blocking task failed: {}", e)))??
     };
 
-    Ok(update_pr_merged(db, pr, merge_commit_sha, strategy).await?)
+    let mut result = update_pr_merged(db, pr.clone(), merge_commit_sha, strategy).await?;
+    drop(guard);
+    if policy.delete_branch_on_merge {
+        result.branch_cleanup = Some(
+            super::merge_cleanup::cleanup(
+                db,
+                &repository,
+                &repo_path,
+                &pr,
+                actor_id,
+                Some(&merged_head),
+            )
+            .await,
+        );
+    }
+    Ok(result)
 }
 
 /// Fail with a state conflict when `refs/heads/<branch>` no longer exists.
@@ -2054,6 +2160,7 @@ async fn update_pr_merged(
     Ok(MergeResult {
         merge_commit_sha,
         strategy: format!("{:?}", strategy).to_lowercase(),
+        branch_cleanup: None,
     })
 }
 

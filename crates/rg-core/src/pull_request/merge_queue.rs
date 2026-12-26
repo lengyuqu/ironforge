@@ -27,6 +27,8 @@ pub struct MergeQueueCi<'a> {
 pub struct MergeQueueProcessResult {
     pub merged: Vec<i64>,
     pub failed: Vec<i64>,
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub branch_cleanup: std::collections::BTreeMap<i64, super::merge_cleanup::MergeBranchCleanup>,
     pub waiting_reason: Option<String>,
 }
 
@@ -84,6 +86,9 @@ async fn enqueue_inner(
             "only an open, non-draft pull request can enter the merge queue",
         ));
     }
+    crate::repo::merge_policy::get(db, repository.id)
+        .await?
+        .require(strategy)?;
     let bound = match expected_head_sha {
         Some(raw) => {
             let expected = service::normalize_expected_head(raw)?;
@@ -265,6 +270,7 @@ async fn process_repository_inner(
     let mut result = MergeQueueProcessResult {
         merged: Vec::new(),
         failed: Vec::new(),
+        branch_cleanup: Default::default(),
         waiting_reason: None,
     };
 
@@ -327,6 +333,13 @@ async fn process_repository_inner(
                 Some(format!("pull request is {} or draft", pr.state)),
             )
             .await?;
+            result.failed.push(pr.id);
+            continue;
+        }
+        let strategy = MergeStrategy::parse(&entry.strategy)?;
+        let policy = crate::repo::merge_policy::get(db, repository.id).await?;
+        if let Err(CoreError::Coded { message, .. }) = policy.require(strategy) {
+            finish_entry(db, repo_root, &entry, "failed", Some(message)).await?;
             result.failed.push(pr.id);
             continue;
         }
@@ -412,7 +425,6 @@ async fn process_repository_inner(
             break;
         }
 
-        let strategy = MergeStrategy::parse(&entry.strategy)?;
         // The commit this entry was evaluated against: the merge group's head
         // when CI built one, otherwise the head recorded on the pull request.
         let evaluated_head = entry
@@ -420,7 +432,7 @@ async fn process_repository_inner(
             .clone()
             .or_else(|| entry.merge_group_head_sha.clone())
             .or_else(|| pr.head_sha.clone());
-        match service::merge_pr_expecting_head(
+        match service::merge_pr_with_message_as(
             db,
             repo_root,
             &namespace,
@@ -428,10 +440,15 @@ async fn process_repository_inner(
             pr.number,
             strategy,
             evaluated_head.as_deref(),
+            &service::MergeMessage::default(),
+            Some(entry.enqueued_by_id),
         )
         .await
         {
-            Ok(_) => {
+            Ok(merge) => {
+                if let Some(cleanup) = merge.branch_cleanup {
+                    result.branch_cleanup.insert(pr.id, cleanup);
+                }
                 finish_entry(db, repo_root, &entry, "merged", None).await?;
                 result.merged.push(pr.id);
             }
