@@ -575,14 +575,19 @@ pub async fn update_item(
     Ok((entry, planning))
 }
 
-/// Copy definitions with a stable source namespace and a new, independently authorized owner.
+pub struct CopyOptions<'a> {
+    pub name: &'a str,
+    pub description: Option<&'a str>,
+    pub drafts: bool,
+}
+
+/// Copy definitions, and optionally unconverted drafts, in one transaction.
 pub async fn copy_structure(
     db: &DatabaseConnection,
     dest: Actor<'_>,
     source_project_id: i64,
     source_organization_id: Option<i64>,
-    name: &str,
-    description: Option<&str>,
+    options: CopyOptions<'_>,
 ) -> ProjectResult<project::Model> {
     if dest.allow_repos.is_some() {
         return Err(ProjectError::Forbidden(
@@ -595,21 +600,25 @@ pub async fn copy_structure(
     };
     access::get(db, source, source_project_id, Role::Viewer).await?;
     let tx = access::begin(db).await?;
-    let project = service::create_in_transaction(&tx, dest, name, description).await?;
+    let project =
+        service::create_in_transaction(&tx, dest, options.name, options.description).await?;
     access::lock(&tx, source, source_project_id, Role::Viewer).await?;
+    let mut field_keys = HashMap::new();
     for row in fields_in(&tx, source_project_id).await? {
-        field::ActiveModel {
+        let copied = field::ActiveModel {
             project_id: Set(project.id),
-            key: Set(row.key),
+            key: Set(row.key.clone()),
             name: Set(row.name),
             kind: Set(row.kind),
             options: Set(row.options),
         }
         .insert(&tx)
         .await?;
+        field_keys.insert(row.key, copied.key);
     }
+    let mut iteration_ids = HashMap::new();
     for row in iterations_in(&tx, source_project_id).await? {
-        iteration::ActiveModel {
+        let copied = iteration::ActiveModel {
             project_id: Set(project.id),
             name: Set(row.name),
             start_date: Set(row.start_date),
@@ -618,7 +627,74 @@ pub async fn copy_structure(
         }
         .insert(&tx)
         .await?;
+        iteration_ids.insert(row.id, copied.id);
+    }
+    if options.drafts {
+        copy_drafts(
+            &tx,
+            source_project_id,
+            project.id,
+            &field_keys,
+            &iteration_ids,
+        )
+        .await?;
     }
     tx.commit().await?;
     Ok(project)
+}
+
+async fn copy_drafts(
+    tx: &DatabaseTransaction,
+    source_id: i64,
+    dest_id: i64,
+    fields: &HashMap<String, String>,
+    iterations: &HashMap<i64, i64>,
+) -> ProjectResult<()> {
+    let drafts = draft::Entity::find()
+        .filter(draft::Column::ProjectId.eq(source_id))
+        .filter(draft::Column::ConvertedIssueId.is_null())
+        .filter(draft::Column::ConvertedItemId.is_null())
+        .filter(draft::Column::ConvertedRepoId.is_null())
+        .order_by_asc(draft::Column::Id)
+        .all(tx)
+        .await?;
+    let now = Utc::now();
+    for row in drafts {
+        let values: BTreeMap<String, String> =
+            serde_json::from_value(row.field_values).map_err(anyhow::Error::from)?;
+        let mut mapped = BTreeMap::new();
+        for (key, value) in values {
+            let target = fields.get(&key).ok_or_else(|| {
+                ProjectError::Conflict("draft references an unknown field".into())
+            })?;
+            mapped.insert(target, value);
+        }
+        let iteration_id = row
+            .iteration_id
+            .map(|id| {
+                iterations.get(&id).copied().ok_or_else(|| {
+                    ProjectError::Conflict("draft references an unknown iteration".into())
+                })
+            })
+            .transpose()?;
+        draft::ActiveModel {
+            project_id: Set(dest_id),
+            title: Set(row.title),
+            body: Set(row.body),
+            status: Set(row.status),
+            archived: Set(row.archived),
+            field_values: Set(json!(mapped)),
+            iteration_id: Set(iteration_id),
+            version: Set(1),
+            converted_repo_id: Set(None),
+            converted_issue_id: Set(None),
+            converted_item_id: Set(None),
+            created_at: Set(now),
+            updated_at: Set(now),
+            ..Default::default()
+        }
+        .insert(tx)
+        .await?;
+    }
+    Ok(())
 }
