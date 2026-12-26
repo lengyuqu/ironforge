@@ -64,6 +64,52 @@ async fn close_is_atomic_and_identical_retry_does_not_duplicate_comment() {
     )
     .await
     .unwrap();
+    // Prime the ordinary cache, then revoke directly to model a grant
+    // changed by a separate session. The transaction must ignore that cache.
+    use rg_db::entities::repo_collaborator;
+    let grant = repo_collaborator::ActiveModel {
+        repo_id: Set(repo.id),
+        user_id: Set(reader.id),
+        permission: Set("write".into()),
+        created_at: Set(now),
+        ..Default::default()
+    }
+    .insert(&db)
+    .await
+    .unwrap();
+    assert!(
+        rg_core::repo::service::can_write_repo(&db, &repo, Some(reader.id))
+            .await
+            .unwrap()
+    );
+    repo_collaborator::Entity::delete_by_id(grant.id)
+        .exec(&db)
+        .await
+        .unwrap();
+    assert!(matches!(
+        close_with_comment(
+            &db,
+            pr.id,
+            reader.id,
+            &pr.updated_at.to_rfc3339(),
+            &serde_json::to_value(&pr).unwrap(),
+            "must not post"
+        )
+        .await,
+        Err(rg_core::error::CoreError::Forbidden(_))
+    ));
+    // Even an unlocked discussion needs current read access on a private repo.
+    let mut private_repo = repo.clone().into_active_model();
+    private_repo.is_private = Set(true);
+    let private_repo = private_repo.update(&db).await.unwrap();
+    assert!(matches!(
+        rg_core::pull_request::discussion::begin_discussion_write(&db, repo.id, pr.id, reader.id)
+            .await,
+        Err(rg_core::error::CoreError::Forbidden(_))
+    ));
+    let mut public_repo = private_repo.into_active_model();
+    public_repo.is_private = Set(false);
+    public_repo.update(&db).await.unwrap();
     let set_lock = rg_core::pull_request::discussion::set_discussion_locked;
     assert!(set_lock(&db, repo.id, pr.id, reader.id, true)
         .await

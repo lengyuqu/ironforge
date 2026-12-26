@@ -1,21 +1,11 @@
 //! Serialize discussion lock changes with PR discussion writes.
 use crate::error::{CoreContext, CoreError, CoreResult};
 use rg_db::entities::pull_discussion_lock;
-use rg_db::ops::{pr_event_ops, pull_request_ops, repo_ops};
+use rg_db::ops::{pr_event_ops, pull_request_ops};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
     QueryFilter, Set, TransactionTrait,
 };
-
-async fn may_write(db: &DatabaseConnection, repo_id: i64, actor_id: i64) -> CoreResult<bool> {
-    let repo = repo_ops::find_by_id(db, repo_id)
-        .await?
-        .ok_or_else(|| CoreError::not_found("repository not found"))?;
-    if repo.archived {
-        return Err(CoreError::forbidden("repository is archived"));
-    }
-    crate::repo::service::can_write_repo(db, &repo, Some(actor_id)).await
-}
 
 async fn lock_pr(
     db: &DatabaseConnection,
@@ -46,14 +36,8 @@ async fn lock_pr(
             }
             return Err(CoreError::from(error));
         }
-        let repo = repository::Entity::find_by_id(repo_id)
-            .one(&txn)
-            .await?
-            .filter(|repo| repo.deleted_at.is_none())
-            .ok_or_else(|| CoreError::not_found("repository not found"))?;
-        if repo.archived {
-            return Err(CoreError::forbidden("repository is archived"));
-        }
+        // Defer non-locking reads until both locks have been acquired:
+        // MySQL would otherwise pin a snapshot from before the PR lock.
         match pull_request_ops::find_by_id_for_update(&txn, pr_id).await {
             Ok(Some(pr)) if pr.repo_id == repo_id => return Ok((txn, pr)),
             Ok(_) => return Err(CoreError::not_found("pull request not found")),
@@ -82,8 +66,25 @@ pub async fn begin_discussion_write(
     pr_id: i64,
     actor_id: i64,
 ) -> CoreResult<DatabaseTransaction> {
-    let writer = may_write(db, repo_id, actor_id).await?;
+    Ok(begin_checked_write(db, repo_id, pr_id, actor_id, false)
+        .await?
+        .0)
+}
+
+pub(super) async fn begin_checked_write(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    pr_id: i64,
+    actor_id: i64,
+    closing: bool,
+) -> CoreResult<(DatabaseTransaction, rg_db::entities::pull_request::Model)> {
     let (txn, pr) = lock_pr(db, repo_id, pr_id).await?;
+    let writer = crate::repo::service::discussion_access(&txn, repo_id, actor_id).await?;
+    if closing && pr.author_id != actor_id && !writer {
+        return Err(CoreError::forbidden(
+            "only the PR author or a repository writer may close this PR",
+        ));
+    }
     if !writer
         && pull_discussion_lock::Entity::find_by_id(pr.id)
             .one(&txn)
@@ -96,7 +97,7 @@ pub async fn begin_discussion_write(
             "pull request discussion is locked",
         ));
     }
-    Ok(txn)
+    Ok((txn, pr))
 }
 
 /// Change lock state once; repeated requests leave no extra event.
@@ -107,10 +108,10 @@ pub async fn set_discussion_locked(
     actor_id: i64,
     locked: bool,
 ) -> CoreResult<bool> {
-    if !may_write(db, repo_id, actor_id).await? {
+    let (txn, pr) = lock_pr(db, repo_id, pr_id).await?;
+    if !crate::repo::service::discussion_access(&txn, repo_id, actor_id).await? {
         return Err(CoreError::forbidden("write access required"));
     }
-    let (txn, pr) = lock_pr(db, repo_id, pr_id).await?;
     let existing = pull_discussion_lock::Entity::find_by_id(pr.id)
         .one(&txn)
         .await?;

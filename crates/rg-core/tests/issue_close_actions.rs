@@ -56,6 +56,33 @@ async fn close_reason_comment_retries_and_duplicate_graph_are_atomic() {
     let a_snapshot = serde_json::to_value(&a).unwrap();
     let b_snapshot = serde_json::to_value(&b).unwrap();
     let c_snapshot = serde_json::to_value(&c).unwrap();
+    // A stale route-level write grant must not authorize closing someone
+    // else's issue, even when the caller can still read the repository.
+    let other = user_ops::create_user(
+        &db,
+        &format!("other-{suffix}"),
+        &format!("other-{suffix}@example.invalid"),
+        "unused",
+        "Other",
+    )
+    .await
+    .unwrap();
+    assert!(matches!(
+        close_issue(
+            &db,
+            repo.id,
+            1,
+            other.id,
+            true,
+            &version,
+            &a_snapshot,
+            "completed",
+            None,
+            Some("must not post")
+        )
+        .await,
+        Err(rg_core::error::CoreError::Forbidden(_))
+    ));
     assert!(close_issue(
         &db,
         repo.id,

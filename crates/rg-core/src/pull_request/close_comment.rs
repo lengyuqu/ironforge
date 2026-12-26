@@ -24,11 +24,8 @@ pub async fn close_with_comment(
     let existing = pull_request_ops::find_by_id(db, pr_id)
         .await?
         .ok_or_else(|| CoreError::not_found("pull request not found"))?;
-    let txn =
-        super::discussion::begin_discussion_write(db, existing.repo_id, pr_id, actor_id).await?;
-    let pr = pull_request_ops::find_by_id_for_update(&txn, pr_id)
-        .await?
-        .ok_or_else(|| CoreError::not_found("pull request not found"))?;
+    let (txn, pr) =
+        super::discussion::begin_checked_write(db, existing.repo_id, pr_id, actor_id, true).await?;
     if pr.state == "closed" {
         let events = pr_event_ops::list_by_pr(&txn, pr.id).await?;
         let last_close = events

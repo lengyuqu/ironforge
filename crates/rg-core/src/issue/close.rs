@@ -41,30 +41,27 @@ pub async fn close_issue(
     if repo_id != target_repo {
         super::relations::lock_repository(&txn, repo_id.max(target_repo)).await?;
     }
+    // Lock before the first consistent read so MySQL sees grants revoked
+    // while waiting. SQLite already holds the graph writer lock. Resolve the
+    // coordinate through issue_ops afterwards to retain the ambiguity check.
+    if txn.get_database_backend() != DatabaseBackend::Sqlite {
+        use rg_db::entities::issue;
+        issue::Entity::find()
+            .filter(issue::Column::RepoId.eq(repo_id))
+            .filter(issue::Column::Number.eq(number))
+            .lock_exclusive()
+            .one(&txn)
+            .await?;
+    }
+    use crate::repo::service::discussion_access;
+    let writer = discussion_access(&txn, repo_id, actor_id).await?;
+    let actor_can_write = actor_can_write && writer;
+    if target_repo != repo_id {
+        discussion_access(&txn, target_repo, actor_id).await?;
+    }
     let issue = issue_ops::find_by_repo_and_number(&txn, repo_id, number)
         .await?
         .filter(|i| i.deleted_at.is_none())
-        .ok_or_else(|| CoreError::not_found("issue not found"))?;
-    // Lock the issue row before re-reading it. Lock/unlock and ordinary edits
-    // may not take the repository graph lock, and MySQL timestamps have only
-    // second precision, so a timestamp check alone cannot serialize them.
-    use rg_db::entities::issue as issue_entity;
-    issue_entity::Entity::update_many()
-        .col_expr(
-            issue_entity::Column::Id,
-            sea_orm::sea_query::Expr::col(issue_entity::Column::Id),
-        )
-        .filter(issue_entity::Column::Id.eq(issue.id))
-        .exec(&txn)
-        .await?;
-    let mut locked = issue_entity::Entity::find_by_id(issue.id);
-    if txn.get_database_backend() != DatabaseBackend::Sqlite {
-        locked = locked.lock_exclusive();
-    }
-    let issue = locked
-        .one(&txn)
-        .await?
-        .filter(|row| row.repo_id == repo_id && row.number == number && row.deleted_at.is_none())
         .ok_or_else(|| CoreError::not_found("issue not found"))?;
     if issue.author_id != actor_id && !actor_can_write {
         return Err(CoreError::forbidden("write access required"));

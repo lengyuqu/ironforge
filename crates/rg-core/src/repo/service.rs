@@ -217,6 +217,20 @@ pub async fn can_read_repo(
         return Ok(cached);
     }
 
+    let result = read_grant(db, repo, actor_id).await?;
+    let (result, cacheable) = apply_owner_cap(db, repo, actor_id, result, false).await?;
+
+    if cacheable {
+        set_perm_cache(repo.id, actor_id, false, result);
+    }
+    Ok(result)
+}
+
+async fn read_grant<C: ConnectionTrait>(
+    db: &C,
+    repo: &rg_db::entities::repository::Model,
+    actor_id: Option<i64>,
+) -> CoreResult<bool> {
     let result = match actor_id {
         Some(id) => {
             if id == repo.owner_id {
@@ -235,12 +249,85 @@ pub async fn can_read_repo(
         }
         None => false,
     };
-    let (result, cacheable) = apply_owner_cap(db, repo, actor_id, result, false).await?;
-
-    if cacheable {
-        set_perm_cache(repo.id, actor_id, false, result);
-    }
     Ok(result)
+}
+
+async fn write_grant<C: ConnectionTrait>(
+    db: &C,
+    repo: &rg_db::entities::repository::Model,
+    actor_id: Option<i64>,
+) -> CoreResult<bool> {
+    let result = match actor_id {
+        Some(id) => {
+            if id == repo.owner_id {
+                true
+            } else {
+                let perm =
+                    rg_db::ops::repo_collaborator_ops::get_permission(db, repo.id, id).await?;
+                let can_write_collab = matches!(perm.as_deref(), Some("write") | Some("admin"));
+                if can_write_collab {
+                    true
+                } else if let Some(org_id) = repo.org_id {
+                    if let Some(member) =
+                        rg_db::ops::org_ops::find_org_member(db, org_id, id).await?
+                    {
+                        if member.role == "owner" || member.role == "admin" {
+                            true
+                        } else {
+                            // A write team only grants access to the repos it is
+                            // mapped to; a team with no mapping keeps the
+                            // historical org-wide behaviour.
+                            rg_db::ops::org_ops::is_member_of_write_team_for_repo(
+                                db, org_id, id, repo.id,
+                            )
+                            .await?
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+        }
+        None => false,
+    };
+    Ok(result)
+}
+
+/// Recheck access after acquiring repository and object locks. Never use or
+/// populate the process cache with a transaction snapshot. The caller needs
+/// read access even when the discussion is unlocked or the actor is its author.
+/// Returns the current write grant for author and discussion-lock checks.
+pub(crate) async fn discussion_access(
+    tx: &sea_orm::DatabaseTransaction,
+    repo_id: i64,
+    actor_id: i64,
+) -> CoreResult<bool> {
+    use rg_db::entities::repository;
+    let repo = repository::Entity::find_by_id(repo_id)
+        .one(tx)
+        .await?
+        .filter(|repo| repo.deleted_at.is_none())
+        .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    if repo.archived {
+        return Err(CoreError::forbidden("repository is archived"));
+    }
+    let owner = match crate::agent::owner_cap(tx, actor_id).await? {
+        crate::agent::OwnerCap::None => None,
+        crate::agent::OwnerCap::Denied => {
+            return Err(CoreError::forbidden("account access denied"))
+        }
+        crate::agent::OwnerCap::Owner(id) => Some(id),
+    };
+    let mut writer = true;
+    for id in std::iter::once(actor_id).chain(owner) {
+        if repo.is_private && !read_grant(tx, &repo, Some(id)).await? {
+            return Err(CoreError::forbidden("read access required"));
+        }
+        writer = writer && write_grant(tx, &repo, Some(id)).await?;
+    }
+    Ok(writer)
 }
 
 /// Apply the owner cap to an actor whose own grant has just been computed.
@@ -328,41 +415,7 @@ pub async fn write_permission_repo(
         return Ok(cached);
     }
 
-    let result = match actor_id {
-        Some(id) => {
-            if id == repo.owner_id {
-                true
-            } else {
-                let perm =
-                    rg_db::ops::repo_collaborator_ops::get_permission(db, repo.id, id).await?;
-                let can_write_collab = matches!(perm.as_deref(), Some("write") | Some("admin"));
-                if can_write_collab {
-                    true
-                } else if let Some(org_id) = repo.org_id {
-                    if let Some(member) =
-                        rg_db::ops::org_ops::find_org_member(db, org_id, id).await?
-                    {
-                        if member.role == "owner" || member.role == "admin" {
-                            true
-                        } else {
-                            // A write team only grants access to the repos it is
-                            // mapped to; a team with no mapping keeps the
-                            // historical org-wide behaviour.
-                            rg_db::ops::org_ops::is_member_of_write_team_for_repo(
-                                db, org_id, id, repo.id,
-                            )
-                            .await?
-                        }
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            }
-        }
-        None => false,
-    };
+    let result = write_grant(db, repo, actor_id).await?;
     let (result, cacheable) = apply_owner_cap(db, repo, actor_id, result, true).await?;
 
     if cacheable {
