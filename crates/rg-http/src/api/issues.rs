@@ -3,7 +3,7 @@
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
-use axum::Json;
+use axum::{Extension, Json};
 use rg_db::ops::issue_ops::IssueSort;
 use serde::de::Error as _;
 use serde::{Deserialize, Serialize};
@@ -413,6 +413,7 @@ pub async fn list_issues(
     State(state): State<AppState>,
     Path((owner, repo)): Path<(String, String)>,
     headers: HeaderMap,
+    grant: Option<Extension<super::org_grants::GrantAccess>>,
     Query(params): Query<ListQuery>,
 ) -> impl IntoResponse {
     use rg_db::ops::issue_ops::{list_by_repo_filtered, IssueFilters, MilestoneFilter};
@@ -421,6 +422,9 @@ pub async fn list_issues(
         Ok(repository) => repository,
         Err(e) => return e.into_response(),
     };
+    if let Err(error) = super::org_grants::ensure_repository(grant.as_deref(), &repository) {
+        return error.into_response();
+    }
     let pagination = params.pagination.clamp();
     let limit = pagination.limit();
     let keyword = params.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
@@ -662,6 +666,7 @@ pub async fn create_issue(
     State(state): State<AppState>,
     Path((owner, repo)): Path<(String, String)>,
     headers: HeaderMap,
+    grant: Option<Extension<super::org_grants::GrantAccess>>,
     Json(req): Json<CreateIssueRequest>,
 ) -> impl IntoResponse {
     let user_id = match super::auth::extract_user_id(&headers, &state.jwt_secret) {
@@ -681,6 +686,9 @@ pub async fn create_issue(
         Err(e) => return e.into_response(),
     };
 
+    if let Err(error) = super::org_grants::ensure_repository(grant.as_deref(), &repo_model) {
+        return error.into_response();
+    }
     if repo_model.archived {
         return AppError::forbidden("repository is archived").into_response();
     }

@@ -66,6 +66,7 @@ pub mod mirrors;
 pub mod notification_prefs;
 pub mod notifications;
 pub mod org_access;
+pub mod org_grants;
 pub mod orgs;
 pub mod packages;
 pub mod pr_collab;
