@@ -853,7 +853,11 @@ async fn ai_search_code_inner(
     params: SearchCodeQuery,
     scoped: bool,
 ) -> Result<axum::response::Response, AppError> {
-    let repo = repo_access::require_read(&state, &headers, &owner, &name).await?;
+    let repo = if scoped {
+        repo_access::require_scoped_read(&state, &headers, &owner, &name).await?
+    } else {
+        repo_access::require_read(&state, &headers, &owner, &name).await?
+    };
 
     let limit = params.limit.unwrap_or(20).clamp(1, 100) as u64;
     let offset = params.offset.unwrap_or(0).max(0) as u64;
@@ -871,18 +875,20 @@ async fn ai_search_code_inner(
             let root = crate::api::repo_content::existing_repo_path(&state, &owner, &name)?;
             let git_ref = params.r#ref.unwrap_or(repo.default_branch);
             let repo_id = repo.id;
-            let (results, total, commit_sha) = crate::api::repo_content::run_blocking(move || {
+            let result = crate::api::repo_content::run_blocking(move || {
                 rg_core::search::code_indexer::search_git_tree(
                     &root, repo_id, &git_ref, &params.q, &filters, limit, offset,
                 )
             })
-            .await?;
+            .await;
             if scoped {
-                let current = repo_access::require_read(&state, &headers, &owner, &name).await?;
+                let current =
+                    repo_access::require_scoped_read(&state, &headers, &owner, &name).await?;
                 if current.id != repo_id {
                     return Err(AppError::not_found("repository no longer available"));
                 }
             }
+            let (results, total, commit_sha) = result?;
             let mut response = (
                 [
                     ("x-total-count", total.to_string()),

@@ -155,7 +155,11 @@ async fn search_commits_inner(
     params: CommitSearchQuery,
     scoped: bool,
 ) -> Result<Json<CommitSearchPage>, AppError> {
-    let repo = repo_access::require_read(&state, &headers, &owner, &name).await?;
+    let repo = if scoped {
+        repo_access::require_scoped_read(&state, &headers, &owner, &name).await?
+    } else {
+        repo_access::require_read(&state, &headers, &owner, &name).await?
+    };
     let repo_path = existing_repo_path(&state, &owner, &name)?;
 
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
@@ -239,18 +243,19 @@ async fn search_commits_inner(
 
     // The walk is git work over potentially many commits: keep it off the
     // async workers.
-    let page = crate::api::repo_content::run_blocking(move || {
+    let result = crate::api::repo_content::run_blocking(move || {
         rg_core::search::commit_search::search_commits(&repo_path, &query)
     })
-    .await
-    .map_err(AppError::from)?;
+    .await;
 
     if scoped {
-        let current = repo_access::require_read(&state, &headers, &owner, &name).await?;
+        let current = repo_access::require_scoped_read(&state, &headers, &owner, &name).await?;
         if current.id != repo.id {
             return Err(AppError::not_found("repository no longer available"));
         }
     }
+
+    let page = result.map_err(AppError::from)?;
 
     Ok(Json(CommitSearchPage {
         r#ref: page.git_ref,

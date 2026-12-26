@@ -516,6 +516,108 @@ async fn scoped_git_search_rechecks_access_after_waiting_for_lifecycle_guard() {
 }
 
 #[tokio::test]
+async fn scoped_search_rejects_a_revoked_pat_session_after_waiting() {
+    let (base, _db, root) = common::spawn_test_app_on_env_db_with_root().await;
+    let owner = format!("pat-{}", suffix("guard"));
+    let (owner_token, owner_id) =
+        register_full(&base, &owner, &format!("{owner}@example.com")).await;
+    let repo = "secret";
+    create_org_repo(&base, &owner_token, &owner, repo, None, true).await;
+
+    let worktree = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        rg_git::cli_gateway::global_gateway()
+            .as_ref()
+            .unwrap()
+            .run(args, Some(worktree.path()))
+            .unwrap()
+            .ensure_success()
+            .unwrap();
+    };
+    git(&["init", "--initial-branch=main"]);
+    git(&["config", "user.email", "test@example.com"]);
+    git(&["config", "user.name", "Test"]);
+    std::fs::write(worktree.path().join("secret.txt"), "secret content\n").unwrap();
+    git(&["add", "."]);
+    git(&["commit", "-m", "secret commit"]);
+    git(&[
+        "push",
+        root.join(&owner).join("secret.git").to_str().unwrap(),
+        "main",
+    ]);
+
+    let pat = json_response(Client::new().post(format!("{base}/api/v1/users/tokens"))
+        .bearer_auth(&owner_token).json(&json!({"name":"limited", "scopes":"repo:read", "repos":[format!("{owner}/{repo}")]})), StatusCode::CREATED).await;
+    let token_id = pat["id"].as_i64().unwrap();
+    // PAT middleware mints exactly this kind of JWT before the handler waits.
+    let session = rg_core::auth::jwt::generate_token_for(
+        owner_id,
+        &owner,
+        "test-secret-key",
+        1,
+        0,
+        Some(token_id),
+    )
+    .unwrap();
+    let urls = [
+        format!(
+            "{base}/api/v1/ai/repos/{owner}/{repo}/search/code?q=secret&source=git&scoped=true"
+        ),
+        format!("{base}/api/v1/repos/{owner}/{repo}/search/commits?q=secret&bounded=true"),
+    ];
+    for url in &urls {
+        assert_eq!(
+            Client::new()
+                .get(url)
+                .bearer_auth(pat["token"].as_str().unwrap())
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            Client::new()
+                .get(url)
+                .bearer_auth(&session)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            StatusCode::OK
+        );
+    }
+    let guard = rg_core::repo::service::lock_repository_lifecycle().await;
+    let mut requests = Vec::new();
+    for url in urls {
+        let session = session.clone();
+        requests.push(tokio::spawn(async move {
+            Client::new()
+                .get(url)
+                .bearer_auth(session)
+                .send()
+                .await
+                .unwrap()
+        }));
+    }
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    assert!(requests.iter().all(|request| !request.is_finished()));
+    let revoked = Client::new()
+        .delete(format!("{base}/api/v1/users/tokens/{token_id}"))
+        .bearer_auth(owner_token)
+        .send()
+        .await
+        .unwrap();
+    assert!(revoked.status().is_success());
+    drop(guard);
+    for request in requests {
+        let response = request.await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(!response.text().await.unwrap().contains("secret"));
+    }
+}
+
+#[tokio::test]
 #[ignore = "exercises the full 30-second scoped server deadline"]
 async fn scoped_search_lock_timeout_returns_no_repository_data() {
     let (base, _db) = spawn_test_app_on_env_db().await;
