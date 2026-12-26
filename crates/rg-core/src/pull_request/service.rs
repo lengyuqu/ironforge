@@ -1552,6 +1552,69 @@ pub async fn merge_pr_expecting_head(
     strategy: MergeStrategy,
     expected_head: Option<&str>,
 ) -> Result<MergeResult, MergeError> {
+    merge_pr_with_message(
+        db,
+        repo_root,
+        owner,
+        repo_name,
+        number,
+        strategy,
+        expected_head,
+        &MergeMessage::default(),
+    )
+    .await
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MergeMessage {
+    pub subject: Option<String>,
+    pub body: Option<String>,
+}
+
+impl MergeMessage {
+    pub fn validate(&self, strategy: MergeStrategy) -> CoreResult<()> {
+        if self.subject.is_none() && self.body.is_none() {
+            return Ok(());
+        }
+        if matches!(strategy, MergeStrategy::Rebase) {
+            return Err(CoreError::invalid_input(
+                "a custom merge message requires merge or squash",
+            ));
+        }
+        if self.subject.as_deref().is_some_and(|text| {
+            text.trim().is_empty() || text.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+        }) {
+            return Err(CoreError::invalid_input(
+                "merge subject must be a nonempty single line",
+            ));
+        }
+        if self.body.as_deref().is_some_and(|text| text.contains('\0')) {
+            return Err(CoreError::invalid_input("merge body cannot contain NUL"));
+        }
+        Ok(())
+    }
+
+    fn render(&self, default_subject: String) -> String {
+        let subject = self.subject.as_deref().unwrap_or(&default_subject);
+        match self.body.as_deref() {
+            Some(body) if !body.is_empty() => format!("{subject}\n\n{body}"),
+            _ => subject.to_string(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn merge_pr_with_message(
+    db: &DatabaseConnection,
+    repo_root: &std::path::Path,
+    owner: &str,
+    repo_name: &str,
+    number: i64,
+    strategy: MergeStrategy,
+    expected_head: Option<&str>,
+    message: &MergeMessage,
+) -> Result<MergeResult, MergeError> {
+    message.validate(strategy)?;
     let mut pr = get_pr(db, owner, repo_name, number).await?;
     crate::repo::service::ensure_repo_writable(db, pr.repo_id)
         .await
@@ -1600,6 +1663,7 @@ pub async fn merge_pr_expecting_head(
         pr.clone(),
         strategy,
         expected_head,
+        message,
     )
     .await;
     if result.is_err() {
@@ -1689,6 +1753,7 @@ pub async fn publish_head_ref(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn merge_claimed_pr(
     db: &DatabaseConnection,
     repo_root: &std::path::Path,
@@ -1697,6 +1762,7 @@ async fn merge_claimed_pr(
     pr: PullRequest,
     strategy: MergeStrategy,
     expected_head: Option<&str>,
+    message: &MergeMessage,
 ) -> Result<MergeResult, MergeError> {
     let repo_path = repo_root.join(format!("{}/{}.git", owner, repo_name));
     if !repo_path.exists() {
@@ -1762,9 +1828,10 @@ async fn merge_claimed_pr(
                 let repo_path = repo_path.clone();
                 let pr = pr.clone();
                 let merge_ref = merge_ref.clone();
+                let message = message.clone();
                 tokio::task::spawn_blocking(move || -> CoreResult<String> {
                     ensure_branch_exists(&repo_path, &pr.base_branch, "base")?;
-                    let sha = merge_from_ref(&repo_path, &pr, &merge_ref, strategy)?;
+                    let sha = merge_from_ref(&repo_path, &pr, &merge_ref, strategy, &message)?;
                     // Clean up fetched ref
                     if let Err(e) = gix_delete_ref(&repo_path, &merge_ref) {
                         tracing::warn!("failed to clean up fork ref '{}': {}", merge_ref, e);
@@ -1784,33 +1851,22 @@ async fn merge_claimed_pr(
     let merge_commit_sha = {
         let repo_path = repo_path.clone();
         let pr = pr.clone();
+        let message = message.clone();
         tokio::task::spawn_blocking(move || -> Result<String, MergeError> {
-            // Pinned to a reviewed commit: the head must still be exactly there,
-            // and the merge is then built from that commit id, not from the branch
-            // name, so a push that lands a moment later is not merged either.
-            if let Some(expected) = expected {
-                let current = rg_git::ops::try_rev_parse(
-                    &repo_path,
-                    &format!("refs/heads/{}", pr.head_branch),
-                )
-                .map_err(CoreError::from)?;
+            let ref_name = format!("refs/heads/{}", pr.head_branch);
+            let head = if let Some(expected) = expected {
+                let current =
+                    rg_git::ops::try_rev_parse(&repo_path, &ref_name).map_err(CoreError::from)?;
                 if current.as_deref() != Some(expected.as_str()) {
                     return Err(MergeError::HeadMoved { current, expected });
                 }
-                // Every strategy writes the result to the base branch now, so
-                // its absence is a state conflict, not an internal failure.
-                ensure_branch_exists(&repo_path, &pr.base_branch, "base")?;
-                return Ok(merge_from_ref(&repo_path, &pr, &expected, strategy)?);
-            }
-            // The head branch may have been deleted after the PR was opened;
-            // that is a state conflict, not a server fault.
-            ensure_branch_exists(&repo_path, &pr.head_branch, "head")?;
+                expected
+            } else {
+                ensure_branch_exists(&repo_path, &pr.head_branch, "head")?;
+                ref_name
+            };
             ensure_branch_exists(&repo_path, &pr.base_branch, "base")?;
-            Ok(match strategy {
-                MergeStrategy::Merge => do_merge_commit(&repo_path, &pr),
-                MergeStrategy::Squash => do_squash_merge(&repo_path, &pr),
-                MergeStrategy::Rebase => do_rebase_merge(&repo_path, &pr),
-            }?)
+            Ok(merge_from_ref(&repo_path, &pr, &head, strategy, &message)?)
         })
         .await
         .map_err(|e| CoreError::internal(format!("spawn_blocking task failed: {}", e)))??
@@ -1839,17 +1895,21 @@ fn merge_from_ref(
     pr: &PullRequest,
     merge_ref: &str,
     strategy: MergeStrategy,
+    message: &MergeMessage,
 ) -> CoreResult<String> {
     match strategy {
         MergeStrategy::Merge => {
-            let merge_msg = format!("Merge pull request #{} from {}", pr.number, pr.head_branch);
+            let merge_msg = message.render(format!(
+                "Merge pull request #{} from {}",
+                pr.number, pr.head_branch
+            ));
             gix_merge_no_ff(repo_path, &pr.base_branch, merge_ref, &merge_msg)
         }
         MergeStrategy::Squash => {
-            let squash_msg = format!(
+            let squash_msg = message.render(format!(
                 "Squash merge pull request #{} from {}",
                 pr.number, pr.head_branch
-            );
+            ));
             gix_squash_merge(repo_path, &pr.base_branch, merge_ref, &squash_msg)
         }
         MergeStrategy::Rebase => {
@@ -1966,32 +2026,6 @@ async fn update_pr_merged(
         merge_commit_sha,
         strategy: format!("{:?}", strategy).to_lowercase(),
     })
-}
-
-fn do_merge_commit(repo_path: &std::path::Path, pr: &PullRequest) -> CoreResult<String> {
-    let merge_msg = format!("Merge pull request #{} from {}", pr.number, pr.head_branch);
-    gix_merge_no_ff(repo_path, &pr.base_branch, &pr.head_branch, &merge_msg)
-}
-
-fn do_squash_merge(repo_path: &std::path::Path, pr: &PullRequest) -> CoreResult<String> {
-    let squash_msg = format!(
-        "Squash merge pull request #{} from {}",
-        pr.number, pr.head_branch
-    );
-    gix_squash_merge(repo_path, &pr.base_branch, &pr.head_branch, &squash_msg)
-}
-
-fn do_rebase_merge(repo_path: &std::path::Path, pr: &PullRequest) -> CoreResult<String> {
-    match rg_git::ops::rebase_merge(repo_path, &pr.base_branch, &pr.head_branch) {
-        Ok(rg_git::ops::RebaseOutcome::Rebased(sha)) => Ok(sha),
-        Ok(rg_git::ops::RebaseOutcome::Conflict(message)) => Err(CoreError::conflict(format!(
-            "rebase merge failed: {message}"
-        ))),
-        Ok(rg_git::ops::RebaseOutcome::BaseAdvanced) => Err(CoreError::Conflict(
-            "base branch advanced while rebasing".to_string(),
-        )),
-        Err(error) => Err(CoreError::internal(format!("rebase merge failed: {error}"))),
-    }
 }
 
 /// Set HEAD to point to a branch (equivalent to `git checkout <branch>` in a bare repo).
