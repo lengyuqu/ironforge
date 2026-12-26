@@ -388,7 +388,7 @@ fn inspect_cleanup_tag(path: &FsPath, release: &Release) -> Result<Option<TagObj
                     "release target cannot be resolved; verify its history and keep the tag",
                 )
             })?;
-        if tag.commit_sha != recorded.to_string() {
+        if tag.commit_sha != recorded {
             return Err(AppError::conflict(
                 "Git tag disagrees with the release target; inspect both objects and keep the tag",
             ));
@@ -473,7 +473,7 @@ fn remove_unshared_tag(path: &FsPath, name: &str, expected: &str) -> Result<Obje
     let git = repo_content::open_repo(path)?;
     let id = repo_refs::read_target(&git, &reference)?
         .ok_or_else(|| AppError::not_found("tag is absent"))?;
-    if id.to_string() != expected {
+    if id != expected {
         return Err(change_conflict());
     }
     require_unshared_git_tag(&git, &reference, id)?;
@@ -485,7 +485,7 @@ fn tag_readback(path: &FsPath, name: &str, expected: &str) -> Result<&'static st
     Ok(
         match repo_refs::read_target(&git, &repo_refs::tag_ref(name)?)? {
             None => "missing",
-            Some(id) if id.to_string() == expected => "retained",
+            Some(id) if id == expected => "retained",
             Some(_) => "changed",
         },
     )
