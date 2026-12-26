@@ -1,0 +1,17 @@
+# CI configuration scopes
+
+Organization and repository details advertise `supports_ci_scopes`. Organization CI Secrets and Variables use `/orgs/{name}/actions/secrets` and `/orgs/{name}/actions/variables`, with the configuration name appended for writes and deletion. Variables also support single-entry reads. The write body is `{"value": ..., "scope": {"visibility": ...}}`. Selected visibility requires `repository_ids`. Management requires organization admin and the existing repository PAT scope family.
+
+Repository administrators manage environment Secrets under `/repos/{owner}/{name}/actions/environments/by-name/{environment}/secrets`. Each Secret is attached to the environment ID resolved within that repository. Protected environment approvals are validated again with current grants at dispatch. Losing the approvals before dispatch fails the attempt without sending configuration. Retry of a protected job requires fresh approval.
+
+Selected repository IDs survive renames. Transfer out prevents inheritance. If the same repository returns to the organization, its selection applies again. Deleting and recreating a repository gives it a new ID. Private visibility uses current repository visibility. Organization administrator rights are checked at each management request. A job triggered by a caller whose write grant has been revoked loses inherited Secret and organization configuration access. Draft refs and pull request sources are excluded from that access.
+
+Within each type, environment, repository and organization are evaluated in that order. For a name available as either type, Secret wins. The effective configuration endpoint `/repos/{owner}/{name}/actions/configuration/effective` offers a metadata preview for repository administrators. It includes organization candidates only for unrestricted organization administrators. A null effective flag means the calling credential cannot determine that entry's precedence. The endpoint does not confer approval or dispatch rights.
+
+## Storage and recovery
+
+Migration `m20261226_130001_create_ci_scopes` adds `ci_org_configs`, `ci_org_config_repositories`, `ci_environment_secrets`, and `ci_job_secret_masks`. Organization and environment deletion cascade to their scoped configuration. Legacy environment Variables follow a rename and are cleared on environment deletion. Environment deletion with pipeline history still returns a conflict.
+
+Scoped Secrets share the repository Secret encryption envelope and key. The external Runner uses an encrypted per-job snapshot for redaction, so replacing or deleting a configuration value during an assignment does not affect that assignment's masking. Cleanly drain outstanding external assignments before upgrading. Restore the database together with its matching encryption configuration. This migration is forward-only. For full rollback, restore a pre-upgrade database backup with the corresponding server and encryption configuration. Updating an individual Secret is supported with `set`. Changing the instance encryption key requires re-entering affected Secret values under the new key, as with existing repository Secrets.
+
+Audit records contain the action, scope, configuration name and safe range metadata. Dispatch source records contain the job ID, name, type and chosen scope. Secret values are provided to the assigned Runner through the existing protected dispatch contract. Logs and step outputs pass through redaction before persistence.

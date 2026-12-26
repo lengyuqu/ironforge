@@ -20,6 +20,7 @@
 | [design/agent-principals.md](design/agent-principals.md) | Agent 账号、owner 上限、令牌、审计、通知、提交身份 |
 | [design/authorization.md](design/authorization.md) | 仓库三档权限、PAT 阶梯、路由元数据、审批原语、LDAP 组同步、Unit 级权限决策 |
 | [design/ci.md](design/ci.md) | CI 配置、Runner、第三方 Action 边界、Secret、密钥扫描、配额 |
+| [CI configuration scopes](p2-ci-scopes.md) | Organization and environment configuration, dispatch and recovery |
 | [design/adr-0001-third-party-actions.md](design/adr-0001-third-party-actions.md) | ADR：第三方 Action 执行与安全边界（Accepted） |
 | [design/data.md](design/data.md) | 数据库后端、BlobStorage、附件、Markdown 模板、备份边界 |
 | [design/issue-relations.md](design/issue-relations.md) | 父子 Issue 与阻塞依赖、权限、并发防环及迁移 |

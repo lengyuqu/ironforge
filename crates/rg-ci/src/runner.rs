@@ -49,6 +49,12 @@ fn execution_lock(repo: &Path, pipeline_id: i64) -> Arc<PipelineLock> {
     lock
 }
 
+struct JobExecution {
+    exit_code: i32,
+    log: String,
+    outputs: Option<String>,
+}
+
 /// Pipeline runner that executes stages/jobs sequentially.
 pub struct PipelineRunner {
     db: DatabaseConnection,
@@ -295,18 +301,17 @@ impl PipelineRunner {
 
                 match job_result {
                     Ok(None) => return Ok(()),
-                    Ok(Some((exit_code, log))) => {
+                    Ok(Some(JobExecution {
+                        exit_code,
+                        log,
+                        outputs,
+                    })) => {
                         let status = if exit_code == 0 { "success" } else { "failed" };
                         if exit_code != 0 && !job.allow_failure {
                             stage_failed = true;
                         }
                         if !pipeline_ops::finish_internal_job(
-                            &self.db,
-                            job.id,
-                            status,
-                            exit_code,
-                            &log,
-                            self.collect_step_outputs(job).await?,
+                            &self.db, job.id, status, exit_code, &log, outputs,
                         )
                         .await?
                         {
@@ -437,6 +442,7 @@ impl PipelineRunner {
     async fn collect_step_outputs(
         &self,
         job: &rg_db::entities::pipeline_job::Model,
+        masks: &[String],
     ) -> Result<Option<String>> {
         let Some(serde_json::Value::Array(steps)) = pipeline_ops::declared_steps(job) else {
             return Ok(None);
@@ -454,15 +460,14 @@ impl PipelineRunner {
             };
             match crate::step_output::parse_github_output(&content) {
                 Ok(values) => {
-                    outputs.extend(
-                        values
-                            .into_iter()
-                            .map(|(key, value)| (format!("{id}.{key}"), value)),
-                    );
+                    outputs.extend(values.into_iter().filter_map(|(key, value)| {
+                        let name = format!("{id}.{key}");
+                        let encryption = rg_core::auth::encryption::mask_values;
+                        (encryption(&name, masks) == name)
+                            .then(|| (name, encryption(&value, masks)))
+                    }));
                 }
-                Err(error) => {
-                    tracing::warn!(job_id = job.id, step_id = id, %error, "invalid step output")
-                }
+                Err(_) => tracing::warn!(job_id = job.id, "invalid CI step output"),
             }
         }
         Ok((!outputs.is_empty())
@@ -487,7 +492,7 @@ impl PipelineRunner {
         cache_key: Option<&str>,
         cache_paths: Option<&str>,
         timeout_seconds: Option<i64>,
-    ) -> Result<Option<(i32, String)>> {
+    ) -> Result<Option<JobExecution>> {
         if !pipeline_ops::start_internal_job(&self.db, job_id, self.pipeline_id).await? {
             return Ok(None);
         }
@@ -519,11 +524,7 @@ impl PipelineRunner {
             .await?
             .context("job not found while preparing outputs")?;
         let (mut job_environment, secret_values) = self
-            .job_environment(
-                ci_job_token.as_deref(),
-                variables,
-                job.environment_name.as_deref(),
-            )
+            .job_environment(ci_job_token.as_deref(), variables, Some(&job))
             .await?;
         job_environment
             .extend(pipeline_ops::job_output_environment(&self.db, self.pipeline_id, &job).await?);
@@ -626,20 +627,16 @@ impl PipelineRunner {
                 tracing::warn!(job_id, %error, "CI cache save failed; job remains successful");
             }
         }
-        result
-            .map(|(code, log)| {
-                Some((
-                    code,
-                    rg_core::auth::encryption::mask_values(&log, &secret_values),
-                ))
-            })
-            .map_err(|e| {
-                // Q3.3: Mask any error message before it reaches the job log,
-                // since docker/spawn errors may echo env values or secret content.
-                let raw = format!("{:#}", e);
-                let masked = rg_core::auth::encryption::mask_values(&raw, &secret_values);
-                anyhow::anyhow!(masked)
-            })
+        let (exit_code, log) = result.map_err(|error| {
+            let masked =
+                rg_core::auth::encryption::mask_values(&format!("{error:#}"), &secret_values);
+            anyhow::anyhow!(masked)
+        })?;
+        Ok(Some(JobExecution {
+            exit_code,
+            log: rg_core::auth::encryption::mask_values(&log, &secret_values),
+            outputs: self.collect_step_outputs(&job, &secret_values).await?,
+        }))
     }
 
     async fn wait_for_job_to_stop(&self, job_id: i64) {
@@ -837,13 +834,12 @@ impl PipelineRunner {
         &self,
         ci_job_token: Option<&str>,
         variables: Option<&str>,
-        environment_name: Option<&str>,
+        job: Option<&rg_db::entities::pipeline_job::Model>,
     ) -> Result<(Vec<(String, String)>, Vec<String>)> {
         let pipeline = pipeline_ops::get_pipeline(&self.db, self.pipeline_id)
             .await?
             .context("pipeline not found while preparing job environment")?;
         let mut env = std::collections::BTreeMap::new();
-        let mut secret_values = Vec::new();
         if let Some(json) = variables {
             let configured: std::collections::HashMap<String, String> =
                 serde_json::from_str(json).context("invalid stored CI job variables")?;
@@ -855,57 +851,14 @@ impl PipelineRunner {
                 }
             }
         }
-        if self.repo_id > 0 {
-            // Plain repository/environment variables override workflow-level
-            // variables of the same name; environment scope overrides the
-            // repository scope. Secrets are inserted afterwards and override
-            // both, so a secret can never be shadowed by a plain variable.
-            for (name, value) in rg_db::ops::ci_variable_ops::effective_for_job(
-                &self.db,
-                self.repo_id,
-                environment_name,
-            )
-            .await?
-            {
-                if valid_environment_name(&name) && !is_reserved_ci_variable(&name) {
-                    env.insert(name, value);
-                } else {
-                    tracing::warn!(variable = %name, "ignoring invalid or reserved CI variable");
-                }
-            }
-            // A draft branch is written by the party whose CI config runs here,
-            // and nobody reviews a draft. Injecting the repository's secrets
-            // into a job whose script the pusher chose would hand every secret
-            // to that pusher (T11, issue #18). This is not a filter on which
-            // secret: the whole injection is skipped.
-            let draft =
-                rg_core::repo::draft::is_draft_ref(&self.db, self.repo_id, &pipeline.ref_name)
-                    .await;
-            if draft {
-                tracing::info!(
-                    pipeline_id = self.pipeline_id,
-                    ref_name = %pipeline.ref_name,
-                    "draft branch: no repository secrets are injected"
-                );
-            } else if let Some(jwt_secret) = &self.jwt_secret {
-                let key = rg_core::auth::encryption::derive_key(jwt_secret);
-                for secret in
-                    rg_db::ops::ci_secret_ops::list_by_repo(&self.db, self.repo_id).await?
-                {
-                    if !valid_environment_name(&secret.name)
-                        || is_reserved_ci_variable(&secret.name)
-                    {
-                        continue;
-                    }
-                    let value = rg_core::auth::encryption::decrypt(&secret.encrypted_value, &key)
-                        .with_context(|| {
-                        format!("failed to decrypt CI secret '{}'", secret.name)
-                    })?;
-                    secret_values.push(value.clone());
-                    env.insert(secret.name, value);
-                }
-            }
-        }
+        let resolved = rg_core::ci::scopes::resolve_for_job(
+            &self.db,
+            &pipeline,
+            job,
+            self.jwt_secret.as_deref(),
+        )
+        .await?;
+        env.extend(resolved.values);
         env.insert("CI".into(), "true".into());
         env.insert("IRONFORGE".into(), "true".into());
         env.insert("CI_PIPELINE_ID".into(), self.pipeline_id.to_string());
@@ -929,7 +882,7 @@ impl PipelineRunner {
             "HOME".into(),
             self.workspace_path().to_string_lossy().into_owned(),
         );
-        Ok((env.into_iter().collect(), secret_values))
+        Ok((env.into_iter().collect(), resolved.masks))
     }
 
     fn workspace_path(&self) -> std::path::PathBuf {
@@ -1319,20 +1272,7 @@ fn valid_environment_name(name: &str) -> bool {
 }
 
 fn is_reserved_ci_variable(name: &str) -> bool {
-    name.starts_with(crate::condition::OUTPUT_ENV_PREFIX)
-        || matches!(
-            name,
-            "CI" | "IRONFORGE"
-                | "CI_PIPELINE_ID"
-                | "CI_COMMIT_SHA"
-                | "CI_SHA"
-                | "CI_REF"
-                | "CI_EVENT"
-                | "CI_JOB_TOKEN"
-                | "CI_OIDC_TOKEN_URL"
-                | "HOME"
-                | "PATH"
-        )
+    rg_core::ci::scopes::is_reserved(name)
 }
 
 #[cfg(test)]

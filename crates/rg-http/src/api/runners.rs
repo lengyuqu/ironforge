@@ -330,81 +330,30 @@ pub async fn poll_job(
                                 .ok()
                         })
                         .unwrap_or_default();
-                    for reserved in [
-                        "CI",
-                        "IRONFORGE",
-                        "CI_PIPELINE_ID",
-                        "CI_COMMIT_SHA",
-                        "CI_SHA",
-                        "CI_REF",
-                        "CI_EVENT",
-                        "CI_JOB_TOKEN",
-                        "CI_OIDC_TOKEN_URL",
-                    ] {
-                        variables.remove(reserved);
-                    }
-                    if let Some(pipeline) = &pipeline {
-                        // Plain repository/environment variables are injected
-                        // before secrets, so a secret with the same name wins.
-                        match rg_db::ops::ci_variable_ops::effective_for_job(
-                            &state.db,
-                            pipeline.repo_id,
-                            job.environment_name.as_deref(),
-                        )
-                        .await
-                        {
-                            Ok(values) => {
-                                for (name, value) in values {
-                                    if crate::api::ci_names::injectable_ci_name(&name) {
-                                        variables.insert(name, serde_json::json!(value));
-                                    }
-                                }
+                    variables.retain(|name, _| !rg_core::ci::scopes::is_reserved(name));
+                    let resolved = match prepare_scoped_configuration(
+                        &state,
+                        &job,
+                        pipeline.as_ref(),
+                    )
+                    .await
+                    {
+                        Ok(values) => values,
+                        Err(error) => {
+                            tracing::warn!(job_id = job.id, %error, "CI configuration could not be dispatched");
+                            if let Err(error) =
+                                fail_scoped_dispatch(&state, &job, runner_id, pipeline_id).await
+                            {
+                                tracing::error!(job_id = job.id, %error, "failed to close CI assignment");
                             }
-                            Err(error) => {
-                                tracing::error!(pipeline_id, %error, "failed to load CI variables for external runner");
-                                return Err(AppError::internal(
-                                    "failed to prepare job environment",
-                                )
-                                .into_response());
-                            }
+                            continue;
                         }
-                        // A draft branch (#18) runs the pusher's own CI config
-                        // unreviewed, so the repository's secrets are never sent
-                        // to a runner for it. This is the external-runner half
-                        // of the gate `PipelineRunner::job_environment` holds
-                        // for the internal one: with `external_runners = true`
-                        // that runner does not run at all (R18-7), so guarding
-                        // only there would leave the hole open. The whole
-                        // injection is skipped, not a per-secret filter.
-                        if rg_core::repo::draft::is_draft_ref(
-                            &state.db,
-                            pipeline.repo_id,
-                            &pipeline.ref_name,
-                        )
-                        .await
-                        {
-                            tracing::info!(
-                                pipeline_id,
-                                ref_name = %pipeline.ref_name,
-                                "draft branch: no repository secrets are sent to the runner"
-                            );
-                        } else {
-                            match decrypted_repo_secrets(&state, pipeline.repo_id).await {
-                                Ok(secrets) => {
-                                    for (name, value) in secrets {
-                                        variables.insert(name, serde_json::json!(value));
-                                    }
-                                }
-                                Err(error) => {
-                                    tracing::error!(pipeline_id, %error, "failed to load CI secrets for external runner");
-                                    return Err(AppError::internal(
-                                        "failed to prepare job environment",
-                                    )
-                                    .into_response());
-                                }
-                            }
-                        }
-                    }
+                    };
+                    variables.extend(
+                        resolved
+                            .into_iter()
+                            .map(|(key, value)| (key, serde_json::Value::String(value))),
+                    );
                     variables.insert("CI".into(), serde_json::json!("true"));
                     variables.insert("IRONFORGE".into(), serde_json::json!("true"));
                     variables.insert("CI_PIPELINE_ID".into(), serde_json::json!(pipeline_id));
@@ -458,6 +407,13 @@ pub async fn poll_job(
                         }
                     }
 
+                    match rg_db::ops::pipeline_ops::get_job(&state.db, job.id).await {
+                        Ok(Some(current))
+                            if current.status == "assigned"
+                                && current.runner_id == Some(runner_id) => {}
+                        Ok(_) => continue,
+                        Err(error) => return Err(AppError::internal(error).into_response()),
+                    }
                     let steps = rg_db::ops::pipeline_ops::declared_steps(&job);
                     let resp = PollJobResponse {
                         job_id: job.id,
@@ -626,7 +582,7 @@ pub async fn upload_log(
         return AppError::forbidden("job not assigned to this runner").into_response();
     }
 
-    let body = match secrets_for_job(&state, job.stage_id).await {
+    let body = match secrets_for_job(&state, job_id).await {
         Ok(secrets) => rg_core::auth::encryption::mask_values(&body, &secrets),
         Err(error) => {
             tracing::error!(job_id, %error, "failed to load secrets while masking runner log");
@@ -931,33 +887,59 @@ fn cache_key_header(headers: &HeaderMap) -> Result<&str, AppError> {
     Ok(key)
 }
 
-async fn decrypted_repo_secrets(
+async fn prepare_scoped_configuration(
     state: &AppState,
-    repo_id: i64,
-) -> anyhow::Result<Vec<(String, String)>> {
+    job: &rg_db::entities::pipeline_job::Model,
+    pipeline: Option<&rg_db::entities::pipeline::Model>,
+) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
+    let pipeline = pipeline.ok_or_else(|| anyhow::anyhow!("CI pipeline unavailable"))?;
+    let resolved = rg_core::ci::scopes::resolve_for_job(
+        &state.db,
+        pipeline,
+        Some(job),
+        Some(&state.jwt_secret),
+    )
+    .await?;
     let key = rg_core::auth::encryption::derive_key(&state.jwt_secret);
-    let mut values = Vec::new();
-    for secret in rg_db::ops::ci_secret_ops::list_by_repo(&state.db, repo_id).await? {
-        values.push((
-            secret.name,
-            rg_core::auth::encryption::decrypt(&secret.encrypted_value, &key)?,
-        ));
-    }
-    Ok(values)
+    let encrypted =
+        rg_core::auth::encryption::encrypt(&serde_json::to_string(&resolved.masks)?, &key)?;
+    rg_db::ops::ci_scope_ops::save_mask(&state.db, job.id, encrypted)
+        .await
+        .map_err(|_| anyhow::anyhow!("failed to record CI assignment redaction mask"))?;
+    Ok(resolved.values)
 }
 
-async fn secrets_for_job(state: &AppState, stage_id: i64) -> anyhow::Result<Vec<String>> {
-    let stage = rg_db::ops::pipeline_ops::get_stage_by_id(&state.db, stage_id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("pipeline stage not found"))?;
-    let pipeline = rg_db::ops::pipeline_ops::get_pipeline(&state.db, stage.pipeline_id)
-        .await?
-        .ok_or_else(|| anyhow::anyhow!("pipeline not found"))?;
-    Ok(decrypted_repo_secrets(state, pipeline.repo_id)
-        .await?
-        .into_iter()
-        .map(|(_, value)| value)
-        .collect())
+async fn fail_scoped_dispatch(
+    state: &AppState,
+    job: &rg_db::entities::pipeline_job::Model,
+    runner: i64,
+    pipeline: i64,
+) -> anyhow::Result<()> {
+    use rg_db::ops::pipeline_ops;
+    if pipeline_ops::finish_assigned_job(&state.db, job.id, runner, "error", -1, None).await? {
+        state
+            .log_write_queue
+            .write(job.id, "CI configuration could not be dispatched")
+            .await;
+        pipeline_ops::try_update_stage(&state.db, job.stage_id).await?;
+        if let Some(status) = pipeline_ops::try_update_pipeline(&state.db, pipeline).await? {
+            rg_core::ci::record_pipeline_completed(&state.db, pipeline, &status).await?;
+        }
+    }
+    Ok(())
+}
+
+async fn secrets_for_job(state: &AppState, job_id: i64) -> anyhow::Result<Vec<String>> {
+    use anyhow::Context;
+    let encrypted = rg_db::ops::ci_scope_ops::load_mask(&state.db, job_id)
+        .await
+        .map_err(|_| anyhow::anyhow!("failed to load CI assignment redaction mask"))?
+        .context("CI assignment has no redaction mask")?;
+    let key = rg_core::auth::encryption::derive_key(&state.jwt_secret);
+    let plaintext = rg_core::auth::encryption::decrypt(&encrypted, &key)
+        .map_err(|_| anyhow::anyhow!("failed to decrypt CI assignment redaction mask"))?;
+    serde_json::from_str(&plaintext)
+        .map_err(|_| anyhow::anyhow!("invalid CI assignment redaction mask"))
 }
 
 /// POST /api/v1/runners/:id/jobs/:job_id/finish
@@ -1000,14 +982,27 @@ pub async fn finish_job(
 
     let finished = match req.status.as_str() {
         "success" | "failure" | "failed" | "error" => {
-            let outputs = match req
-                .outputs
-                .filter(|outputs| !outputs.is_empty())
-                .map(|outputs| serde_json::to_string(&outputs))
-                .transpose()
+            let outputs = if let Some(mut outputs) =
+                req.outputs.filter(|outputs| !outputs.is_empty())
             {
-                Ok(outputs) => outputs,
-                Err(error) => return AppError::internal(error).into_response(),
+                let masks = match secrets_for_job(&state, job_id).await {
+                    Ok(masks) => masks,
+                    Err(_) => {
+                        return AppError::internal("failed to sanitize CI job outputs")
+                            .into_response()
+                    }
+                };
+                outputs.retain(|name, value| {
+                    let sanitize = rg_core::auth::encryption::mask_values;
+                    *value = sanitize(value, &masks);
+                    sanitize(name, &masks) == *name
+                });
+                match serde_json::to_string(&outputs) {
+                    Ok(text) => Some(text),
+                    Err(_) => return AppError::internal("invalid CI job outputs").into_response(),
+                }
+            } else {
+                None
             };
             match rg_db::ops::pipeline_ops::finish_assigned_job(
                 &state.db,

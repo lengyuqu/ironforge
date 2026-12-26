@@ -226,6 +226,22 @@ pub async fn can_read_repo(
     Ok(result)
 }
 
+/// Revalidate grants at the CI dispatch boundary without the permission cache.
+pub(crate) async fn ci_dispatch_access(
+    db: &DatabaseConnection,
+    repo: &rg_db::entities::repository::Model,
+    actor: i64,
+    write: bool,
+) -> CoreResult<bool> {
+    let actor = Some(actor);
+    let grant = if write {
+        !repo.archived && write_grant(db, repo, actor).await?
+    } else {
+        !repo.is_private || read_grant(db, repo, actor).await?
+    };
+    Ok(apply_owner_cap(db, repo, actor, grant, write).await?.0)
+}
+
 async fn read_grant<C: ConnectionTrait>(
     db: &C,
     repo: &rg_db::entities::repository::Model,

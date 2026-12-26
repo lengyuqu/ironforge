@@ -153,6 +153,7 @@ pub mod m20261225_190001_repo_event_retention_generation;
 pub mod m20261226_120001_organization_projects;
 pub mod m20261226_120002_project_planning;
 pub mod m20261226_120003_project_drafts;
+pub mod m20261226_130001_create_ci_scopes;
 
 use sea_orm_migration::prelude::*;
 
@@ -299,6 +300,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261226_120001_organization_projects::Migration),
             Box::new(m20261226_120002_project_planning::Migration),
             Box::new(m20261226_120003_project_drafts::Migration),
+            Box::new(m20261226_130001_create_ci_scopes::Migration),
         ]
     }
 }

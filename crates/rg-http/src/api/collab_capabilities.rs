@@ -70,6 +70,7 @@ pub struct CapabilitiesResponse {
     pub build_commit: Option<String>,
     /// True for a modified checkout; null when the build source is unknown.
     pub build_dirty: Option<bool>,
+    pub supports_ci_scopes: bool,
     /// Versioned, instance-wide REST behaviors; unknown names may be ignored.
     pub api_capabilities: Vec<String>,
     pub capabilities: Vec<CapabilityEntry>,
@@ -101,6 +102,7 @@ fn instance_response() -> CapabilitiesResponse {
         server_version: env!("CARGO_PKG_VERSION").to_string(),
         build_commit: match env!("IRONFORGE_BUILD_COMMIT") { "" => None, value => Some(value.to_owned()) },
         build_dirty: env!("IRONFORGE_BUILD_DIRTY").parse().ok(),
+        supports_ci_scopes: true,
         api_capabilities: vec!["wiki.revision_scope.v1".into(), "wiki.concurrent_update.v1".into(), "ci.default_branch.v1".into(), "repo.settings.patch.v1".into(), "actors.ref.v1".into(), "registry.skills.v1".into(), "registry.mcp_servers.v1".into(), "registry.discovery.v1".into(), "projects.v1".into()],
         capabilities: registry::all()
             .iter()
