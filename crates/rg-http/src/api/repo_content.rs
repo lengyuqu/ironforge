@@ -671,6 +671,9 @@ pub struct DeleteBranchQuery {
     /// otherwise), so a stale "this is merged" decision cannot discard new work.
     #[serde(default)]
     pub expected_sha: Option<String>,
+    /// Refuse if this path now resolves to a different stable repository ID.
+    #[serde(default)]
+    pub expected_repo_id: Option<i64>,
     /// Run every check and report what would be deleted. `X-Dry-Run: 1` means the same.
     #[serde(default)]
     pub dry_run: Option<bool>,
@@ -755,6 +758,12 @@ pub async fn delete_branch(
             Ok(r) => r,
             Err(e) => return e.into_response(),
         };
+    if params
+        .expected_repo_id
+        .is_some_and(|id| id != repo_model.id)
+    {
+        return AppError::conflict("repository identity changed; resolve it again").into_response();
+    }
     // The same branch limit as a file commit: a token limited to some branches
     // may only delete branches inside its limit.
     if let Some(claims) = extract_claims(&headers, &state.jwt_secret) {

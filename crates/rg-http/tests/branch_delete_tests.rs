@@ -267,6 +267,26 @@ async fn expected_sha_and_dry_run_protect_the_branch() {
     let f = Fixture::new("bd_cas").await;
     let first = f.commit(&f.jwt, "agent/c", "one.txt").await;
     let second = f.commit(&f.jwt, "agent/c", "two.txt").await;
+    let (status, repository) = f.call(reqwest::Method::GET, "", Some(&f.jwt), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(repository["supports_branch_delete_repo_id"], true);
+    let repo_id = repository["id"].as_i64().unwrap();
+    // A different repository at the same path and the same commit is not the
+    // repository the caller approved, for either dry-run or actual deletion.
+    for dry_run in [true, false] {
+        let (status, body) = f
+            .delete(
+                Some(&f.jwt),
+                "agent/c",
+                &format!(
+                    "?expected_sha={second}&expected_repo_id={}&dry_run={dry_run}",
+                    repo_id + 1
+                ),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CONFLICT, "{body}");
+        assert!(f.branches().await.contains(&"agent/c".to_string()));
+    }
 
     // The caller looked when the branch was at `first`; it has moved.
     let (status, body) = f
@@ -301,7 +321,11 @@ async fn expected_sha_and_dry_run_protect_the_branch() {
 
     // At the commit the caller saw, it goes.
     let (status, body) = f
-        .delete(Some(&f.jwt), "agent/c", &format!("?expected_sha={second}"))
+        .delete(
+            Some(&f.jwt),
+            "agent/c",
+            &format!("?expected_sha={second}&expected_repo_id={repo_id}"),
+        )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(!f.branches().await.contains(&"agent/c".to_string()));
