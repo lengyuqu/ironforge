@@ -37,6 +37,14 @@ pub struct TriggerPipelineParams<'a> {
     pub external_url: Option<&'a str>,
 }
 
+/// A retry starts a new pipeline but continues the source attempt's history.
+/// Both JSON fields must be committed with the new jobs before dispatch.
+pub struct PipelineRetry<'a> {
+    pub workflow_id: Option<&'a str>,
+    pub attempt_history_json: &'a str,
+    pub attempt_source_json: &'a str,
+}
+
 /// Parameters for resuming an existing pipeline after a manual gate.
 pub struct ResumePipelineParams<'a> {
     pub db: &'a DatabaseConnection,
@@ -90,6 +98,20 @@ pub trait CiTrigger: Send + Sync {
         &'a self,
         params: TriggerPipelineParams<'a>,
     ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>>;
+
+    /// Whether this engine can create and execute diagnostic retry attempts.
+    fn supports_retry_debug(&self) -> bool {
+        false
+    }
+
+    /// Publish a new pipeline with the previous attempt's frozen history.
+    fn trigger_retry<'a>(
+        &'a self,
+        _params: TriggerPipelineParams<'a>,
+        _retry: PipelineRetry<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<i64>> + Send + 'a>> {
+        Box::pin(async { anyhow::bail!("CI engine does not support recorded pipeline retries") })
+    }
 
     /// Resume an existing pipeline whose manual job has been released.
     fn resume_pipeline<'a>(

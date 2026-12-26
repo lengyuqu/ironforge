@@ -21,7 +21,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
 
-use rg_ci_isolation::process;
+use rg_ci_isolation::{debug, process};
 use rg_db::ops::pipeline_ops;
 
 /// Default maximum execution time per job: 1 hour.
@@ -499,14 +499,15 @@ impl PipelineRunner {
 
         tracing::info!(job_id, "Running job");
 
+        let pipeline = pipeline_ops::get_pipeline(&self.db, self.pipeline_id)
+            .await?
+            .context("pipeline not found while preparing job")?;
+
         // Generate CI_JOB_TOKEN if we have the secret and repo_id
         let ci_job_token = if let Some(ref secret) = self.jwt_secret {
             if self.repo_id > 0 {
-                let attempt = pipeline_ops::get_pipeline(&self.db, self.pipeline_id)
-                    .await?
-                    .as_ref()
-                    .and_then(pipeline_ops::selected_workflow_attempt)
-                    .map(|(attempt, _)| attempt);
+                let attempt =
+                    pipeline_ops::selected_workflow_attempt(&pipeline).map(|(attempt, _)| attempt);
                 rg_core::auth::ci_token::generate_ci_execution_token(
                     self.repo_id,
                     self.pipeline_id,
@@ -529,9 +530,10 @@ impl PipelineRunner {
         let job = pipeline_ops::get_job(&self.db, job_id)
             .await?
             .context("job not found while preparing outputs")?;
-        let (mut job_environment, secret_values) = self
+        let (mut job_environment, mut secret_values) = self
             .job_environment(ci_job_token.as_deref(), variables, Some(&job))
             .await?;
+        secret_values.extend(ci_job_token);
         job_environment
             .extend(pipeline_ops::job_output_environment(&self.db, self.pipeline_id, &job).await?);
         let cache = cache_spec(cache_key, cache_paths, &job_environment)?;
@@ -565,13 +567,9 @@ impl PipelineRunner {
         // CI config runs here, and no one reviews it. Host execution is never
         // granted there, whatever `ci.allow_host_execution` says: the setting is
         // about a repository its owners trust, and a draft is not that.
-        let draft_ref = match pipeline_ops::get_pipeline(&self.db, self.pipeline_id).await? {
-            Some(pipeline) => {
-                rg_core::repo::draft::is_draft_ref(&self.db, pipeline.repo_id, &pipeline.ref_name)
-                    .await
-            }
-            None => false,
-        };
+        let draft_ref =
+            rg_core::repo::draft::is_draft_ref(&self.db, pipeline.repo_id, &pipeline.ref_name)
+                .await;
         if image.is_none() && draft_ref {
             let msg = "Job has no `image` and this branch is an agent draft; draft CI runs in a container only (host execution is never granted to a draft branch).";
             tracing::warn!(job_id, "{}", msg);
@@ -594,6 +592,14 @@ impl PipelineRunner {
             return Ok(None);
         }
         let container = image.map(|image| (image, process::container_name(job_id)));
+        let diagnostic = pipeline_ops::pipeline_debug_enabled(&pipeline).then(|| {
+            let executor = if container.is_some() {
+                debug::Executor::Docker
+            } else {
+                debug::Executor::Shell
+            };
+            debug::Execution::start(debug::Runner::Embedded, executor, timeout_secs)
+        });
         let execution = async {
             let job = async {
                 if let Some((image, ref name)) = container {
@@ -614,6 +620,7 @@ impl PipelineRunner {
             _ = self.wait_for_job_to_stop(job_id) => None,
             result = execution => Some(result),
         };
+        let timed_out = matches!(&result, Some(Err(_)));
         let result = match result {
             Some(Ok(result)) => result,
             outcome => {
@@ -634,10 +641,24 @@ impl PipelineRunner {
             }
         }
         let (exit_code, log) = result.map_err(|error| {
-            let masked =
-                rg_core::auth::encryption::mask_values(&format!("{error:#}"), &secret_values);
+            let mut message = format!("{error:#}");
+            if let Some(diagnostic) = diagnostic.as_ref() {
+                message = diagnostic.log(debug::Outcome::FailedToExecute, &message);
+            }
+            let masked = rg_core::auth::encryption::mask_values(&message, &secret_values);
             anyhow::anyhow!(masked)
         })?;
+        let log = match diagnostic {
+            Some(diagnostic) => diagnostic.log(
+                if timed_out {
+                    debug::Outcome::TimedOut
+                } else {
+                    debug::Outcome::Exited(exit_code)
+                },
+                &log,
+            ),
+            None => log,
+        };
         Ok(Some(JobExecution {
             exit_code,
             log: rg_core::auth::encryption::mask_values(&log, &secret_values),

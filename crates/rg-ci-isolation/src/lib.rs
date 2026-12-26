@@ -28,6 +28,7 @@ use std::sync::Once;
 use anyhow::{bail, Result};
 
 pub mod condition;
+pub mod debug;
 pub mod process;
 
 /// Overrides the user the job container runs as.

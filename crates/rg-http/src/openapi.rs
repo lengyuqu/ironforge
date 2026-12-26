@@ -400,8 +400,10 @@ pub struct PaginatedRepoResponse {
         crate::api::drafts::delete,
         crate::api::ci::trigger_pipeline,
         crate::api::ci::retry_pipeline,
+        crate::api::ci::retry_pipeline_debug,
         crate::api::ci::cancel_pipeline,
         crate::api::ci::rerun_job,
+        crate::api::ci::rerun_job_debug,
         // Releases
         crate::api::releases::list_releases,
         crate::api::releases::create_release,

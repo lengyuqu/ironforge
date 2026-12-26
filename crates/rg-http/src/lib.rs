@@ -1337,6 +1337,10 @@ fn build_routes(
             post(api::ci::retry_pipeline),
         )
         .route(
+            "/repos/{owner}/{name}/pipelines/{id}/retry-debug",
+            post(api::ci::retry_pipeline_debug),
+        )
+        .route(
             "/repos/{owner}/{name}/pipelines/{id}/cancel",
             post(api::ci::cancel_pipeline),
         )
@@ -1627,6 +1631,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/pipelines/{pipeline_id}/jobs/{job_id}/rerun",
             post(api::ci::rerun_job),
+        )
+        .route(
+            "/repos/{owner}/{name}/pipelines/{pipeline_id}/jobs/{job_id}/rerun-debug",
+            post(api::ci::rerun_job_debug),
         )
         .route(
             "/repos/{owner}/{name}/actions/environments",
