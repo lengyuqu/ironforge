@@ -109,23 +109,14 @@ mod tests {
     #[tokio::test]
     async fn down_drops_the_column_and_up_puts_it_back() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
-        let steps = {
-            let migrations = crate::migrations::Migrator::migrations();
-            let position = migrations
-                .iter()
-                .rev()
-                .position(|migration| migration.name() == "m20261221_000001_add_repo_archived")
-                .expect("this migration must be registered");
-            (position + 1) as u32
-        };
+        crate::migrations::test_up_through(&db, "m20261221_000001_add_repo_archived").await;
 
-        crate::migrations::Migrator::down(&db, Some(steps))
+        crate::migrations::Migrator::down(&db, Some(1))
             .await
             .unwrap();
         assert!(!column_exists(&db, REPOSITORIES, "archived").await);
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261221_000001_add_repo_archived").await;
         assert!(column_exists(&db, REPOSITORIES, "archived").await);
     }
 }

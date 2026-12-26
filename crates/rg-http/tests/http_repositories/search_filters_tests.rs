@@ -77,6 +77,29 @@ async fn create_issue(env: &Env, token: &str, repo: &str, title: &str) -> Value 
     created.json::<Value>().await.unwrap()
 }
 
+async fn create_repo_with_branch(env: &Env, branch: &str) {
+    let client = reqwest::Client::new();
+    let repo = client
+        .post(format!("{}/api/v1/repos", env.base))
+        .bearer_auth(&env.owner)
+        .json(&serde_json::json!({"name":"qalpha", "auto_init":true}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(repo.status(), 201);
+    let commit = client
+        .post(format!(
+            "{}/api/v1/repos/q-owner/qalpha/contents/seed.txt",
+            env.base
+        ))
+        .bearer_auth(&env.owner)
+        .json(&serde_json::json!({"branch":branch,"message":"seed","content":"eA=="}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(commit.status(), 200);
+}
+
 #[tokio::test]
 async fn repo_qualifier_and_parameter_narrow_to_one_repository() {
     let env = env().await;
@@ -239,7 +262,7 @@ async fn a_quoted_value_with_spaces_is_one_token() {
 #[tokio::test]
 async fn pull_requests_are_searched_by_their_own_type_and_split_by_state() {
     let env = env().await;
-    create_repo(&env, &env.owner, "qalpha", false).await;
+    create_repo_with_branch(&env, "feature-open").await;
 
     let client = reqwest::Client::new();
     let created = client
@@ -284,7 +307,7 @@ async fn pull_requests_are_searched_by_their_own_type_and_split_by_state() {
 #[tokio::test]
 async fn a_pull_request_and_an_issue_with_the_same_number_are_not_confused() {
     let env = env().await;
-    create_repo(&env, &env.owner, "qalpha", false).await;
+    create_repo_with_branch(&env, "feature-one").await;
     let issue = create_issue(&env, &env.owner, "qalpha", "qneedle issue one").await;
     assert_eq!(issue["number"], 1);
 

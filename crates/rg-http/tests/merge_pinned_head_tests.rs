@@ -239,6 +239,29 @@ async fn the_rest_merge_still_answers_a_stale_expected_head_with_ref_advanced() 
     let reviewed = w.commit(&w.alice, "mr_alice", "agent/r", "r1.txt").await;
     w.open_pr(&w.alice, "mr_alice", "agent/r").await;
     let moved = w.commit(&w.alice, "mr_alice", "agent/r", "r2.txt").await;
+    // The contents endpoint runs head synchronization in a post-write task.
+    // Wait for that task so this test isolates the expected-SHA check rather
+    // than racing the separate stale-head protection gate.
+    let mut synced = false;
+    for _ in 0..100 {
+        let response = w
+            .client
+            .get(format!("{}/api/v1/repos/mr_alice/work/pulls/1", w.base))
+            .bearer_auth(&w.alice)
+            .send()
+            .await
+            .unwrap();
+        let pull: Value = response.json().await.unwrap();
+        if pull["head_sha"].as_str() == Some(moved.as_str()) {
+            synced = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        synced,
+        "pull request head did not synchronize to the branch tip"
+    );
     let resp = w
         .client
         .post(format!(
@@ -250,8 +273,9 @@ async fn the_rest_merge_still_answers_a_stale_expected_head_with_ref_advanced() 
         .send()
         .await
         .unwrap();
-    assert_eq!(resp.status(), StatusCode::CONFLICT);
+    let status = resp.status();
     let body: Value = resp.json().await.unwrap();
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
     assert_eq!(body["error"]["reason"], "REF_ADVANCED", "{body}");
     assert_eq!(body["error"]["details"]["current_sha"], moved.as_str());
 

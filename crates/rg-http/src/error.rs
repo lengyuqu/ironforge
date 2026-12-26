@@ -313,6 +313,8 @@ impl From<rg_core::project::ProjectError> for AppError {
             ),
             E::InvalidInput(msg) => Self::BadRequest(msg),
             E::Conflict(msg) => Self::Conflict(msg),
+            E::IssueNumberAmbiguous(msg) => Self::coded(StatusCode::CONFLICT, "ISSUE_NUMBER_AMBIGUOUS", msg)
+                .with_reason("issue_number_ambiguous", false, "resolve the historical issue-number conflict before retrying"),
             E::ProjectClosed => Self::coded(
                 StatusCode::CONFLICT,
                 "PROJECT_CLOSED",

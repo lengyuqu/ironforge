@@ -953,37 +953,11 @@ pub async fn create_review_comment(
             Ok(access) => access,
             Err(e) => return e.into_response(),
         };
-    let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
-        Ok(pr) => pr,
-        Err(e) => return AppError::from(e).into_response(),
-    };
-    let review = match req.review_id {
-        Some(review_id) => match rg_core::review::service::get_review(&state.db, review_id).await {
-            Ok(review) if review.repo_id == repo_model.id && review.pr_id == pr.id => review,
-            Ok(_) => return AppError::not_found("review not found").into_response(),
-            Err(e) => return AppError::from(e).into_response(),
-        },
-        None => match rg_core::review::service::submit_review(
-            &state.db,
-            repo_model.id,
-            number,
-            user_id,
-            rg_core::review::service::ReviewAction::Comment,
-            None,
-            req.commit_id.clone(),
-        )
-        .await
-        {
-            Ok(review) => review,
-            Err(e) => return AppError::from(e).into_response(),
-        },
-    };
-
-    match rg_core::review::service::create_review_comment(
+    match rg_core::review::service::create_review_comment_with_optional_review(
         &state.db,
         repo_model.id,
         number,
-        review.id,
+        req.review_id,
         user_id,
         req.path,
         req.line,

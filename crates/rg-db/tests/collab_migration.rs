@@ -67,18 +67,25 @@ async fn upgrade_rollback_and_reapply_on_the_configured_backend() {
 
     // Bring the database to the state just before this migration: the
     // "existing deployment" an upgrade starts from.
-    rg_db::run_migrations(&db).await.expect("migrate");
-    let all = Migrator::migrations().len();
+    let through_collaboration = Migrator::migrations()
+        .iter()
+        .position(|m| m.name() == "m20261104_000001_create_agent_collaboration")
+        .expect("collaboration migration registered")
+        + 1;
+    Migrator::up(&db, Some(through_collaboration as u32))
+        .await
+        .unwrap();
+    assert_eq!(present(&db).await, vec![true; 5]);
     Migrator::down(&db, Some(1))
         .await
-        .expect("roll back the newest migration");
+        .expect("roll back the collaboration migration");
     assert_eq!(
         present(&db).await,
         vec![false; 5],
         "rollback removes every collaboration table"
     );
     let applied: Vec<_> = Migrator::get_applied_migrations(&db).await.unwrap();
-    assert_eq!(applied.len(), all - 1);
+    assert_eq!(applied.len(), through_collaboration - 1);
 
     // Upgrade: applying the pending migration creates the tables over existing data.
     Migrator::up(&db, None).await.expect("upgrade");

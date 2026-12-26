@@ -718,7 +718,7 @@ pub async fn download_cache(
     Path((runner_id, job_id)): Path<(i64, i64)>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    let (job, repo_id) = match assigned_job_repo(&state, runner_id, job_id).await {
+    let (job, repo_id, reference) = match assigned_job_repo(&state, runner_id, job_id).await {
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
@@ -747,13 +747,21 @@ pub async fn download_cache(
                 Ok(policy) => policy,
                 Err(error) => return AppError::internal(error).into_response(),
             };
-            if let Err(error) = rg_db::ops::ci_retention_ops::upsert_cache_entry(
+            let entry = match rg_db::ops::ci_retention_ops::upsert_cache_entry(
                 &state.db,
                 repo_id,
                 &key_hash,
                 path.to_string_lossy().as_ref(),
                 bytes.len() as i64,
                 policy.cache_retention_days,
+            )
+            .await
+            {
+                Ok(entry) => entry,
+                Err(error) => return AppError::internal(error).into_response(),
+            };
+            if let Err(error) = rg_db::ops::ci_retention_ops::observe_cache_ref(
+                &state.db, entry.id, &reference, false,
             )
             .await
             {
@@ -781,7 +789,7 @@ pub async fn upload_cache(
 ) -> impl IntoResponse {
     use tokio::io::AsyncWriteExt;
 
-    let (job, repo_id) = match assigned_job_repo(&state, runner_id, job_id).await {
+    let (job, repo_id, reference) = match assigned_job_repo(&state, runner_id, job_id).await {
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
@@ -798,6 +806,20 @@ pub async fn upload_cache(
     let key_hash = crate::api::ci_caches::cache_key_hash(key);
     let path = crate::api::ci_caches::cache_archive_path(&state, repo_id, &key_hash);
     let _guard = rg_db::ops::ci_retention_ops::lock_cache_key(repo_id, &key_hash).await;
+    let previous =
+        match rg_db::ops::ci_retention_ops::find_cache_entry(&state.db, repo_id, &key_hash).await {
+            Ok(value) => value,
+            Err(error) => return AppError::internal(error).into_response(),
+        };
+    let new_entry = previous.is_none() && matches!(tokio::fs::try_exists(&path).await, Ok(false));
+    if let Some(entry) = &previous {
+        if let Err(error) =
+            rg_db::ops::ci_retention_ops::observe_cache_ref(&state.db, entry.id, &reference, false)
+                .await
+        {
+            return AppError::internal(error).into_response();
+        }
+    }
     let parent = match path.parent() {
         Some(parent) => parent,
         None => return AppError::internal("cache path has no parent").into_response(),
@@ -842,7 +864,7 @@ pub async fn upload_cache(
             return AppError::internal(error).into_response();
         }
     };
-    if let Err(error) = rg_db::ops::ci_retention_ops::upsert_cache_entry(
+    let entry = match rg_db::ops::ci_retention_ops::upsert_cache_entry(
         &state.db,
         repo_id,
         &key_hash,
@@ -852,13 +874,25 @@ pub async fn upload_cache(
     )
     .await
     {
-        // The archive was replaced but metadata could not be written: drop
-        // both so a stale row never points at missing/old data.
-        let _ = tokio::fs::remove_file(&path).await;
-        let _ =
-            rg_db::ops::ci_retention_ops::delete_cache_entry_by_key(&state.db, repo_id, &key_hash)
-                .await;
-        return AppError::internal(error).into_response();
+        Ok(entry) => entry,
+        Err(error) => {
+            // The archive was replaced but metadata could not be written: drop
+            // both so a stale row never points at missing/old data.
+            let _ = tokio::fs::remove_file(&path).await;
+            let _ = rg_db::ops::ci_retention_ops::delete_cache_entry_by_key(
+                &state.db, repo_id, &key_hash,
+            )
+            .await;
+            return AppError::internal(error).into_response();
+        }
+    };
+    if new_entry {
+        if let Err(error) =
+            rg_db::ops::ci_retention_ops::observe_cache_ref(&state.db, entry.id, &reference, true)
+                .await
+        {
+            return AppError::internal(error).into_response();
+        }
     }
     StatusCode::NO_CONTENT.into_response()
 }
@@ -867,7 +901,7 @@ async fn assigned_job_repo(
     state: &AppState,
     runner_id: i64,
     job_id: i64,
-) -> Result<(rg_db::entities::pipeline_job::Model, i64), AppError> {
+) -> Result<(rg_db::entities::pipeline_job::Model, i64, String), AppError> {
     let job = rg_db::ops::pipeline_ops::get_job(&state.db, job_id)
         .await
         .map_err(AppError::internal)?
@@ -883,7 +917,7 @@ async fn assigned_job_repo(
         .await
         .map_err(AppError::internal)?
         .ok_or_else(|| AppError::not_found("pipeline not found"))?;
-    Ok((job, pipeline.repo_id))
+    Ok((job, pipeline.repo_id, pipeline.ref_name))
 }
 
 fn cache_key_header(headers: &HeaderMap) -> Result<&str, AppError> {

@@ -1028,8 +1028,16 @@ mod soft_delete_tests {
         .await;
         assert!(triggers_before >= 3, "expected the repos_fts triggers");
 
-        // Upgrade across the rebuild.
-        migrations::Migrator::up(&db, None).await.expect("upgrade");
+        // Upgrade through the named namespace-index migration, which supplies
+        // the indexes checked below. Later migrations may be forward-only.
+        let target = migrations
+            .iter()
+            .position(|m| m.name() == "m20261022_000001_scope_repo_names_by_namespace")
+            .expect("namespace index migration");
+        let target_steps = target + 1 - before;
+        migrations::Migrator::up(&db, Some(target_steps as u32))
+            .await
+            .expect("upgrade");
 
         assert_eq!(scalar(&db, "SELECT COUNT(*) FROM repositories").await, 1);
         assert_eq!(
@@ -1093,7 +1101,7 @@ mod soft_delete_tests {
         // constraint; re-applying must then succeed again.
         //
         // Return to the same pre-rebuild schema even as migrations are appended.
-        let rollback_steps = migrations.len() - before;
+        let rollback_steps = target + 1 - before;
         migrations::Migrator::down(&db, Some(rollback_steps as u32))
             .await
             .expect("downgrade");
@@ -1115,7 +1123,7 @@ mod soft_delete_tests {
             .await,
             triggers_before
         );
-        migrations::Migrator::up(&db, None)
+        migrations::Migrator::up(&db, Some(target_steps as u32))
             .await
             .expect("re-upgrade");
         assert_eq!(scalar(&db, "SELECT COUNT(*) FROM repo_stars").await, 1);

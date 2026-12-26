@@ -933,6 +933,10 @@ fn build_routes(
             get(api::issues::get_issue).patch(api::issues::update_issue),
         )
         .route(
+            "/repos/{owner}/{name}/issues/{number}/close",
+            post(api::issues::close_issue_with_metadata),
+        )
+        .route(
             "/repos/{owner}/{name}/issues/{number}/relations",
             axum::routing::get(api::issue_relations::list_relations),
         )
@@ -1047,6 +1051,14 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/pulls/{number}",
             get(api::pulls::get_pr).patch(api::pulls::update_pr),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/close",
+            post(api::pulls::close_with_comment),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/lock",
+            put(api::pulls::lock_discussion).delete(api::pulls::unlock_discussion),
         )
         .route(
             "/repos/{owner}/{name}/pulls/{number}/assets",
@@ -1588,6 +1600,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/actions/caches/{cache_id}",
             axum::routing::delete(api::ci_caches::delete),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/caches/{cache_id}/ref-exclusive",
+            axum::routing::delete(api::ci_caches::delete_exclusive),
         )
         // Repository archive download
         .route(

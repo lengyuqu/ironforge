@@ -276,7 +276,7 @@ pub enum OwnerCap {
 }
 
 /// The cap that applies to `actor_id`. An unknown account is `Denied`.
-pub async fn owner_cap(db: &DatabaseConnection, actor_id: i64) -> CoreResult<OwnerCap> {
+pub async fn owner_cap<C: sea_orm::ConnectionTrait>(db: &C, actor_id: i64) -> CoreResult<OwnerCap> {
     let Some(actor) = user_ops::find_by_id(db, actor_id).await? else {
         return Ok(OwnerCap::Denied);
     };

@@ -218,22 +218,22 @@ async fn projects_migration_round_trip_and_delete_semantics() {
     )
     .await
     .unwrap();
-    project_ops::create_item(
-        &db,
-        project_item::ActiveModel {
-            project_id: Set(project.id),
-            source_repo_id: Set(repo_id),
-            object_type: Set("issue".into()),
-            object_id: Set(42),
-            status: Set("todo".into()),
-            note: Set(None),
-            version: Set(1),
-            created_by: Set(user_id),
-            created_at: Set(now),
-            updated_at: Set(now),
-            ..Default::default()
-        },
-    )
+    // This step exercises the historical schema before later columns exist;
+    // do not use a current model's returning query until all upgrades run.
+    project_item::Entity::insert(project_item::ActiveModel {
+        project_id: Set(project.id),
+        source_repo_id: Set(repo_id),
+        object_type: Set("issue".into()),
+        object_id: Set(42),
+        status: Set("todo".into()),
+        note: Set(None),
+        version: Set(1),
+        created_by: Set(user_id),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    })
+    .exec(&db)
     .await
     .unwrap();
 
@@ -247,16 +247,59 @@ async fn projects_migration_round_trip_and_delete_semantics() {
         .unwrap()
         .expect("project persisted across restart");
     assert_eq!(project.name, "migration-project");
+    // Exercise the schema through the archive marker. Later cache and
+    // retention migrations are intentionally forward-only.
+    let archive_name = "m20261225_130000_project_item_archive";
+    let archive_index = Migrator::migrations()
+        .iter()
+        .position(|migration| migration.name() == archive_name)
+        .expect("archive migration registered");
+    let remaining = archive_index + 1 - applied.len();
+    Migrator::up(&db, Some(remaining as u32))
+        .await
+        .expect("upgrade through archive");
+    assert_eq!(applied_names(&db).await.last().unwrap(), archive_name);
     let items = project_ops::list_items_by_project(&db, project.id)
         .await
         .unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].object_id, 42);
-
-    // Re-running migrations is a no-op.
-    rg_db::run_migrations(&db)
+    assert!(!items[0].archived, "historical items default to unarchived");
+    let item_id = items[0].id;
+    let archived =
+        project_ops::update_item_if_version(&db, item_id, 1, None, None, Some(true), Utc::now())
+            .await
+            .unwrap()
+            .unwrap();
+    assert!(archived.archived);
+    assert_eq!(archived.version, 2);
+    Migrator::down(&db, Some(1))
         .await
-        .expect("idempotent migrate");
+        .expect("roll back archive migration marker");
+    assert!(
+        project_ops::find_item_by_id(&db, item_id)
+            .await
+            .unwrap()
+            .unwrap()
+            .archived,
+        "rollback must retain archive data"
+    );
+    Migrator::up(&db, Some(1))
+        .await
+        .expect("reapply archive migration");
+    let retained = project_ops::find_item_by_id(&db, item_id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(retained.archived);
+    assert_eq!(retained.version, 2);
+
+    // Replaying the schema operation must preserve the archived item.
+    use sea_orm_migration::{MigrationTrait, SchemaManager};
+    rg_db::migrations::m20261225_130000_project_item_archive::Migration
+        .up(&SchemaManager::new(&db))
+        .await
+        .unwrap();
 
     // The unique constraint rejects a duplicate source object.
     let duplicate = project_ops::create_item(
@@ -360,7 +403,7 @@ async fn projects_migration_round_trip_and_delete_semantics() {
 
     // 7. Explicit rollback of the target migration: compute how many rows to
     // roll back from its located index instead of assuming it is the latest.
-    let total = Migrator::migrations().len();
+    let total = applied_names(&db).await.len();
     let steps_to_target = total.saturating_sub(index + 1) + 1;
     Migrator::down(&db, Some(steps_to_target as u32))
         .await
@@ -374,6 +417,9 @@ async fn projects_migration_round_trip_and_delete_semantics() {
     assert!(!has_table(&db, "project_items").await);
     // Reapply after rollback.
     Migrator::up(&db, None).await.expect("reapply migrations");
+    rg_db::run_migrations(&db)
+        .await
+        .expect("idempotent migrate");
     assert!(has_table(&db, "projects").await);
     assert!(has_table(&db, "project_items").await);
 }

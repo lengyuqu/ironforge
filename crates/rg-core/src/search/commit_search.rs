@@ -47,6 +47,8 @@ pub struct CommitQuery {
     pub order: Order,
     pub limit: u64,
     pub offset: u64,
+    /// Bound path-history traversal as well as the number of matches.
+    pub max_examined: Option<usize>,
 }
 
 /// One page of the answer.
@@ -64,29 +66,50 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
     let repo = gix::open(repo_path).map_err(|error| {
         CoreError::internal(format!("failed to open repository {repo_path:?}: {error}"))
     })?;
+    let commit_spec = format!("{}^{{commit}}", query.git_ref);
     let tip = repo
-        .rev_parse_single(query.git_ref.as_str())
+        .rev_parse_single(commit_spec.as_str())
         .map_err(|error| CoreError::not_found(format!("unknown ref '{}': {error}", query.git_ref)))?
         .detach();
+    // The branch or tag can move while a path-filtered walk starts. Resolve
+    // once and pass the immutable commit to the separate history helper.
+    let tip_sha = tip.to_string();
 
     // A path filter walks history with git's simplification rules; the whole
     // walk stays in gix so it matches `git log -- <path>`.
-    let candidates: Vec<gix::ObjectId> = match &query.path {
+    let (candidates, path_truncated): (Vec<gix::ObjectId>, bool) = match &query.path {
         Some(path) if !path.is_empty() => {
-            rg_git::history::commits_touching_path(repo_path, &query.git_ref, path, MAX_WALK)
+            if let Some(max_examined) = query.max_examined {
+                rg_git::history::commits_touching_path_bounded(
+                    repo_path,
+                    &tip_sha,
+                    path,
+                    MAX_WALK,
+                    max_examined,
+                )
                 .map_err(|error| CoreError::internal(error.to_string()))?
+            } else {
+                (
+                    rg_git::history::commits_touching_path(repo_path, &tip_sha, path, MAX_WALK)
+                        .map_err(|error| CoreError::internal(error.to_string()))?,
+                    false,
+                )
+            }
         }
         _ => {
             let walk = repo
                 .rev_walk([tip])
                 .all()
                 .map_err(|error| CoreError::internal(format!("failed to walk history: {error}")))?;
-            walk.take(MAX_WALK)
-                .filter_map(|info| info.ok().map(|info| info.id))
-                .collect()
+            (
+                walk.take(MAX_WALK)
+                    .filter_map(|info| info.ok().map(|info| info.id))
+                    .collect(),
+                false,
+            )
         }
     };
-    let truncated = candidates.len() >= MAX_WALK;
+    let truncated = path_truncated || candidates.len() >= MAX_WALK;
 
     let needle = query.text.trim().to_lowercase();
     let mut matches: Vec<(i64, CommitHit)> = Vec::new();
@@ -157,12 +180,21 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
         ));
     }
 
-    // `git log` already walks newest-first, but a path-filtered walk and an
-    // explicit ascending request both need a total order. The SHA is the
-    // tie-breaker: two commits can share a second.
+    // Bounded searches must select the same prefix as the cross-repository
+    // merge. Git traversal order can differ from author time, and the SHA
+    // tie-breaker stays ascending in both directions.
     let ascending = query.order == Order::Asc;
     let sort_by_date = matches!(query.sort, Some(SortKey::Created) | Some(SortKey::Updated));
-    if sort_by_date || ascending {
+    if query.max_examined.is_some() {
+        matches.sort_by(|a, b| {
+            let by_date = if ascending {
+                a.0.cmp(&b.0)
+            } else {
+                b.0.cmp(&a.0)
+            };
+            by_date.then_with(|| a.1.sha.cmp(&b.1.sha))
+        });
+    } else if sort_by_date || ascending {
         matches.sort_by(|a, b| {
             let order = a.0.cmp(&b.0).then_with(|| a.1.sha.cmp(&b.1.sha));
             if ascending {

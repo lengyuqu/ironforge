@@ -5,6 +5,7 @@
 //! `docs/design/projects.md` for the model, authorization boundary and the
 //! visibility rules; [`service`] implements them.
 
+mod filters;
 pub mod service;
 
 use serde::{Deserialize, Serialize};
@@ -31,6 +32,8 @@ pub enum ProjectError {
     InvalidInput(String),
     #[error("{0}")]
     Conflict(String),
+    #[error("{0}")]
+    IssueNumberAmbiguous(String),
     /// A closed project refuses every item write until it is reopened.
     #[error("the project is closed; reopen it before changing items")]
     ProjectClosed,
@@ -64,6 +67,11 @@ impl From<crate::error::CoreError> for ProjectError {
                 code: "VERSION_CONFLICT",
                 ..
             } => ProjectError::VersionConflict { current_version: 0 },
+            CoreError::Coded {
+                code: "ISSUE_NUMBER_AMBIGUOUS",
+                message,
+                ..
+            } => ProjectError::IssueNumberAmbiguous(message),
             CoreError::Coded { message, .. } => ProjectError::Conflict(message),
             CoreError::Internal(inner) => ProjectError::Internal(inner),
         }
@@ -113,6 +121,10 @@ pub struct ItemFilter {
     pub object_type: Option<String>,
     /// Current `owner/name` of a source repository.
     pub repo: Option<(String, String)>,
+    pub assignee: Option<String>,
+    pub label: Option<String>,
+    pub object_state: Option<String>,
+    pub archived: Option<bool>,
 }
 
 /// One page of visible items plus the visible totals.

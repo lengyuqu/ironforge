@@ -286,8 +286,14 @@ async fn merging_a_pr_whose_head_branch_is_gone_is_a_conflict() {
     let app = start().await;
     let (owner, _) = register_full(&app.base, "gone-owner", "gone-owner@example.com").await;
     repo_with_feature_branch(&app, &owner, "r").await;
-    // The head branch never exists (equivalent to it having been deleted).
+    // Open against a real branch, then remove its ref to simulate external loss.
+    write_on_branch(&app, &owner, "gone-owner", "r", "ghost").await;
     let pr = open_pr(&app, &owner, "gone-owner", "r", "ghost", false).await;
+    let bare = app.repo_root.join("gone-owner/r.git");
+    let head = rg_git::ops::try_rev_parse(&bare, "refs/heads/ghost")
+        .unwrap()
+        .unwrap();
+    rg_git::ops::delete_ref_if(&bare, "refs/heads/ghost", &head).unwrap();
 
     for strategy in ["merge", "squash", "rebase"] {
         let merged = call(
@@ -594,7 +600,8 @@ async fn review_database_failure_is_a_sanitised_500() {
     let app = start().await;
     let (owner, _) = register_full(&app.base, "revdb-owner", "revdb-owner@example.com").await;
     repo_with_feature_branch(&app, &owner, "r").await;
-    let pr = open_pr(&app, &owner, "revdb-owner", "r", "ghost", false).await;
+    write_on_branch(&app, &owner, "revdb-owner", "r", "feature").await;
+    let pr = open_pr(&app, &owner, "revdb-owner", "r", "feature", false).await;
 
     app.db
         .execute_unprepared("DROP TABLE pr_reviews")

@@ -30,7 +30,13 @@ pub async fn find_by_id_for_update(
         .exec(txn)
         .await
         .context("db: lock PR for update")?;
-    find_by_id(txn, id).await
+    // MySQL's consistent snapshot can predate the row lock. A locking read
+    // after the update observes the current row rather than that snapshot.
+    let mut query = PrEntity::find_by_id(id);
+    if ConnectionTrait::get_database_backend(txn) != DatabaseBackend::Sqlite {
+        query = query.lock_exclusive();
+    }
+    query.one(txn).await.context("db: read locked PR")
 }
 
 /// Find a PR by (repo_id, number).
@@ -268,14 +274,14 @@ pub async fn list_open_using_branch(
     let as_head = PrEntity::find()
         .filter(head_repository_condition(repo_id))
         .filter(pull_request::Column::HeadBranch.eq(branch))
-        .filter(pull_request::Column::State.eq("open"))
+        .filter(pull_request::Column::State.is_in(["open", "merging"]))
         .all(db)
         .await
         .context("db: find open PRs headed at branch")?;
     let as_base = PrEntity::find()
         .filter(pull_request::Column::RepoId.eq(repo_id))
         .filter(pull_request::Column::BaseBranch.eq(branch))
-        .filter(pull_request::Column::State.eq("open"))
+        .filter(pull_request::Column::State.is_in(["open", "merging"]))
         .all(db)
         .await
         .context("db: find open PRs based on branch")?;

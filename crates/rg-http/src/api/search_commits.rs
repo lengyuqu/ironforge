@@ -59,6 +59,9 @@ pub struct CommitSearchQuery {
     /// Sort direction: asc or desc (default desc, newest first).
     #[serde(default)]
     pub order: Option<String>,
+    /// Bound path-history traversal for cross-repository searches.
+    #[serde(default)]
+    pub bounded: Option<bool>,
 }
 
 /// One matching commit.
@@ -89,6 +92,14 @@ pub struct CommitSearchPage {
     /// The walk hit [`MAX_WALK`] before the history ended, so `total` is a
     /// lower bound.
     pub truncated: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scan_bounded: Option<bool>,
+    /// Stable repository identity for opt-in bounded scans.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<i64>,
+    /// Repository identity and read access were guarded and rechecked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_guarded: Option<bool>,
 }
 
 /// GET /api/v1/repos/{owner}/{name}/search/commits
@@ -104,6 +115,7 @@ pub struct CommitSearchPage {
         ("path" = Option<String>, Query, description = "Only commits touching this repository-relative path"),
         ("limit" = Option<u64>, Query, description = "Max rows (default 20, max 100)"),
         ("offset" = Option<u64>, Query, description = "Rows to skip (default 0)"),
+        ("bounded" = Option<bool>, Query, description = "Guard repository identity, recheck read access, and bound examined path-history commits to 2000"),
     ),
     responses(
         (status = 200, description = "Matching commits, newest first unless sort says otherwise", body = CommitSearchPage),
@@ -118,7 +130,36 @@ pub async fn search_commits(
     headers: HeaderMap,
     Query(params): Query<CommitSearchQuery>,
 ) -> Result<Json<CommitSearchPage>, AppError> {
-    let repo = repo_access::require_read(&state, &headers, &owner, &name).await?;
+    if params.bounded == Some(true) {
+        return tokio::time::timeout(std::time::Duration::from_secs(30), async move {
+            let _guard = rg_core::repo::service::lock_repository_lifecycle().await;
+            search_commits_inner(state, owner, name, headers, params, true).await
+        })
+        .await
+        .map_err(|_| {
+            AppError::coded(
+                axum::http::StatusCode::SERVICE_UNAVAILABLE,
+                "SCOPED_SEARCH_TIMEOUT",
+                "scoped search exceeded its server time budget",
+            )
+        })?;
+    }
+    search_commits_inner(state, owner, name, headers, params, false).await
+}
+
+async fn search_commits_inner(
+    state: AppState,
+    owner: String,
+    name: String,
+    headers: HeaderMap,
+    params: CommitSearchQuery,
+    scoped: bool,
+) -> Result<Json<CommitSearchPage>, AppError> {
+    let repo = if scoped {
+        repo_access::require_scoped_read(&state, &headers, &owner, &name).await?
+    } else {
+        repo_access::require_read(&state, &headers, &owner, &name).await?
+    };
     let repo_path = existing_repo_path(&state, &owner, &name)?;
 
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
@@ -126,6 +167,11 @@ pub async fn search_commits(
     let raw = params.q.clone().unwrap_or_default();
     let mut filters = SearchFilters::parse(&raw, rg_core::search::filters::Kind::Commits)
         .map_err(|error| AppError::bad_request(error.0))?;
+    if scoped && (filters.repo.is_some() || !filters.owners.is_empty()) {
+        return Err(AppError::bad_request(
+            "use --scope-repo instead of repository or owner qualifiers for scoped commit search",
+        ));
+    }
     // `path:` is a qualifier in `q` as well as a parameter; the parameter is
     // the explicit form and wins when the qualifier is absent.
     if filters.path.is_none() {
@@ -136,6 +182,9 @@ pub async fn search_commits(
         ));
     }
     if let Some(path) = &filters.path {
+        if path.trim().is_empty() {
+            return Err(AppError::bad_request("path filter cannot be empty"));
+        }
         if path.split('/').any(|part| part == ".." || part == ".") {
             return Err(AppError::bad_request("invalid path"));
         }
@@ -143,6 +192,9 @@ pub async fn search_commits(
     // The explicit parameters spell the same filters as the qualifiers; a
     // disagreement is reported rather than silently resolved.
     if let Some(author) = &params.author {
+        if author.trim().is_empty() {
+            return Err(AppError::bad_request("author filter cannot be empty"));
+        }
         match &filters.author {
             Some(existing) if existing != author => {
                 return Err(AppError::bad_request(
@@ -153,14 +205,28 @@ pub async fn search_commits(
         }
     }
     if let Some(sort) = &params.sort {
-        if filters.sort.is_none() {
-            filters.sort = parse_sort(sort)?;
+        if sort.trim().is_empty() {
+            return Err(AppError::bad_request("sort filter cannot be empty"));
         }
+        let requested = parse_sort(sort)?;
+        if filters.sort.is_some() && filters.sort != requested {
+            return Err(AppError::bad_request(
+                "the sort parameter conflicts with the sort: qualifier",
+            ));
+        }
+        filters.sort = requested;
     }
     if let Some(order) = &params.order {
-        if filters.order.is_none() {
-            filters.order = Some(parse_order(order)?);
+        if order.trim().is_empty() {
+            return Err(AppError::bad_request("order filter cannot be empty"));
         }
+        let requested = parse_order(order)?;
+        if filters.order.is_some() && filters.order != Some(requested) {
+            return Err(AppError::bad_request(
+                "the order parameter conflicts with the order: qualifier",
+            ));
+        }
+        filters.order = Some(requested);
     }
 
     let requested_ref = params
@@ -177,15 +243,24 @@ pub async fn search_commits(
         order: filters.order.unwrap_or(Order::Desc),
         limit,
         offset,
+        max_examined: params.bounded.filter(|value| *value).map(|_| MAX_WALK),
     };
 
     // The walk is git work over potentially many commits: keep it off the
     // async workers.
-    let page = crate::api::repo_content::run_blocking(move || {
+    let result = crate::api::repo_content::run_blocking(move || {
         rg_core::search::commit_search::search_commits(&repo_path, &query)
     })
-    .await
-    .map_err(AppError::from)?;
+    .await;
+
+    if scoped {
+        let current = repo_access::require_scoped_read(&state, &headers, &owner, &name).await?;
+        if current.id != repo.id {
+            return Err(AppError::not_found("repository no longer available"));
+        }
+    }
+
+    let page = result.map_err(AppError::from)?;
 
     Ok(Json(CommitSearchPage {
         r#ref: page.git_ref,
@@ -206,6 +281,9 @@ pub async fn search_commits(
         limit,
         offset,
         truncated: page.truncated,
+        scan_bounded: params.bounded.filter(|value| *value),
+        repository_id: params.bounded.filter(|value| *value).map(|_| repo.id),
+        scope_guarded: scoped.then_some(true),
     }))
 }
 

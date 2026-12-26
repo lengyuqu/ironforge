@@ -21,6 +21,7 @@ pub struct Model {
     /// Built-in status: `todo`, `in_progress` or `done`.
     pub status: String,
     pub note: Option<String>,
+    pub archived: bool,
     /// Optimistic-concurrency version; every accepted write increments it.
     pub version: i64,
     pub created_by: i64,

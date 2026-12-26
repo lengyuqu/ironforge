@@ -217,6 +217,20 @@ pub async fn can_read_repo(
         return Ok(cached);
     }
 
+    let result = read_grant(db, repo, actor_id).await?;
+    let (result, cacheable) = apply_owner_cap(db, repo, actor_id, result, false).await?;
+
+    if cacheable {
+        set_perm_cache(repo.id, actor_id, false, result);
+    }
+    Ok(result)
+}
+
+async fn read_grant<C: ConnectionTrait>(
+    db: &C,
+    repo: &rg_db::entities::repository::Model,
+    actor_id: Option<i64>,
+) -> CoreResult<bool> {
     let result = match actor_id {
         Some(id) => {
             if id == repo.owner_id {
@@ -235,12 +249,85 @@ pub async fn can_read_repo(
         }
         None => false,
     };
-    let (result, cacheable) = apply_owner_cap(db, repo, actor_id, result, false).await?;
-
-    if cacheable {
-        set_perm_cache(repo.id, actor_id, false, result);
-    }
     Ok(result)
+}
+
+async fn write_grant<C: ConnectionTrait>(
+    db: &C,
+    repo: &rg_db::entities::repository::Model,
+    actor_id: Option<i64>,
+) -> CoreResult<bool> {
+    let result = match actor_id {
+        Some(id) => {
+            if id == repo.owner_id {
+                true
+            } else {
+                let perm =
+                    rg_db::ops::repo_collaborator_ops::get_permission(db, repo.id, id).await?;
+                let can_write_collab = matches!(perm.as_deref(), Some("write") | Some("admin"));
+                if can_write_collab {
+                    true
+                } else if let Some(org_id) = repo.org_id {
+                    if let Some(member) =
+                        rg_db::ops::org_ops::find_org_member(db, org_id, id).await?
+                    {
+                        if member.role == "owner" || member.role == "admin" {
+                            true
+                        } else {
+                            // A write team only grants access to the repos it is
+                            // mapped to; a team with no mapping keeps the
+                            // historical org-wide behaviour.
+                            rg_db::ops::org_ops::is_member_of_write_team_for_repo(
+                                db, org_id, id, repo.id,
+                            )
+                            .await?
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                }
+            }
+        }
+        None => false,
+    };
+    Ok(result)
+}
+
+/// Recheck access after acquiring repository and object locks. Never use or
+/// populate the process cache with a transaction snapshot. The caller needs
+/// read access even when the discussion is unlocked or the actor is its author.
+/// Returns the current write grant for author and discussion-lock checks.
+pub(crate) async fn discussion_access(
+    tx: &sea_orm::DatabaseTransaction,
+    repo_id: i64,
+    actor_id: i64,
+) -> CoreResult<bool> {
+    use rg_db::entities::repository;
+    let repo = repository::Entity::find_by_id(repo_id)
+        .one(tx)
+        .await?
+        .filter(|repo| repo.deleted_at.is_none())
+        .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    if repo.archived {
+        return Err(CoreError::forbidden("repository is archived"));
+    }
+    let owner = match crate::agent::owner_cap(tx, actor_id).await? {
+        crate::agent::OwnerCap::None => None,
+        crate::agent::OwnerCap::Denied => {
+            return Err(CoreError::forbidden("account access denied"))
+        }
+        crate::agent::OwnerCap::Owner(id) => Some(id),
+    };
+    let mut writer = true;
+    for id in std::iter::once(actor_id).chain(owner) {
+        if repo.is_private && !read_grant(tx, &repo, Some(id)).await? {
+            return Err(CoreError::forbidden("read access required"));
+        }
+        writer = writer && write_grant(tx, &repo, Some(id)).await?;
+    }
+    Ok(writer)
 }
 
 /// Apply the owner cap to an actor whose own grant has just been computed.
@@ -328,41 +415,7 @@ pub async fn write_permission_repo(
         return Ok(cached);
     }
 
-    let result = match actor_id {
-        Some(id) => {
-            if id == repo.owner_id {
-                true
-            } else {
-                let perm =
-                    rg_db::ops::repo_collaborator_ops::get_permission(db, repo.id, id).await?;
-                let can_write_collab = matches!(perm.as_deref(), Some("write") | Some("admin"));
-                if can_write_collab {
-                    true
-                } else if let Some(org_id) = repo.org_id {
-                    if let Some(member) =
-                        rg_db::ops::org_ops::find_org_member(db, org_id, id).await?
-                    {
-                        if member.role == "owner" || member.role == "admin" {
-                            true
-                        } else {
-                            // A write team only grants access to the repos it is
-                            // mapped to; a team with no mapping keeps the
-                            // historical org-wide behaviour.
-                            rg_db::ops::org_ops::is_member_of_write_team_for_repo(
-                                db, org_id, id, repo.id,
-                            )
-                            .await?
-                        }
-                    } else {
-                        false
-                    }
-                } else {
-                    false
-                }
-            }
-        }
-        None => false,
-    };
+    let result = write_grant(db, repo, actor_id).await?;
     let (result, cacheable) = apply_owner_cap(db, repo, actor_id, result, true).await?;
 
     if cacheable {
@@ -1102,6 +1155,12 @@ pub(crate) fn lifecycle_lock() -> &'static tokio::sync::Mutex<()> {
     LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
+/// Serialize a bounded repository read with directory creation, rename and
+/// deletion. Callers must impose a deadline while holding this global guard.
+pub async fn lock_repository_lifecycle() -> tokio::sync::MutexGuard<'static, ()> {
+    lifecycle_lock().lock().await
+}
+
 /// Directory a deleted repository's data is moved to.
 ///
 /// It lives next to the live path (same filesystem, so the move is an atomic
@@ -1175,6 +1234,7 @@ pub async fn delete_repo_with_retention(
     let repo = repo_ops::find_by_id(db, repo_id)
         .await?
         .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    let _ref_safety = super::ref_safety::lock_repositories(&[repo_id]).await;
     let namespace = repo_namespace(db, &repo).await?;
     let live = repo_root.join(format!("{namespace}/{}.git", repo.name));
     let tombstone = tombstone_path(repo_root, &namespace, &repo.name, repo.id);
@@ -1654,6 +1714,7 @@ pub async fn archive_repo(
     archived: bool,
 ) -> CoreResult<rg_db::entities::repository::Model> {
     let _lifecycle = lifecycle_lock().lock().await;
+    let _guard = super::ref_safety::lock_repositories(&[repo_id]).await;
     let current = repo_ops::find_by_id(db, repo_id)
         .await?
         .ok_or_else(|| CoreError::not_found("repository not found"))?;
@@ -1754,6 +1815,7 @@ pub async fn rename_repo(
     // Serialize with settings updates and pushes touching the old path; the
     // settings handler re-checks the route identity after taking this guard.
     let _ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&old_path).await;
+    let _ref_safety = super::ref_safety::lock_repositories(&[repo_id]).await;
 
     let txn = db.begin().await?;
     // Lock the row and re-read inside the transaction. Retry short SQLite
@@ -2103,6 +2165,7 @@ pub async fn transfer_repo(
     let repo = find_repo_by_owner_name(db, owner, repo_name)
         .await?
         .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    let _ref_safety = super::ref_safety::lock_repositories(&[repo.id]).await;
 
     // Who may move the repository out of where it is now.
     //
@@ -2260,7 +2323,31 @@ pub async fn create_commit_status(
         ..Default::default()
     };
 
-    Ok(rg_db::ops::commit_status_ops::create_or_update(db, repo_id, sha, context, model).await?)
+    store_commit_status(db, repo_id, sha, context, model).await
+}
+
+/// Store a status and its repository event atomically. Callers enforce their
+/// existing authorization and validation before calling this function.
+pub async fn store_commit_status(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    sha: &str,
+    context: &str,
+    model: rg_db::entities::commit_status::ActiveModel,
+) -> CoreResult<rg_db::entities::commit_status::Model> {
+    let txn = db.begin().await?;
+    let status =
+        rg_db::ops::commit_status_ops::create_or_update(&txn, repo_id, sha, context, model).await?;
+    let payload = serde_json::json!({"status_id": status.id, "sha": status.sha, "context": status.context, "state": status.state, "creator_id": status.creator_id});
+    crate::webhook::service::record_event_in_txn(&txn, repo_id, "commit_status.changed", &payload)
+        .await?;
+    txn.commit().await?;
+    if let Err(error) =
+        crate::webhook::service::deliver_event(db, repo_id, "commit_status.changed", &payload).await
+    {
+        tracing::warn!(%error, "failed to deliver commit status event");
+    }
+    Ok(status)
 }
 
 /// List all statuses for a commit SHA in a repository.

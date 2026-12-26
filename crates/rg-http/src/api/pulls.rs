@@ -491,6 +491,16 @@ pub async fn get_pr(
             // Without an explicit capability, a client must not send a
             // pinned request to a server that would ignore its SHA.
             body["supports_expected_head_binding"] = serde_json::json!(true);
+            let locked = match rg_db::entities::pull_discussion_lock::Entity::find_by_id(pr.id)
+                .one(&state.db)
+                .await
+            {
+                Ok(value) => value.is_some(),
+                Err(error) => return AppError::from(error).into_response(),
+            };
+            body["discussion_locked"] = serde_json::json!(locked);
+            body["supports_discussion_lock"] = serde_json::json!(true);
+            body["supports_close_with_comment"] = serde_json::json!(true);
             if let Some(head_repo_id) = pr.head_repo_id {
                 match rg_core::repo::service::repo_owner_and_name_by_id(&state.db, head_repo_id)
                     .await
@@ -1245,6 +1255,157 @@ pub async fn cancel_merge_queue(
     {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => AppError::not_found("pull request is not queued").into_response(),
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+#[utoipa::path(put, path = "/repos/{owner}/{name}/pulls/{number}/lock", tag = "Pull Requests",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    responses((status = 200, description = "Discussion locked", body = serde_json::Value), (status = 403, description = "Write permission required")))]
+pub async fn lock_discussion(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    set_discussion_lock(state, owner, repo, number, headers, true).await
+}
+
+#[utoipa::path(delete, path = "/repos/{owner}/{name}/pulls/{number}/lock", tag = "Pull Requests",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    responses((status = 200, description = "Discussion unlocked", body = serde_json::Value), (status = 403, description = "Write permission required")))]
+pub async fn unlock_discussion(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: axum::http::HeaderMap,
+) -> impl IntoResponse {
+    set_discussion_lock(state, owner, repo, number, headers, false).await
+}
+
+async fn set_discussion_lock(
+    state: AppState,
+    owner: String,
+    repo: String,
+    number: i64,
+    headers: axum::http::HeaderMap,
+    locked: bool,
+) -> axum::response::Response {
+    let (repository, actor_id) = match require_write(&state, &headers, &owner, &repo).await {
+        Ok(value) => value,
+        Err(error) => return error.into_response(),
+    };
+    let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
+        Ok(value) => value,
+        Err(error) => return AppError::from(error).into_response(),
+    };
+    match rg_core::pull_request::discussion::set_discussion_locked(
+        &state.db,
+        repository.id,
+        pr.id,
+        actor_id,
+        locked,
+    )
+    .await
+    {
+        Ok(changed) => {
+            if changed {
+                crate::api::audit::record_write(
+                    &state.db,
+                    actor_id,
+                    if locked {
+                        "pull_request.lock"
+                    } else {
+                        "pull_request.unlock"
+                    },
+                    "pull_request",
+                    Some(pr.id),
+                    &format!("{owner}/{repo}#{number}"),
+                    &headers,
+                    serde_json::json!({"locked": locked}),
+                )
+                .await;
+            }
+            (
+                StatusCode::OK,
+                Json(serde_json::json!({"discussion_locked": locked, "changed": changed})),
+            )
+                .into_response()
+        }
+        Err(error) => AppError::from(error).into_response(),
+    }
+}
+
+#[derive(Deserialize, utoipa::ToSchema)]
+pub struct ClosePrWithCommentRequest {
+    pub expected_updated_at: String,
+    #[schema(value_type = Object)]
+    pub expected_snapshot: serde_json::Value,
+    pub comment: String,
+}
+
+#[utoipa::path(post, path = "/repos/{owner}/{name}/pulls/{number}/close", tag = "Pull Requests",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    request_body = ClosePrWithCommentRequest,
+    responses((status = 200, description = "Pull request closed with comment", body = UpdatedPrResponse), (status = 409, description = "Version or state conflict")))]
+pub async fn close_with_comment(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<ClosePrWithCommentRequest>,
+) -> impl IntoResponse {
+    let (repository, actor) =
+        match require_authenticated_read(&state, &headers, &owner, &repo).await {
+            Ok(value) => value,
+            Err(error) => return error.into_response(),
+        };
+    let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
+        Ok(value) => value,
+        Err(error) => return AppError::from(error).into_response(),
+    };
+    let writer =
+        match rg_core::repo::service::can_write_repo(&state.db, &repository, Some(actor)).await {
+            Ok(value) => value,
+            Err(error) => return AppError::from(error).into_response(),
+        };
+    if repository.archived {
+        return AppError::forbidden("repository is archived").into_response();
+    }
+    if pr.author_id != actor && !writer {
+        return AppError::forbidden("only the PR author or a repository writer may close this PR")
+            .into_response();
+    }
+    if let Err(error) = super::validation::require_valid_text(
+        &req.comment,
+        super::validation::MAX_BODY_LEN,
+        "comment body",
+    ) {
+        return error.into_response();
+    }
+    match rg_core::pull_request::close_comment::close_with_comment(
+        &state.db,
+        pr.id,
+        actor,
+        &req.expected_updated_at,
+        &req.expected_snapshot,
+        &req.comment,
+    )
+    .await
+    {
+        Ok((value, changed)) => {
+            if changed {
+                crate::api::audit::record_write(
+                    &state.db,
+                    actor,
+                    "pull_request.close",
+                    "pull_request",
+                    Some(value.id),
+                    &format!("{owner}/{repo}#{number}"),
+                    &headers,
+                    serde_json::json!({}),
+                )
+                .await;
+            }
+            (StatusCode::OK, Json(UpdatedPrResponse::from(value))).into_response()
+        }
         Err(error) => AppError::from(error).into_response(),
     }
 }

@@ -5,7 +5,7 @@
 //! live in `review_comments`; the two are kept apart here so editing or
 //! deleting a general comment can never touch a thread (and the reverse).
 
-use sea_orm::{ActiveModelTrait, DatabaseConnection, Set};
+use sea_orm::{ActiveModelTrait, DatabaseConnection, EntityTrait, Set};
 
 use rg_db::entities::{pr_review, pull_request};
 use rg_db::ops::{label_ops, pr_review_ops, pull_request_assignee_ops, pull_request_ops, user_ops};
@@ -375,14 +375,32 @@ pub async fn update_general_comment(
             "only the comment author can edit this comment",
         ));
     }
+    let txn = super::discussion::begin_discussion_write(db, pr.repo_id, pr.id, actor_id).await?;
+    let review = pr_review::Entity::find_by_id(review.id)
+        .one(&txn)
+        .await?
+        .filter(|review| {
+            review.pr_id == pr.id
+                && review.reviewer_id == actor_id
+                && is_general_comment_candidate(review)
+        })
+        .ok_or_else(|| CoreError::not_found("comment not found"))?;
+    if !rg_db::ops::review_comment_ops::list_by_review(&txn, review.id)
+        .await?
+        .is_empty()
+    {
+        return Err(CoreError::conflict(
+            "this review carries inline review comments",
+        ));
+    }
     let mut active: pr_review::ActiveModel = review.into();
     active.body = Set(Some(body));
     let updated = active
-        .update(db)
+        .update(&txn)
         .await
         .map_err(|error| CoreError::Internal(error.into()))?;
     rg_db::ops::pr_event_ops::record(
-        db,
+        &txn,
         pr.repo_id,
         pr.id,
         Some(actor_id),
@@ -391,6 +409,7 @@ pub async fn update_general_comment(
         serde_json::json!({ "review_id": updated.id }),
     )
     .await?;
+    txn.commit().await?;
     Ok(updated)
 }
 

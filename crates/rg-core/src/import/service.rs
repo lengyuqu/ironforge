@@ -1522,6 +1522,8 @@ async fn import_github_pr(
     user_map: &HashMap<String, i64>,
     milestone_map: &HashMap<String, i64>,
 ) -> Result<()> {
+    let (_guard, contended) =
+        crate::repo::ref_safety::lock_repositories_with_contention(&[repo_id]).await;
     let author_id = pr
         .user
         .as_ref()
@@ -1552,6 +1554,9 @@ async fn import_github_pr(
     } else {
         "open"
     };
+    if contended && state == "open" {
+        anyhow::bail!("repository refs changed concurrently; retry the pull request import");
+    }
 
     let model = rg_db::entities::pull_request::ActiveModel {
         id: sea_orm::NotSet,
@@ -2779,6 +2784,8 @@ async fn import_gitlab_mr(
     user_map: &HashMap<String, i64>,
     milestone_map: &HashMap<String, i64>,
 ) -> Result<()> {
+    let (_guard, contended) =
+        crate::repo::ref_safety::lock_repositories_with_contention(&[repo_id]).await;
     let author_id = mr
         .author
         .as_ref()
@@ -2807,6 +2814,9 @@ async fn import_gitlab_mr(
     } else {
         "open"
     };
+    if contended && state == "open" {
+        anyhow::bail!("repository refs changed concurrently; retry the merge request import");
+    }
 
     let head_sha = [
         mr.sha.as_deref(),

@@ -92,10 +92,10 @@
 | PATCH | `/projects/{id}` | `{name?, description?, expected_version}`；`description: null` 清空 |
 | POST | `/projects/{id}/close` | `{expected_version}` |
 | POST | `/projects/{id}/reopen` | `{expected_version}` |
-| GET | `/projects/{id}/items?status=&type=issue\|pr&repo=owner/name&page=&per_page=` | 过滤后的条目分页 + 全量可见统计 |
-| POST | `/projects/{id}/items` | `{repo:"owner/name", type:"issue"\|"pr", number, status?, note?}` → 201 |
+| GET | `/projects/{id}/items?status=&type=issue\|pr&repo=owner/name&assignee=&label=&object_state=&archived=&page=&per_page=` | 先按当前权限过滤，再按条件筛选和分页；高级筛选时统计匹配项，旧筛选的全量可见统计保持兼容 |
+| POST | `/projects/{id}/items` | `{repo:"owner/name", type:"issue"\|"pr", number, expected_object_id?, status?, note?}` → 201；指定稳定对象 ID 不匹配时拒绝写入 |
 | GET | `/projects/{id}/items/{item_id}` | 单条目（不可见按 404） |
-| PATCH | `/projects/{id}/items/{item_id}` | `{status?, note?, expected_version}`；`note: null` 清空 |
+| PATCH | `/projects/{id}/items/{item_id}` | `{status?, note?, archived?, expected_version}`；`note: null` 清空，归档不关闭项目或源对象 |
 | DELETE | `/projects/{id}/items/{item_id}?expected_version=N` | 204 |
 
 稳定错误码：`UNAUTHORIZED`(401)、`FORBIDDEN`(403)、`NOT_FOUND`(404)、`BAD_REQUEST`(400)、`VERSION_CONFLICT`(409，`details.current_version`)、`PROJECT_CLOSED`(409)、`ITEM_ALREADY_EXISTS`(409)。
@@ -105,6 +105,8 @@
 - 完全新增路由与表，不改 `/repos/{owner}/{name}/boards`、`ifg board`、`ifg project` 的行为、输出或 -R 语义。
 - 能力接口 `GET /collaboration/capabilities` 的 `api_capabilities` 追加 `projects.v1`，旧服务端没有该项，`ifg projects` 据此提示升级而不回退到创建仓库看板。
 - OpenAPI：新增路由与 DTO 均注册在 `openapi.rs`。
+- 项目详情声明 `supports_item_filters`、`supports_item_archive` 和 `supports_stable_item_write`；新客户端在对应请求前确认能力，避免旧服务端忽略字段后误报成功。
+- 新迁移 `m20261225_130000_project_item_archive` 为 `project_items.archived` 加默认 `false` 的非空列，不更改稳定身份索引。回退迁移标记保留该列和归档数据，重放幂等；完整降级需恢复升级前备份。
 
 ## 后续
 

@@ -32,9 +32,32 @@ pub fn commits_touching_path_page(
     repo_path: &Path,
     commitish: &str,
     path: &str,
-    mut offset: usize,
+    offset: usize,
     limit: usize,
 ) -> anyhow::Result<Vec<gix::ObjectId>> {
+    commits_touching_path_inner(repo_path, commitish, path, offset, limit, None).map(|(ids, _)| ids)
+}
+
+/// Search path history with a separate bound on examined commits.
+/// `truncated` means the scan budget ended before the reachable history did.
+pub fn commits_touching_path_bounded(
+    repo_path: &Path,
+    commitish: &str,
+    path: &str,
+    limit: usize,
+    max_examined: usize,
+) -> anyhow::Result<(Vec<gix::ObjectId>, bool)> {
+    commits_touching_path_inner(repo_path, commitish, path, 0, limit, Some(max_examined))
+}
+
+fn commits_touching_path_inner(
+    repo_path: &Path,
+    commitish: &str,
+    path: &str,
+    mut offset: usize,
+    limit: usize,
+    max_examined: Option<usize>,
+) -> anyhow::Result<(Vec<gix::ObjectId>, bool)> {
     let repo = gix::open(repo_path)
         .with_context(|| format!("failed to open repository: {}", repo_path.display()))?;
     let path = path.trim_matches('/');
@@ -48,7 +71,7 @@ pub fn commits_touching_path_page(
 
     let mut found = Vec::new();
     if limit == 0 {
-        return Ok(found);
+        return Ok((found, false));
     }
 
     // Max-heap on (commit time, earlier discovery first).
@@ -63,7 +86,16 @@ pub fn commits_touching_path_page(
     };
     push(&mut queue, tip.id, commit_time(&tip));
 
-    while let Some((_, _, id)) = queue.pop() {
+    let mut examined = HashSet::new();
+    let mut truncated = false;
+    'scan: while let Some((_, _, id)) = queue.pop() {
+        if let Some(max) = max_examined {
+            if !examined.contains(&id) && examined.len() >= max {
+                truncated = true;
+                break;
+            }
+            examined.insert(id);
+        }
         let commit = repo
             .find_object(id)
             .with_context(|| format!("commit {id} missing"))?
@@ -75,9 +107,17 @@ pub fn commits_touching_path_page(
         let changed = if parents.is_empty() {
             state.is_some()
         } else {
-            let mut parent_commits = Vec::with_capacity(parents.len());
+            let mut parent_commits =
+                Vec::with_capacity(parents.len().min(max_examined.unwrap_or(usize::MAX)));
             let mut same_as = None;
             for parent_id in &parents {
+                if let Some(max) = max_examined {
+                    if !examined.contains(parent_id) && examined.len() >= max {
+                        truncated = true;
+                        break 'scan;
+                    }
+                    examined.insert(*parent_id);
+                }
                 let parent = repo
                     .find_object(*parent_id)
                     .with_context(|| format!("parent {parent_id} missing"))?
@@ -115,7 +155,7 @@ pub fn commits_touching_path_page(
             }
         }
     }
-    Ok(found)
+    Ok((found, truncated))
 }
 
 fn path_state(commit: &gix::Commit<'_>, path: &str) -> anyhow::Result<PathState> {
@@ -148,6 +188,24 @@ mod tests {
 
     use super::*;
     use crate::cli_gateway::GitCommandGateway;
+
+    #[test]
+    fn bounded_path_history_counts_examined_commits_not_just_matches() {
+        let mut repo = Repo::new();
+        let target = repo.commit(&[("target.txt", "initial")], "target");
+        for n in 0..3 {
+            repo.commit(&[("other.txt", &format!("{n}"))], "other");
+        }
+        let (bounded, truncated) =
+            commits_touching_path_bounded(repo.path(), "main", "target.txt", 20, 2).unwrap();
+        assert!(bounded.is_empty());
+        assert!(truncated);
+        let full = commits_touching_path(repo.path(), "main", "target.txt", 20).unwrap();
+        assert_eq!(
+            full.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            vec![target]
+        );
+    }
 
     struct Repo {
         git: GitCommandGateway,

@@ -476,24 +476,14 @@ mod tests {
         );
     }
 
-    fn rollback_steps() -> u32 {
-        let migrations = crate::migrations::Migrator::migrations();
-        let position = migrations
-            .iter()
-            .rev()
-            .position(|migration| migration.name() == "m20261118_000001_create_symbol_graph")
-            .expect("this migration must be registered");
-        (position + 1) as u32
-    }
-
     #[tokio::test]
     async fn down_drops_both_tables_and_up_recreates_them() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261118_000001_create_symbol_graph").await;
         assert_eq!(table_exists(&db, SYMBOL_COMMITS).await, 1);
         assert_eq!(table_exists(&db, SYMBOL_DEFINITIONS).await, 1);
 
-        crate::migrations::Migrator::down(&db, Some(rollback_steps()))
+        crate::migrations::Migrator::down(&db, Some(1))
             .await
             .unwrap();
         assert_eq!(table_exists(&db, SYMBOL_DEFINITIONS).await, 0);
@@ -501,7 +491,7 @@ mod tests {
         assert_eq!(index_exists(&db, UQ_SYMBOL_DEFINITIONS_ANCHOR).await, 0);
         assert_eq!(index_exists(&db, IX_SYMBOL_DEFINITIONS_LOOKUP).await, 0);
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261118_000001_create_symbol_graph").await;
         assert_eq!(table_exists(&db, SYMBOL_COMMITS).await, 1);
         assert_eq!(table_exists(&db, SYMBOL_DEFINITIONS).await, 1);
         assert_eq!(index_exists(&db, UQ_SYMBOL_DEFINITIONS_ANCHOR).await, 1);

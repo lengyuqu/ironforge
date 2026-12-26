@@ -16,8 +16,8 @@ pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<RepoC
 }
 
 /// Find a collaborator by repo and user.
-pub async fn find_by_repo_and_user(
-    db: &DatabaseConnection,
+pub async fn find_by_repo_and_user<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     user_id: i64,
 ) -> Result<Option<RepoCollaborator>> {
@@ -40,8 +40,8 @@ pub async fn list_by_repo(db: &DatabaseConnection, repo_id: i64) -> Result<Vec<R
 
 /// Get the effective permission of a user on a repo.
 /// Returns: "admin" | "write" | "read" | None
-pub async fn get_permission(
-    db: &DatabaseConnection,
+pub async fn get_permission<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     user_id: i64,
 ) -> Result<Option<String>> {

@@ -10,7 +10,7 @@
 //! Run with:
 //! `IRONFORGE_TEST_DATABASE_URL=... cargo test -p rg-core --test multi_backend_search -- --ignored`
 
-use sea_orm::{NotSet, Set};
+use sea_orm::{ConnectionTrait, NotSet, Set, Statement, Value};
 
 use rg_core::search::filters::{Kind, SearchFilters};
 use rg_core::search::service::search;
@@ -122,6 +122,39 @@ async fn search_filters_ordering_and_paging_work_on_the_server_database() {
     let suffix = uuid::Uuid::new_v4().simple().to_string();
     let suffix = &suffix[..10];
     let fixture = fixture(&db, suffix).await;
+
+    // Repository filters are evaluated by the database before counting or paging.
+    let backend = db.get_database_backend();
+    db.execute_raw(Statement::from_sql_and_values(
+        backend,
+        rg_db::prepare_sql(
+            backend,
+            "UPDATE repositories SET stars_count = ?, topics = ? WHERE id = ?",
+        ),
+        [
+            Value::from(7_i64),
+            Value::from("[\"rust_lang\",\"tools\"]"),
+            Value::from(fixture.repo.id),
+        ],
+    ))
+    .await
+    .unwrap();
+    db.execute_raw(Statement::from_sql_and_values(backend,
+        rg_db::prepare_sql(backend, "INSERT INTO code_fts (repo_id, file_path, file_name, content, language) VALUES (?, ?, ?, ?, ?)"),
+        [Value::from(fixture.repo.id), Value::from("src/main.rs"), Value::from("main.rs"), Value::from("fn main() {}"), Value::from("Rust")]))
+        .await.unwrap();
+    for query in [
+        "stars:7 topic:rust_lang language:rust",
+        "stars:>7",
+        "topic:rust",
+    ] {
+        let filter =
+            SearchFilters::parse(&format!("{} {query}", fixture.needle), Kind::Repos).unwrap();
+        let (_, total) = search(&db, &filter, &[Kind::Repos], Some(fixture.user.id), 1, 1)
+            .await
+            .unwrap();
+        assert_eq!(total, i64::from(query.starts_with("stars:7 ")), "{query}");
+    }
 
     // Three issues on the same second: only the id tie-breaker keeps the order
     // total, which is what makes a page boundary safe on MySQL.

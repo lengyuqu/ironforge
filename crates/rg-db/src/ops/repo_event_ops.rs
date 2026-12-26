@@ -5,6 +5,25 @@ use sea_orm::*;
 
 use crate::entities::repo_event::{self, Entity};
 
+/// Serialize event-ID allocation for a repository until this transaction
+/// commits. This prevents a later committed ID overtaking an uncommitted one.
+pub async fn lock_event_stream(txn: &DatabaseTransaction, repo_id: i64) -> Result<(), DbErr> {
+    let backend = ConnectionTrait::get_database_backend(txn);
+    let sql = match backend {
+        DatabaseBackend::Sqlite => "INSERT INTO repo_event_retention_state (repo_id, generation) VALUES (?, 0) ON CONFLICT(repo_id) DO UPDATE SET generation = generation",
+        DatabaseBackend::Postgres => "INSERT INTO repo_event_retention_state (repo_id, generation) VALUES ($1, 0) ON CONFLICT(repo_id) DO UPDATE SET generation = repo_event_retention_state.generation",
+        DatabaseBackend::MySql => "INSERT INTO repo_event_retention_state (repo_id, generation) VALUES (?, 0) ON DUPLICATE KEY UPDATE generation = generation",
+        _ => return Err(DbErr::Custom("unsupported database backend for event ordering".into())),
+    };
+    txn.execute_raw(Statement::from_sql_and_values(
+        backend,
+        sql,
+        [repo_id.into()],
+    ))
+    .await?;
+    Ok(())
+}
+
 /// Append an event. Returns its id (the new cursor).
 ///
 /// Takes any [`ConnectionTrait`], so the row can be written on a
@@ -170,4 +189,21 @@ pub async fn delete_older_than(
         .exec(db)
         .await?
         .rows_affected)
+}
+
+/// Zero values when this repository has never had a deletion since migration.
+pub async fn retention_state(db: &DatabaseConnection, repo_id: i64) -> Result<(i64, i64), DbErr> {
+    use crate::entities::repo_event_retention_state;
+    let state = repo_event_retention_state::Entity::find_by_id(repo_id)
+        .one(db)
+        .await?
+        .map_or((0, 0), |row| (row.generation, row.deleted_through_id));
+    if state.0 < 0 || state.1 < 0 {
+        return Err(DbErr::Custom("invalid event retention state".into()));
+    }
+    Ok(state)
+}
+
+pub async fn retention_generation(db: &DatabaseConnection, repo_id: i64) -> Result<i64, DbErr> {
+    Ok(retention_state(db, repo_id).await?.0)
 }
