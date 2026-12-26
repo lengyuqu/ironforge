@@ -104,6 +104,7 @@ pub fn diff_commit(repo_path: &Path, sha: &str, parent: Option<usize>) -> CoreRe
         };
         let mut file = FileDiff {
             path: location.to_str_lossy().into_owned(),
+            old_path: None,
             status: status.into(),
             additions: 0,
             deletions: 0,

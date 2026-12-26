@@ -3,7 +3,6 @@
 use crate::error::{CoreContext, CoreError, CoreResult};
 use chrono::Utc;
 use sea_orm::{DatabaseConnection, EntityTrait, Set, TransactionTrait};
-use std::collections::HashMap;
 
 use rg_db::entities::pull_request::{self, Model as PullRequest};
 use rg_db::entities::repository as repo_entity;
@@ -707,6 +706,8 @@ pub struct PrDiff {
 #[derive(Debug, serde::Serialize)]
 pub struct FileDiff {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
     pub status: String, // added / modified / deleted / renamed
     pub additions: i64,
     pub deletions: i64,
@@ -790,7 +791,7 @@ pub fn compare_branches(
         head_sha: head_id.to_string(),
         commits,
         commits_truncated,
-        diff: diff_same_repo_snapshot(repo_path, &repository, base, head, base_id, head_id)?,
+        diff: diff_same_repo_snapshot(repo_path, base, head, base_id, head_id)?,
     })
 }
 
@@ -888,121 +889,78 @@ fn compute_same_repo_diff(repo_path: &std::path::Path, pr: &PullRequest) -> Core
     let repository = gix::open(repo_path).context("failed to open repository for PR diff")?;
     let base = comparison_branch(&repository, &pr.base_branch)?;
     let head = comparison_branch(&repository, &pr.head_branch)?;
-    diff_same_repo_snapshot(
-        repo_path,
-        &repository,
-        &pr.base_branch,
-        &pr.head_branch,
-        base,
-        head,
-    )
+    diff_same_repo_snapshot(repo_path, &pr.base_branch, &pr.head_branch, base, head)
 }
 
 fn diff_same_repo_snapshot(
     repo_path: &std::path::Path,
-    repository: &gix::Repository,
     base_branch: &str,
     head_branch: &str,
     base: gix::ObjectId,
     head: gix::ObjectId,
 ) -> CoreResult<PrDiff> {
-    let merge_base = repository
-        .merge_base(base, head)
-        .context("failed to compute the common ancestor")?
-        .ok_or_else(|| CoreError::invalid_input("branches do not have a common ancestor"))?
-        .to_string();
-    let head = head.to_string();
-    let (mut files, stats) = gix_diff_numstat(repo_path, merge_base.clone(), head.clone())?;
-    if !files.is_empty() {
-        let patch = super::gix_patch::unified_patch(repo_path, &merge_base, &head)
-            .map_err(CoreError::internal)?;
-        attach_patches(&mut files, &String::from_utf8_lossy(&patch));
-    }
-    Ok(PrDiff {
-        base_branch: base_branch.to_owned(),
-        head_branch: head_branch.to_owned(),
-        stats,
-        files_changed: files,
-    })
+    diff_from_tips(
+        repo_path,
+        base_branch,
+        head_branch,
+        &base.to_string(),
+        &head.to_string(),
+    )
 }
 
-/// Compute diff for cross-repo (fork) PR using a fetched ref.
+/// Compute diff for a fork PR using the fetched head revision.
 fn compute_cross_repo_diff(
     repo_path: &std::path::Path,
     base_branch: &str,
     fork_ref: &str,
     pr: &PullRequest,
 ) -> CoreResult<PrDiff> {
-    // Use gix tree-diff for numstat (files_changed + per-file additions/deletions)
-    let (files_changed, stats) = gix_diff_numstat(
+    diff_from_tips(
         repo_path,
-        format!("refs/heads/{}", base_branch),
-        fork_ref.to_string(),
-    )?;
-
-    // Unified diff patch via gix blob-diff（与 `git diff` 字节级对拍通过，见 gix_patch.rs）
-    let patch_bytes = super::gix_patch::unified_patch(repo_path, base_branch, fork_ref)
-        .map_err(CoreError::internal)?;
-    let patch_text = String::from_utf8_lossy(&patch_bytes);
-
-    let mut files = files_changed;
-    attach_patches(&mut files, &patch_text);
-
-    Ok(PrDiff {
-        base_branch: pr.base_branch.clone(),
-        head_branch: pr.head_branch.clone(),
-        stats,
-        files_changed: files,
-    })
+        base_branch,
+        &pr.head_branch,
+        &format!("refs/heads/{base_branch}"),
+        fork_ref,
+    )
 }
 
-fn attach_patches(files: &mut [FileDiff], unified_diff: &str) {
-    let patches = split_unified_diff(unified_diff);
-    for file in files {
-        if let Some(patch) = patches.get(&file.path) {
-            file.lines = parse_diff_lines(patch);
-            file.patch = Some(patch.clone());
-        }
-    }
-}
-
-fn split_unified_diff(unified_diff: &str) -> HashMap<String, String> {
-    let mut patches = HashMap::new();
-    let mut current_path: Option<String> = None;
-    let mut current_patch = String::new();
-    let mut in_hunk = false;
-
-    let flush =
-        |path: &mut Option<String>, patch: &mut String, patches: &mut HashMap<String, String>| {
-            if let Some(path) = path.take() {
-                patches.insert(path, std::mem::take(patch));
+fn diff_from_tips(
+    repo_path: &std::path::Path,
+    base_branch: &str,
+    head_branch: &str,
+    base: &str,
+    head: &str,
+) -> CoreResult<PrDiff> {
+    let patches = super::gix_patch::file_patches(repo_path, base, head)?;
+    let files_changed: Vec<_> = patches
+        .into_iter()
+        .map(|file| {
+            let patch = String::from_utf8(file.bytes).ok();
+            let lines = patch.as_deref().map(parse_diff_lines).unwrap_or_default();
+            let additions = lines.iter().filter(|line| line.kind == "addition").count() as i64;
+            let deletions = lines.iter().filter(|line| line.kind == "deletion").count() as i64;
+            FileDiff {
+                path: file.path,
+                old_path: file.old_path,
+                status: file.status.to_string(),
+                additions,
+                deletions,
+                patch_omitted: patch.is_none(),
+                patch,
+                lines,
             }
-        };
-
-    for line in unified_diff.split_inclusive('\n') {
-        if line.starts_with("diff --git ") {
-            flush(&mut current_path, &mut current_patch, &mut patches);
-            in_hunk = false;
-            let header = line.trim_end();
-            current_path = header
-                .split_whitespace()
-                .nth(3)
-                .map(|path| path.trim_start_matches("b/").trim_matches('"').to_string());
-        } else if line.starts_with("@@ ") {
-            in_hunk = true;
-        } else if let Some(path) = line
-            .strip_prefix("+++ ")
-            .map(str::trim)
-            .filter(|&path| !in_hunk && path != "/dev/null")
-        {
-            current_path = Some(path.trim_start_matches("b/").trim_matches('"').to_string());
-        }
-        if current_path.is_some() {
-            current_patch.push_str(line);
-        }
-    }
-    flush(&mut current_path, &mut current_patch, &mut patches);
-    patches
+        })
+        .collect();
+    Ok(PrDiff {
+        base_branch: base_branch.to_string(),
+        head_branch: head_branch.to_string(),
+        stats: DiffStats {
+            files_changed: files_changed.len() as i64,
+            total_additions: files_changed.iter().map(|file| file.additions).sum(),
+            total_deletions: files_changed.iter().map(|file| file.deletions).sum(),
+        },
+        files_changed,
+    })
 }
 
 pub(super) fn parse_diff_lines(patch: &str) -> Vec<DiffLine> {
@@ -1090,129 +1048,6 @@ fn resolve_ref_for_diff<'repo>(
             ))),
         },
     }
-}
-
-/// Compute per-file diff statistics using gix tree-to-tree diff.
-///
-/// Replaces `git diff --numstat` with native gix tree-diff + per-blob line counting.
-/// Returns file-level additions/deletions/status + aggregated totals.
-///
-/// On failure (e.g. missing refs), falls back with a generic error — the caller
-/// should handle gracefully.
-fn gix_diff_numstat(
-    repo_path: &std::path::Path,
-    old_ref: String,
-    new_ref: String,
-) -> CoreResult<(Vec<FileDiff>, DiffStats)> {
-    use gix::bstr::ByteSlice;
-
-    let repo = gix::open(repo_path)
-        .with_context(|| format!("failed to open repository: {:?}", repo_path))?;
-
-    let old_id = resolve_ref_for_diff(&repo, &old_ref)?;
-    let new_id = resolve_ref_for_diff(&repo, &new_ref)?;
-
-    // If refs point to the same tree, there are no changes
-    if old_id == new_id {
-        return Ok((
-            vec![],
-            DiffStats {
-                total_additions: 0,
-                total_deletions: 0,
-                files_changed: 0,
-            },
-        ));
-    }
-
-    let old_tree = old_id
-        .object()
-        .context("failed to get object for old ref")?
-        .peel_to_tree()
-        .map_err(|_| CoreError::internal(format!("{} is not a tree-ish", old_ref)))?;
-    let new_tree = new_id
-        .object()
-        .context("failed to get object for new ref")?
-        .peel_to_tree()
-        .map_err(|_| CoreError::internal(format!("{} is not a tree-ish", new_ref)))?;
-
-    let mut platform = old_tree
-        .changes()
-        .context("failed to create tree diff platform")?;
-    platform.options(|opts| {
-        opts.track_rewrites(None);
-    });
-
-    let mut files = Vec::new();
-    let mut total_additions = 0i64;
-    let mut total_deletions = 0i64;
-
-    let mut resource_cache = repo
-        .diff_resource_cache(
-            gix::diff::blob::pipeline::Mode::ToGit,
-            gix::diff::blob::pipeline::WorktreeRoots::default(),
-        )
-        .context("failed to create diff resource cache")?;
-
-    let file_count;
-    {
-        let files_ref = &mut files;
-        let total_add_ref = &mut total_additions;
-        let total_del_ref = &mut total_deletions;
-
-        platform
-            .for_each_to_obtain_tree(
-                &new_tree,
-                // gix 0.90 requires the callback to return `gix::Result<Action>`
-                // (`Action = ControlFlow<()>`) instead of an anyhow error.
-                |change| -> std::result::Result<gix::object::tree::diff::Action, gix::Error> {
-                    if super::gix_patch::is_tree_change(&change) {
-                        return Ok(std::ops::ControlFlow::Continue(()));
-                    }
-                    let location = change.location().to_str_lossy().to_string();
-
-                    let (additions, deletions) = change
-                        .diff(&mut resource_cache)
-                        .ok()
-                        .and_then(|mut p| p.line_counts().ok().flatten())
-                        .map(|c| (c.insertions as i64, c.removals as i64))
-                        .unwrap_or((0, 0));
-
-                    let status = match &change {
-                        gix::object::tree::diff::Change::Addition { .. } => "added",
-                        gix::object::tree::diff::Change::Deletion { .. } => "deleted",
-                        _ => "modified",
-                    };
-
-                    *total_add_ref += additions;
-                    *total_del_ref += deletions;
-
-                    files_ref.push(FileDiff {
-                        path: location,
-                        status: status.to_string(),
-                        additions,
-                        deletions,
-                        patch: None,
-                        lines: Vec::new(),
-                        patch_omitted: false,
-                    });
-
-                    resource_cache.clear_resource_cache_keep_allocation();
-                    Ok(std::ops::ControlFlow::Continue(()))
-                },
-            )
-            .map_err(|e| CoreError::internal(format!("tree-diff failed: {e}")))?;
-
-        file_count = files.len() as i64;
-    }
-
-    Ok((
-        files,
-        DiffStats {
-            total_additions,
-            total_deletions,
-            files_changed: file_count,
-        },
-    ))
 }
 
 // ── Merge ───────────────────────────────────────────────────────────────
@@ -2478,7 +2313,7 @@ mod diff_tests {
     use super::*;
 
     #[test]
-    fn splits_patch_by_file_and_parses_line_numbers() {
+    fn parses_patch_line_numbers() {
         let diff = concat!(
             "diff --git a/src/a.rs b/src/a.rs\n",
             "index 111..222 100644\n",
@@ -2489,16 +2324,8 @@ mod diff_tests {
             "-old\n",
             "+new\n",
             "+extra\n",
-            "diff --git a/README.md b/README.md\n",
-            "--- a/README.md\n",
-            "+++ b/README.md\n",
-            "@@ -1 +1 @@\n",
-            "-before\n",
-            "+after\n",
         );
-        let patches = split_unified_diff(diff);
-        assert_eq!(patches.len(), 2);
-        let lines = parse_diff_lines(&patches["src/a.rs"]);
+        let lines = parse_diff_lines(diff);
         assert!(lines.iter().any(|line| {
             line.kind == "deletion" && line.old_line == Some(3) && line.content == "old"
         }));
