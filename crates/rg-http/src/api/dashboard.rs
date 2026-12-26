@@ -435,6 +435,7 @@ pub struct WorkItemsQuery {
     org: Option<String>,
     #[serde(flatten)]
     pagination: PaginationParams,
+    pub exclude: Option<String>,
 }
 
 /// One row of `/users/me/work-items`. Repository-scoped rows fill `owner`,
@@ -649,6 +650,7 @@ fn work_section_query(
     params(
         ("section" = String, Query, description = "assigned_issues, requested_reviews, authored_pulls, failed_ci, pending_ci or unread_notifications"),
         ("org" = Option<String>, Query, description = "Restrict to one owner or organization namespace"),
+        ("exclude" = Option<String>, Query, description = "Exclude a comma-separated list of owner/name repositories"),
         ("page" = Option<u64>, Query, description = "Page number (1-based)"),
         ("per_page" = Option<u64>, Query, description = "Items per page (1-100)"),
     ),
@@ -687,8 +689,33 @@ pub async fn work_items(
     let db = &state.db;
     let backend = db.get_database_backend();
     let readers = rg_core::repo::service::private_repo_readers(db, Some(actor)).await?;
-    let (select, list_tail, mut list_params) =
+    let (select, mut list_tail, mut list_params) =
         work_section_query(backend, &query.section, actor, &readers, org)?;
+    let mut excluded = vec![];
+    if let Some(raw) = &query.exclude {
+        for value in raw.split(',') {
+            if excluded.len() == 32 {
+                return Err(AppError::bad_request(
+                    "exclude accepts at most 32 repositories",
+                ));
+            }
+            let repo = rg_core::search::filters::RepoSelector::parse(value.trim())
+                .map_err(|error| AppError::bad_request(error.0))?;
+            excluded.push(repo);
+        }
+    }
+    let order = list_tail
+        .rfind("\nORDER BY ")
+        .ok_or_else(|| AppError::internal("work items query lacks ORDER BY"))?;
+    let mut conditions = String::new();
+    for repo in &excluded {
+        conditions.push_str(" AND (r.id IS NULL OR NOT (LOWER(COALESCE(o.name, u.username, '')) = ? AND LOWER(r.name) = ?))");
+        list_params.extend([
+            repo.owner.to_ascii_lowercase().into(),
+            repo.name.to_ascii_lowercase().into(),
+        ]);
+    }
+    list_tail.insert_str(order, &conditions);
     // The count uses the same FROM/WHERE as the list, so keep them in sync.
     let from_start = list_tail
         .find("FROM ")
@@ -757,8 +784,14 @@ pub async fn work_items(
             created_at: text(12),
         });
     }
+    let response = PaginatedResponse::new(items, &params, total);
+    let mut response =
+        serde_json::to_value(response).map_err(|error| AppError::internal(error.to_string()))?;
+    if !excluded.is_empty() {
+        response["applied_filters"] = serde_json::json!(["exclude"]);
+    }
     Ok((
         [(axum::http::header::CACHE_CONTROL, "private, no-store")],
-        Json(PaginatedResponse::new(items, &params, total)),
+        Json(response),
     ))
 }
