@@ -991,7 +991,23 @@ mod tests {
     #[tokio::test]
     async fn an_item_write_that_observed_open_before_close_rechecks_under_lock() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        db.execute_unprepared("CREATE TABLE projects (id INTEGER PRIMARY KEY, owner_id INTEGER, organization_id INTEGER, name TEXT, description TEXT, state TEXT, version INTEGER, created_at TEXT, updated_at TEXT)").await.unwrap();
+        db.execute_unprepared(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY,
+                owner_id INTEGER,
+                organization_id INTEGER,
+                name TEXT,
+                description TEXT,
+                state TEXT,
+                version INTEGER,
+                is_template BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT,
+                created_at TEXT,
+                updated_at TEXT
+            )",
+        )
+        .await
+        .unwrap();
         let now = Utc::now();
         let stale = project_ops::create_project(
             &db,
