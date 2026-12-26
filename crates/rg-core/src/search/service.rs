@@ -35,6 +35,8 @@
 //! same filtered query. `total` is therefore the number of rows the caller may
 //! see, not the number of rows that matched.
 
+mod refinements;
+
 use anyhow::{Context, Result};
 use sea_orm::{ConnectionTrait, DatabaseConnection, Statement, Value};
 use serde::Serialize;
@@ -51,7 +53,7 @@ use crate::search::filters::{
 pub const MAX_ROWS_PER_TYPE: u64 = 1_000;
 
 /// A unified search result.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, PartialEq, Eq)]
 pub struct SearchResult {
     pub result_type: String,
     pub id: i64,
@@ -93,11 +95,12 @@ pub async fn search(
     let want = offset.saturating_add(per_page).min(MAX_ROWS_PER_TYPE);
     let readers = crate::repo::service::private_repo_readers(db, actor_id).await?;
 
+    let project_ids = refinements::project_ids(db, filters.refinements.project, actor_id).await?;
     let mut merged: Vec<SearchResult> = Vec::new();
     let mut total = 0i64;
     for kind in kinds {
         let TypeRows { rows, total: count } =
-            search_one(db, *kind, filters, &readers, want).await?;
+            search_one(db, *kind, filters, &readers, &project_ids, want).await?;
         total += count;
         merged.extend(rows);
     }
@@ -124,12 +127,13 @@ async fn search_one(
     kind: Kind,
     filters: &SearchFilters,
     readers: &[i64],
+    project_ids: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     match kind {
         Kind::Repos => search_repos(db, filters, readers, want).await,
-        Kind::Issues => search_issues(db, filters, readers, want).await,
-        Kind::Pulls => search_pulls(db, filters, readers, want).await,
+        Kind::Issues => search_issues(db, filters, readers, project_ids, want).await,
+        Kind::Pulls => search_pulls(db, filters, readers, project_ids, want).await,
         Kind::Wiki => search_wiki(db, filters, readers, want).await,
         Kind::Code | Kind::Commits => Err(anyhow::anyhow!(
             "{} search is repository-scoped: pass a repository",
@@ -376,6 +380,10 @@ async fn search_repos(
         "r.created_at",
         "r.updated_at",
     );
+    refinements::repos(&mut where_, backend, filters);
+    if let Some(range) = &filters.refinements.topics {
+        refinements::topic_count(&mut where_, backend, range);
+    }
     if let Some(visibility) = filters.visibility {
         match visibility {
             Visibility::Public => where_.push("NOT r.is_private"),
@@ -640,6 +648,7 @@ async fn search_issues(
     db: &DatabaseConnection,
     filters: &SearchFilters,
     readers: &[i64],
+    project_ids: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -654,6 +663,7 @@ async fn search_issues(
         "i.created_at",
         "i.updated_at",
     );
+    refinements::items(&mut where_, backend, filters, Kind::Issues, project_ids);
     push_state_issue(&mut where_, filters);
     push_label_issue(&mut where_, filters);
     push_milestone(&mut where_, filters, "i.milestone_id", "i.repo_id");
@@ -686,11 +696,12 @@ async fn search_issues(
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);
 
-    let (match_pred, order_clause, query_values) = if filters.query.is_empty() {
-        (String::new(), String::new(), Vec::new())
-    } else {
-        fts_match(backend, "issues_fts", ISSUES_FTS_COLS, &filters.query)
-    };
+    let (match_pred, order_clause, query_values) =
+        if filters.query.is_empty() || filters.refinements.match_fields.is_some() {
+            (String::new(), String::new(), Vec::new())
+        } else {
+            fts_match(backend, "issues_fts", ISSUES_FTS_COLS, &filters.query)
+        };
     if !match_pred.is_empty() {
         where_.clauses.insert(0, match_pred);
     }
@@ -707,12 +718,16 @@ async fn search_issues(
     } else {
         format!("\n{}", repo_join.join("\n"))
     };
+    let source = if filters.refinements.match_fields.is_some() {
+        "FROM issues i"
+    } else {
+        "FROM issues_fts JOIN issues i ON i.id = issues_fts.rowid"
+    };
     let sql = format!(
         r#"
         SELECT i.id, i.title, i.body as excerpt, r.name as repo_name,
                COALESCE(o.name, u.username) as owner_name, i.state, i.number
-        FROM issues_fts
-        JOIN issues i ON i.id = issues_fts.rowid
+        {source}
         JOIN repositories r ON r.id = i.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
         LEFT JOIN organizations o ON o.id = r.org_id
@@ -754,8 +769,7 @@ async fn search_issues(
     let count_sql = format!(
         r#"
         SELECT COUNT(DISTINCT i.id)
-        FROM issues_fts
-        JOIN issues i ON i.id = issues_fts.rowid
+        {source}
         JOIN repositories r ON r.id = i.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
         {joins}
@@ -820,6 +834,7 @@ async fn search_pulls(
     db: &DatabaseConnection,
     filters: &SearchFilters,
     readers: &[i64],
+    project_ids: &[i64],
     want: u64,
 ) -> Result<TypeRows> {
     let backend = db.get_database_backend();
@@ -834,6 +849,7 @@ async fn search_pulls(
         "p.created_at",
         "p.updated_at",
     );
+    refinements::items(&mut where_, backend, filters, Kind::Pulls, project_ids);
     push_state_pull(&mut where_, filters);
     push_label_pull(&mut where_, filters);
     push_milestone(&mut where_, filters, "p.milestone_id", "p.repo_id");
@@ -926,7 +942,7 @@ async fn search_pulls(
     where_.params.extend(visibility_params);
 
     let text = filters.query.trim();
-    let has_query = !text.is_empty();
+    let has_query = !text.is_empty() && filters.refinements.match_fields.is_none();
     if has_query {
         // Parameterized LIKE, with `!` as the escape so `%` and `_` typed by
         // the caller stay literal.

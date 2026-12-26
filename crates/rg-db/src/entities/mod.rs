@@ -124,6 +124,7 @@ pub mod repo_event_retention_state;
 pub mod repo_star;
 pub mod repo_watch;
 pub mod repository;
+pub mod repository_git_size_observation;
 pub mod review_comment;
 pub mod runner;
 pub mod scoped_webhook;

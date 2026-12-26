@@ -157,6 +157,7 @@ pub mod m20261226_130001_create_ci_scopes;
 pub mod m20261226_140001_create_organization_grants;
 pub mod m20261226_150001_build_provenance;
 pub mod m20261226_160001_issue_pr_recovery;
+mod m20261226_170001_repository_git_size_observations;
 
 use sea_orm_migration::prelude::*;
 
@@ -307,6 +308,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261226_140001_create_organization_grants::Migration),
             Box::new(m20261226_150001_build_provenance::Migration),
             Box::new(m20261226_160001_issue_pr_recovery::Migration),
+            Box::new(m20261226_170001_repository_git_size_observations::Migration),
         ]
     }
 }

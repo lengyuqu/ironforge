@@ -342,6 +342,15 @@ pub async fn run_with_state(
     // periodic mirror sync).
     spawn_background_job_worker(state.clone());
 
+    tokio::spawn(rg_core::task_supervisor::supervise(
+        "repo.git_size_observation",
+        {
+            let db = state.db.clone();
+            let root = state.repo_root.as_ref().clone();
+            move || rg_core::search::git_sizes::run(db.clone(), root.clone())
+        },
+    ));
+
     // Spawn runner watchdog background task
     tokio::spawn(rg_core::task_supervisor::supervise(
         "runners.watchdog",
@@ -4164,6 +4173,22 @@ async fn post_push_hooks(
     };
     let repo_id = repo_model.id;
     let repo_owner_id = repo_model.owner_id;
+    let default_ref = format!("refs/heads/{}", repo_model.default_branch);
+    if let Some(update) = ref_updates
+        .iter()
+        .find(|update| update.status == "ok" && update.refname == default_ref)
+    {
+        if let Err(error) = rg_core::search::git_sizes::invalidate_default_ref(
+            db,
+            repo_id,
+            &repo_model.default_branch,
+            &update.new_sha,
+        )
+        .await
+        {
+            tracing::warn!(repo_id, %error, "could not invalidate repository size observation");
+        }
+    }
 
     // Secret-scan audit trail for the push that just moved these refs (T04's
     // scanner reported it through a sink because `rg-git` has no database).

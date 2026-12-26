@@ -155,6 +155,30 @@ pub struct CodeSearchResult {
     pub file_name: String,
     pub language: String,
     pub snippet: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_location: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CodeMatch {
+    Content,
+    Path,
+    Both,
+}
+
+impl CodeMatch {
+    pub fn parse(value: &str) -> Result<Self, crate::error::CoreError> {
+        match value {
+            "content" => Ok(Self::Content),
+            "path" => Ok(Self::Path),
+            "both" => Ok(Self::Both),
+            _ => Err(crate::error::CoreError::invalid_input(
+                "match must be content, path or both",
+            )),
+        }
+    }
 }
 
 /// Structured filters shared by indexed search and explicit Git tree reads.
@@ -163,6 +187,9 @@ pub struct CodeFilters {
     pub path: Option<String>,
     pub filename: Option<String>,
     pub language: Option<String>,
+    pub extension: Option<String>,
+    pub size: Option<crate::search::filters::StarRange>,
+    pub location: Option<CodeMatch>,
 }
 
 impl CodeFilters {
@@ -173,6 +200,12 @@ impl CodeFilters {
                     .strip_prefix(p)
                     .is_some_and(|rest| rest.starts_with('/'))
         }) && self.filename.as_ref().is_none_or(|n| n == name)
+            && self.extension.as_deref().is_none_or(|ext| {
+                Path::new(name)
+                    .extension()
+                    .and_then(std::ffi::OsStr::to_str)
+                    .is_some_and(|actual| actual.eq_ignore_ascii_case(ext))
+            })
             && self
                 .language
                 .as_ref()
@@ -240,6 +273,10 @@ pub fn search_git_tree(
     for entry in listing.entries {
         if !matches!(entry.kind, TreeFileKind::File | TreeFileKind::Executable)
             || entry.size > 1_048_576
+            || filters
+                .size
+                .as_ref()
+                .is_some_and(|range| !(range.min as u64..=range.max as u64).contains(&entry.size))
         {
             continue;
         }
@@ -262,18 +299,43 @@ pub fn search_git_tree(
             if !should_index(Path::new(&file.path), &contents) {
                 continue;
             }
+            let mode = filters.location.unwrap_or(CodeMatch::Content);
             let text = String::from_utf8_lossy(&contents);
-            if let Some(line) = text
-                .lines()
-                .find(|line| line.to_lowercase().contains(&needle))
-            {
+            let content = (mode != CodeMatch::Path)
+                .then(|| {
+                    text.lines()
+                        .enumerate()
+                        .find(|(_, line)| line.to_lowercase().contains(&needle))
+                })
+                .flatten();
+            let path_matches =
+                mode != CodeMatch::Content && file.path.to_lowercase().contains(&needle);
+            if content.is_some() || path_matches {
                 if total >= offset && (hits.len() as u64) < limit {
+                    let report_position = filters.location.is_some()
+                        || filters.extension.is_some()
+                        || filters.size.is_some();
                     hits.push(CodeSearchResult {
                         repo_id,
                         file_path: file.path.clone(),
                         file_name: file.path.rsplit('/').next().unwrap_or_default().to_string(),
                         language: language.clone(),
-                        snippet: line.chars().take(500).collect(),
+                        snippet: content.map_or_else(
+                            || file.path.chars().take(500).collect(),
+                            |(_, line)| line.chars().take(500).collect(),
+                        ),
+                        match_location: report_position.then_some(
+                            match (content.is_some(), path_matches) {
+                                (true, true) => "both",
+                                (true, false) => "content",
+                                _ => "path",
+                            },
+                        ),
+                        line: if report_position {
+                            content.map(|(index, _)| index + 1)
+                        } else {
+                            None
+                        },
                     });
                 }
                 total += 1;
@@ -595,6 +657,8 @@ impl CodeIndexer {
                     file_name: row.try_get_by_index(2)?,
                     language: row.try_get_by_index(3)?,
                     snippet: row.try_get_by_index(4)?,
+                    match_location: None,
+                    line: None,
                 })
             })
             .collect::<Result<Vec<_>>>()?;
