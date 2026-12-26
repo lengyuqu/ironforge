@@ -105,6 +105,7 @@ pub mod project_field;
 pub mod project_item;
 pub mod project_item_planning;
 pub mod project_iteration;
+pub mod project_link;
 pub mod project_member_role;
 pub mod protected_branch;
 pub mod protected_tag;

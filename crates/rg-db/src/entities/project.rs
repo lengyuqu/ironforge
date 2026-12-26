@@ -16,6 +16,8 @@ pub struct Model {
     pub description: Option<String>,
     /// `open` or `closed`. A closed project refuses item writes.
     pub state: String,
+    pub is_template: bool,
+    pub deleted_at: Option<DateTimeUtc>,
     /// Optimistic-concurrency version; every accepted write increments it.
     pub version: i64,
     pub created_at: DateTimeUtc,

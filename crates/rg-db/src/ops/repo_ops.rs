@@ -90,8 +90,8 @@ pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<Re
 /// repository (and made one user's personal and org repos collide). Use
 /// [`find_by_org_and_name`] for the organization namespace, or
 /// `repo::service::find_repo_by_owner_name` to resolve either from a URL.
-pub async fn find_by_owner_and_name(
-    db: &DatabaseConnection,
+pub async fn find_by_owner_and_name<C: ConnectionTrait>(
+    db: &C,
     owner_id: i64,
     name: &str,
 ) -> Result<Option<Repo>> {
@@ -185,8 +185,8 @@ pub async fn list_by_owner_paginated(
 }
 
 /// Find a repo by (org_id, name). Excludes soft-deleted repos.
-pub async fn find_by_org_and_name(
-    db: &DatabaseConnection,
+pub async fn find_by_org_and_name<C: ConnectionTrait>(
+    db: &C,
     org_id: i64,
     name: &str,
 ) -> Result<Option<Repo>> {

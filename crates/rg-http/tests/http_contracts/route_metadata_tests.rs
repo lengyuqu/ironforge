@@ -182,6 +182,7 @@ mod legacy {
                 | ["projects", "capabilities", "organization"]
                 | ["projects", "links", _, _]
                 | ["projects", _, "roles" | "fields" | "iterations" | "drafts"]
+                | ["projects", _, "restore" | "template" | "links"]
                 | [
                     "projects",
                     _,

@@ -21,7 +21,7 @@ pub(super) async fn project_ids(
     let (Some(filter), Some(id)) = (filter, actor_id) else {
         return Ok(Vec::new());
     };
-    let query = project::Entity::find();
+    let query = project::Entity::find().filter(project::Column::DeletedAt.is_null());
     let candidates = match filter {
         ProjectFilter::Id(project) => query.filter(project::Column::Id.eq(project)),
         ProjectFilter::NoneVisible => {
@@ -153,7 +153,7 @@ pub(super) fn items(
                 .map(i64::to_string)
                 .collect::<Vec<_>>()
                 .join(",");
-            let exists = format!("EXISTS (SELECT 1 FROM project_items pi WHERE pi.object_type = '{item_type}'                 AND pi.object_id = {table}.id AND pi.source_repo_id = r.id AND pi.project_id IN ({ids}))");
+            let exists = format!("EXISTS (SELECT 1 FROM project_items pi JOIN projects j ON j.id = pi.project_id AND j.deleted_at IS NULL WHERE pi.object_type = '{item_type}'                 AND pi.object_id = {table}.id AND pi.source_repo_id = r.id AND pi.project_id IN ({ids}))");
             where_.push(match filter {
                 ProjectFilter::Id(_) => exists,
                 ProjectFilter::NoneVisible => format!("NOT {exists}"),

@@ -1,11 +1,12 @@
 //! Project-scoped authorization over current organization membership.
 
 use chrono::Utc;
-use rg_db::entities::{organization, organization_member, project, project_member_role};
+use rg_db::entities::{organization, organization_member, project, project_member_role, user};
 use rg_db::ops::{org_ops, project_ops, token_ops, user_ops};
 use sea_orm::{
     ActiveModelTrait, ColumnTrait, ConnectionTrait, DatabaseBackend, DatabaseConnection,
-    DatabaseTransaction, EntityTrait, IsolationLevel, QueryFilter, Set, TransactionTrait,
+    DatabaseTransaction, EntityTrait, IsolationLevel, QueryFilter, QuerySelect, Set,
+    TransactionTrait,
 };
 use serde::Serialize;
 
@@ -205,6 +206,34 @@ pub(super) async fn get<C: ConnectionTrait>(
     Ok(row)
 }
 
+async fn lock_personal_namespace(tx: &DatabaseTransaction, id: i64) -> ProjectResult<()> {
+    let mut query = user::Entity::find_by_id(id);
+    if tx.get_database_backend() != DatabaseBackend::Sqlite {
+        query = query.lock_exclusive();
+    }
+    query
+        .one(tx)
+        .await?
+        .ok_or_else(|| ProjectError::NotFound("project owner not found".into()))?;
+    Ok(())
+}
+
+/// Every write introducing a name takes the namespace lock before a project lock.
+pub(super) async fn lock_namespace(
+    tx: &DatabaseTransaction,
+    actor: Actor<'_>,
+) -> ProjectResult<()> {
+    if let Some(id) = actor.organization_id {
+        org_ops::lock_org(tx, id)
+            .await?
+            .filter(|org| org.deleted_at.is_none())
+            .ok_or_else(|| ProjectError::NotFound("organization not found".into()))?;
+        Ok(())
+    } else {
+        lock_personal_namespace(tx, actor.id).await
+    }
+}
+
 pub(super) async fn authorize_create(
     tx: &DatabaseTransaction,
     actor: Actor<'_>,
@@ -224,6 +253,7 @@ pub(super) async fn authorize_create(
         }
         Ok(org.owner_id)
     } else {
+        lock_personal_namespace(tx, actor.id).await?;
         current_token(tx, actor).await?;
         Ok(actor.id)
     }
@@ -237,13 +267,24 @@ pub(super) async fn lock(
 ) -> ProjectResult<project::Model> {
     let row = project_ops::lock_project_for_item_write(tx, id)
         .await?
+        .filter(|row| row.deleted_at.is_none())
         .ok_or_else(|| ProjectError::NotFound("project not found".into()))?;
+    authorize_locked(tx, actor, &row, minimum).await?;
+    Ok(row)
+}
+
+pub(super) async fn authorize_locked(
+    tx: &DatabaseTransaction,
+    actor: Actor<'_>,
+    row: &project::Model,
+    minimum: Role,
+) -> ProjectResult<()> {
     current_token(tx, actor).await?;
-    require(tx, actor, &row, minimum).await?;
+    require(tx, actor, row, minimum).await?;
     if minimum == Role::Manager && actor.organization_id.is_some() && actor.allow_repos.is_some() {
         return Err(denied());
     }
-    Ok(row)
+    Ok(())
 }
 
 #[derive(Debug, Serialize)]
@@ -308,7 +349,6 @@ pub async fn set_role(
         .filter(organization_member::Column::OrgId.eq(org_id))
         .filter(organization_member::Column::UserId.eq(user.id));
     if tx.get_database_backend() != DatabaseBackend::Sqlite {
-        use sea_orm::QuerySelect;
         member_query = member_query.lock_shared();
     }
     let member = member_query

@@ -378,6 +378,7 @@ pub async fn list_projects(
     db: &DatabaseConnection,
     actor: Actor<'_>,
     state: Option<&str>,
+    templates_only: bool,
     search: Option<&str>,
     offset: u64,
     limit: u64,
@@ -385,8 +386,14 @@ pub async fn list_projects(
     if let Some(id) = actor.organization_id {
         access::effective_org(db, id, actor).await?;
     }
-    let candidates =
-        project_ops::list_projects_by_owner(db, actor.id, actor.organization_id, state).await?;
+    let candidates = project_ops::list_projects_by_owner(
+        db,
+        actor.id,
+        actor.organization_id,
+        state,
+        templates_only,
+    )
+    .await?;
     let term = search.map(str::to_lowercase);
     let mut all = Vec::new();
     for project in candidates {
@@ -430,6 +437,9 @@ pub async fn update_project(
         None => None,
     };
     let tx = access::begin(db).await?;
+    if name.is_some() {
+        access::lock_namespace(&tx, actor).await?;
+    }
     let current = access::lock(&tx, actor, project_id, Role::Manager).await?;
     access::check_version(expected_version, current.version)?;
     let updated = project_ops::update_project_if_version(
@@ -981,7 +991,23 @@ mod tests {
     #[tokio::test]
     async fn an_item_write_that_observed_open_before_close_rechecks_under_lock() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        db.execute_unprepared("CREATE TABLE projects (id INTEGER PRIMARY KEY, owner_id INTEGER, organization_id INTEGER, name TEXT, description TEXT, state TEXT, version INTEGER, created_at TEXT, updated_at TEXT)").await.unwrap();
+        db.execute_unprepared(
+            "CREATE TABLE projects (
+                id INTEGER PRIMARY KEY,
+                owner_id INTEGER,
+                organization_id INTEGER,
+                name TEXT,
+                description TEXT,
+                state TEXT,
+                version INTEGER,
+                is_template BOOLEAN NOT NULL DEFAULT FALSE,
+                deleted_at TEXT,
+                created_at TEXT,
+                updated_at TEXT
+            )",
+        )
+        .await
+        .unwrap();
         let now = Utc::now();
         let stale = project_ops::create_project(
             &db,

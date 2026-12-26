@@ -114,3 +114,36 @@
 ## 后续
 
 项目级活动流和跨仓看板视图。
+
+## Associations, templates and recovery
+
+A project manager can associate a repository they can write or a team in the
+project's organization that they can administer. Use `GET /projects/{id}/links`
+to list the associations visible to the caller. `PUT` and `DELETE` use the same
+path with `kind` and `target` query parameters. Repeating a change returns
+`changed: false`. Each association points to a stable target ID and uses its
+current path for display. Project and repository permissions continue to be
+evaluated independently of associations and individual Issue/PR item references.
+
+Set or clear `is_template` at `PUT /projects/{id}/template` using the project
+version. `GET /projects?templates=true` filters visible projects in the selected
+namespace. Copying a template uses the same copy endpoint as any visible project.
+`POST /projects/copy` copies field and iteration definitions. Pass
+`drafts: true` to also copy unconverted drafts and their planning values, with
+iteration IDs mapped to the new definitions. Destination projects start open.
+Copies exclude Issue/PR items, conversion receipts, associations, template marks
+and membership grants. The entire copy rolls back if any draft cannot be copied.
+
+`DELETE /projects/{id}?expected_version=N` moves a project to the recycle bin.
+It retains its ID, state, items, drafts, planning data, associations and grants.
+A deleted project disappears from normal reads, writes, search and object
+reference results. Current managers using unrestricted credentials may query
+`GET /projects/deleted` and restore at `POST /projects/{id}/restore` with the
+deleted version. An active project with the same name (case-insensitive) in that
+namespace blocks restoration until the active project is renamed or deleted.
+Existing active projects may still have duplicate names.
+
+The capability document at `GET /projects/capabilities/organization` advertises
+these operations as `project_lifecycle`. The database upgrade adds
+`projects.is_template`, `projects.deleted_at`, and the `project_links` table.
+To downgrade across that migration, restore a backup from before the upgrade.
