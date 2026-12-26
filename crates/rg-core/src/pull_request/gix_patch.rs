@@ -32,6 +32,10 @@ use gix::diff::blob::UnifiedDiff;
 use gix::object::tree::diff::{Change, ChangeDetached};
 use gix::prelude::TreeDiffChangeExt as _;
 
+#[derive(Debug, thiserror::Error)]
+#[error("branches do not have a common ancestor")]
+pub(super) struct NoCommonAncestor;
+
 pub(super) struct FilePatch {
     pub path: String,
     pub old_path: Option<String>,
@@ -65,9 +69,7 @@ pub(super) fn file_patches(
     // 失败即报错的语义。
     let merge_base = repo
         .merge_base(base_id.detach(), head_id.detach())?
-        .ok_or_else(|| {
-            anyhow::anyhow!("no merge base between '{}' and '{}'", base_ref, head_ref)
-        })?;
+        .ok_or(NoCommonAncestor)?;
     let old_tree = merge_base.object()?.peel_to_tree()?;
     let new_tree = head_id.object()?.peel_to_tree()?;
 

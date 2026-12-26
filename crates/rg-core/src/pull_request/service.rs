@@ -931,7 +931,13 @@ fn diff_from_tips(
     base: &str,
     head: &str,
 ) -> CoreResult<PrDiff> {
-    let patches = super::gix_patch::file_patches(repo_path, base, head)?;
+    let patches = super::gix_patch::file_patches(repo_path, base, head).map_err(|error| {
+        if error.is::<super::gix_patch::NoCommonAncestor>() {
+            CoreError::invalid_input(error.to_string())
+        } else {
+            CoreError::from(error)
+        }
+    })?;
     let files_changed: Vec<_> = patches
         .into_iter()
         .map(|file| {
