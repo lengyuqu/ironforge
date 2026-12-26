@@ -368,27 +368,52 @@ pub fn rebase_merge(
     let base_sha = base_id.detach();
     let head_sha = head_id.detach();
 
-    if base_sha == head_sha {
-        // Already up to date: nothing to do, leave the base ref alone.
-        return Ok(RebaseOutcome::Rebased(base_sha.to_string()));
-    }
-
-    let merge_base = repo
-        .merge_base(base_sha, head_sha)
-        .with_context(|| format!("no merge base between '{base_branch}' and '{head_rev}'"))?
-        // gix 0.90 returns `Option<Id>` (no merge base is `None`, not an
-        // error). Keep the previous fail-loud semantics: a rebase without a
-        // common ancestor is an error, not "nothing to do".
-        .ok_or_else(|| anyhow::anyhow!("no merge base between '{base_branch}' and '{head_rev}'"))?
-        .detach();
-
-    // When the head is a strict descendant of the base, `git rebase`
-    // fast-forwards without rewriting any commit.
-    if merge_base == base_sha {
-        return match update_base_ref(&repo, base_ref, base_sha, head_sha) {
-            Ok(()) => Ok(RebaseOutcome::Rebased(head_sha.to_string())),
+    match replay_onto(&repo, base_sha, head_sha)? {
+        Replayed::Ready { sha, .. } if sha == base_sha => {
+            Ok(RebaseOutcome::Rebased(sha.to_string()))
+        }
+        Replayed::Ready { sha, .. } => match update_base_ref(&repo, base_ref, base_sha, sha) {
+            Ok(()) => Ok(RebaseOutcome::Rebased(sha.to_string())),
             Err(_) => Ok(RebaseOutcome::BaseAdvanced),
-        };
+        },
+        Replayed::Conflict { commit } => Ok(RebaseOutcome::Conflict(format!(
+            "commit {commit} conflicts while rebasing onto {base_branch}"
+        ))),
+        Replayed::NoMergeBase => {
+            anyhow::bail!("no merge base between '{base_branch}' and '{head_rev}'")
+        }
+    }
+}
+
+/// Result of replaying immutable tips. No references are edited.
+#[derive(Debug)]
+pub enum Replayed {
+    Ready {
+        sha: gix::ObjectId,
+        created_commits: usize,
+    },
+    Conflict {
+        commit: gix::ObjectId,
+    },
+    NoMergeBase,
+}
+
+/// Replay commits from `head` onto `base` with the same semantics as rebase
+/// merge. A caller can pass a repository backed by in-memory object writes
+/// to preview the result, or a disposable object store before updating a ref.
+pub fn replay_onto(
+    repo: &gix::Repository,
+    base_sha: gix::ObjectId,
+    head_sha: gix::ObjectId,
+) -> anyhow::Result<Replayed> {
+    let Some(merge_base) = repo.merge_base(base_sha, head_sha)? else {
+        return Ok(Replayed::NoMergeBase);
+    };
+    if merge_base.detach() == base_sha {
+        return Ok(Replayed::Ready {
+            sha: head_sha,
+            created_commits: 0,
+        });
     }
 
     // Collect the commits to replay: everything reachable from head but not
@@ -400,8 +425,8 @@ pub fn rebase_merge(
         .with_hidden([base_sha])
         .all()
         .map_err(|error| anyhow::anyhow!("failed to walk head history: {error}"))?
-        .filter_map(|item| item.ok().map(|info| info.id))
-        .collect();
+        .map(|item| item.map(|info| info.id))
+        .collect::<Result<_, _>>()?;
 
     struct Node {
         id: gix::hash::ObjectId,
@@ -477,6 +502,7 @@ pub fn rebase_merge(
     };
 
     let mut running_head = base_sha;
+    let mut created_commits = 0;
     let mut running_tree = repo
         .find_object(running_head)?
         .into_commit()
@@ -523,9 +549,7 @@ pub fn rebase_merge(
                 anyhow::anyhow!("failed to merge tree while replaying {commit_sha}: {error}")
             })?;
         if !outcome.conflicts.is_empty() {
-            return Ok(RebaseOutcome::Conflict(format!(
-                "commit {commit_sha} conflicts while rebasing onto {base_branch}"
-            )));
+            return Ok(Replayed::Conflict { commit: commit_sha });
         }
         let new_tree = outcome
             .tree
@@ -556,17 +580,13 @@ pub fn rebase_merge(
             })?;
         running_head = rebased.id().detach();
         running_tree = new_tree;
+        created_commits += 1;
     }
 
-    if running_head == base_sha {
-        // Every head commit was already applied; nothing to move.
-        return Ok(RebaseOutcome::Rebased(base_sha.to_string()));
-    }
-
-    match update_base_ref(&repo, base_ref, base_sha, running_head) {
-        Ok(()) => Ok(RebaseOutcome::Rebased(running_head.to_string())),
-        Err(_) => Ok(RebaseOutcome::BaseAdvanced),
-    }
+    Ok(Replayed::Ready {
+        sha: running_head,
+        created_commits,
+    })
 }
 
 /// Move the base ref from `expected_old` to `new_sha`, rejecting the update

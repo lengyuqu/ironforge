@@ -690,6 +690,8 @@ pub struct PaginatedRepoResponse {
             crate::api::pr_collab::AssigneesResponse,
             crate::api::reviews::UpdatePrCommentRequest,
             crate::api::pull_readiness::UpdateBranchRequest,
+            crate::api::pull_readiness::UpdateBranchStrategy,
+            crate::api::pulls::MergePrRequest,
             crate::api::collab_sessions::CreateSessionRequest,
             crate::api::collab_sessions::CreateSessionResponse,
             crate::api::collab_sessions::SessionResponse,

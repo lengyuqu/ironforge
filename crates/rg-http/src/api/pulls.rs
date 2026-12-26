@@ -176,10 +176,14 @@ pub struct UpdatePrRequest {
     pub base_branch: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct MergePrRequest {
     /// merge / squash / rebase
     pub strategy: String,
+    /// Custom commit subject for an immediate merge or squash.
+    pub subject: Option<String>,
+    /// Custom commit body for an immediate merge or squash.
+    pub body: Option<String>,
     /// The head commit the caller reviewed. If the head branch has moved since,
     /// nothing is merged and the answer is 409 with `reason: "REF_ADVANCED"`.
     /// The check happens just before the merge starts; a push landing in the
@@ -196,6 +200,8 @@ pub struct MergePrRequest {
 pub struct EnableAutoMergeRequest {
     /// merge / squash / rebase
     pub strategy: String,
+    pub subject: Option<String>,
+    pub body: Option<String>,
     /// Bind auto-merge / the queue entry to this head commit (full SHA). A
     /// later push that moves the head cancels it instead of merging new work.
     #[serde(default)]
@@ -491,6 +497,8 @@ pub async fn get_pr(
             // Without an explicit capability, a client must not send a
             // pinned request to a server that would ignore its SHA.
             body["supports_expected_head_binding"] = serde_json::json!(true);
+            body["supports_merge_message"] = serde_json::json!(true);
+            body["supports_update_branch_rebase"] = serde_json::json!(true);
             let locked = match rg_db::entities::pull_discussion_lock::Entity::find_by_id(pr.id)
                 .one(&state.db)
                 .await
@@ -835,7 +843,7 @@ pub async fn get_diff(
         ("name" = String, Path, description = "name"),
         ("number" = i64, Path, description = "number"),
     ),
-    request_body(content = serde_json::Value),
+    request_body = MergePrRequest,
     responses(
         (status = 201, description = "Created", body = serde_json::Value),
         (status = 400, description = "Bad request", body = serde_json::Value),
@@ -857,6 +865,14 @@ pub async fn merge_pr(
         Ok(strategy) => strategy,
         Err(error) => return AppError::from(error).into_response(),
     };
+
+    let message = rg_core::pull_request::MergeMessage {
+        subject: req.subject,
+        body: req.body,
+    };
+    if let Err(error) = message.validate(strategy) {
+        return AppError::from(error).into_response();
+    }
 
     // Check branch protection before merging
     let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
@@ -932,7 +948,7 @@ pub async fn merge_pr(
     // The check above is only a quick answer: a push can land after it. The merge
     // itself is pinned to the same commit, so it merges exactly what was reviewed
     // or does not happen.
-    match rg_core::pull_request::merge_pr_expecting_head(
+    match rg_core::pull_request::merge_pr_with_message(
         &state.db,
         &state.repo_root,
         &owner,
@@ -940,6 +956,7 @@ pub async fn merge_pr(
         number,
         strategy,
         req.expected_head_sha.as_deref(),
+        &message,
     )
     .await
     {
@@ -1007,6 +1024,12 @@ pub async fn enable_auto_merge(
         Ok(access) => access,
         Err(error) => return error.into_response(),
     };
+    if req.subject.is_some() || req.body.is_some() {
+        return AppError::bad_request(
+            "custom commit messages are supported only by immediate merge or squash",
+        )
+        .into_response();
+    }
     let strategy = match rg_core::pull_request::MergeStrategy::parse(&req.strategy) {
         Ok(strategy) => strategy,
         Err(error) => return AppError::from(error).into_response(),
@@ -1164,6 +1187,12 @@ pub async fn enqueue_merge_queue(
         Ok(pr) => pr,
         Err(error) => return AppError::from(error).into_response(),
     };
+    if req.subject.is_some() || req.body.is_some() {
+        return AppError::bad_request(
+            "custom commit messages are supported only by immediate merge or squash",
+        )
+        .into_response();
+    }
     let strategy = match rg_core::pull_request::MergeStrategy::parse(&req.strategy) {
         Ok(strategy) => strategy,
         Err(error) => return AppError::from(error).into_response(),

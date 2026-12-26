@@ -18,7 +18,9 @@
 //! refuses). A token limited to some branches is refused by the PAT middleware
 //! before it gets here (the route is not declared branch-limit-open), and the
 //! handler's own check keeps it refused if that declaration is ever relaxed.
-//! A pull request from a fork is refused with `FORK_PR_UNSUPPORTED`.
+//! A default merge update refuses forks. Rebase also checks source write access.
+
+mod rebase;
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -109,10 +111,23 @@ pub struct UpdateBranchRequest {
     /// The head commit the caller looked at. The update is built from exactly
     /// this commit, or it does not happen (409 `REF_ADVANCED`).
     pub expected_head_sha: String,
+    /// Pin the base tip for a rebase update.
+    pub expected_base_sha: Option<String>,
+    /// Update the source by merging the base (default) or rebasing onto it.
+    #[serde(default)]
+    pub strategy: UpdateBranchStrategy,
     /// Report what would happen and write nothing (also the `X-Dry-Run: 1`
     /// header).
     #[serde(default)]
     pub dry_run: Option<bool>,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum UpdateBranchStrategy {
+    #[default]
+    Merge,
+    Rebase,
 }
 
 fn ref_advanced(current: Option<String>, expected: String) -> AppError {
@@ -163,6 +178,16 @@ pub async fn update_branch(
         Err(e) => return AppError::from(e).into_response(),
     };
 
+    if req.strategy == UpdateBranchStrategy::Rebase {
+        return rebase::run(&state, &headers, &owner, &repo, pr, req)
+            .await
+            .into_response();
+    }
+    if req.expected_base_sha.is_some() {
+        return AppError::bad_request("expected_base_sha requires the rebase update strategy")
+            .into_response();
+    }
+
     // A token limited to some branches may only write those. The branch written
     // is the pull request's head branch.
     if let Some(claims) = extract_claims(&headers, &state.jwt_secret) {
@@ -189,26 +214,7 @@ pub async fn update_branch(
     .await;
 
     match outcome {
-        Err(UpdateBranchError::HeadMoved { current, expected }) => {
-            ref_advanced(current, expected).into_response()
-        }
-        Err(UpdateBranchError::ForkUnsupported) => AppError::conflict_because(
-            "FORK_PR_UNSUPPORTED",
-            false,
-            "the head branch of this pull request is in a fork; it cannot be updated from here",
-            json!({ "head_repo_id": pr.head_repo_id }),
-            "merge the base branch into the fork's branch there, or ask the author to update it",
-        )
-        .into_response(),
-        Err(UpdateBranchError::NoMergeBase) => AppError::conflict_because(
-            "NO_MERGE_BASE",
-            false,
-            "the head and base branches share no history",
-            json!({}),
-            "there is nothing to merge the base into; rebuild the head branch on the base",
-        )
-        .into_response(),
-        Err(UpdateBranchError::Core(e)) => AppError::from(e).into_response(),
+        Err(error) => update_error_for_pr(error, pr.head_repo_id).into_response(),
         Ok(UpdateBranchOutcome::Conflicts {
             head_sha,
             base_sha,
@@ -321,5 +327,44 @@ pub async fn update_branch(
             )
                 .into_response()
         }
+    }
+}
+
+fn update_error(error: UpdateBranchError) -> AppError {
+    update_error_for_pr(error, None)
+}
+
+fn update_error_for_pr(error: UpdateBranchError, head_repo_id: Option<i64>) -> AppError {
+    match error {
+        UpdateBranchError::HeadMoved { current, expected } => {
+            ref_advanced(current, expected)
+        }
+        UpdateBranchError::ForkUnsupported => AppError::conflict_because(
+            "FORK_PR_UNSUPPORTED",
+            false,
+            "the head branch of this pull request is in a fork; it cannot be updated from here",
+            json!({ "head_repo_id": head_repo_id }),
+            "merge the base branch into the fork's branch there, or ask the author to update it",
+        )
+,
+        UpdateBranchError::NoMergeBase => AppError::conflict_because(
+            "NO_MERGE_BASE",
+            false,
+            "the head and base branches share no history",
+            json!({}),
+            "there is nothing to merge the base into; rebuild the head branch on the base",
+        )
+,
+        UpdateBranchError::Core(e) => AppError::from(e),
+        UpdateBranchError::BaseMoved { current, expected } => AppError::conflict_because(
+            "BASE_REF_ADVANCED", true, "the base branch moved since it was reviewed",
+            json!({"current_sha": current, "expected_sha": expected}),
+            "re-read the pull request merge readiness and retry",
+        ),
+        UpdateBranchError::RebaseConflict { commit } => AppError::conflict_because(
+            "MERGE_CONFLICTS", false, format!("commit {commit} conflicts during the rebase"),
+            json!({"outcome":"conflicts", "strategy":"rebase", "commit":commit}),
+            "resolve the conflict while rebasing the source branch locally, then push the corrected branch",
+        ),
     }
 }
