@@ -876,7 +876,7 @@ pub async fn merge_pr(
     .await
     {
         Ok(selection) => selection,
-        Err(error) => return AppError::from(error).into_response(),
+        Err(error) => return error.into_response(),
     };
 
     let message = rg_core::pull_request::MergeMessage {
@@ -1063,7 +1063,7 @@ pub async fn enable_auto_merge(
     .await
     {
         Ok((strategy, _)) => strategy,
-        Err(error) => return AppError::from(error).into_response(),
+        Err(error) => return error.into_response(),
     };
     let expected = match req.expected_head_sha.as_deref() {
         Some(raw) => match rg_core::pull_request::normalize_expected_head(raw) {
@@ -1237,7 +1237,7 @@ pub async fn enqueue_merge_queue(
     .await
     {
         Ok((strategy, _)) => strategy,
-        Err(error) => return AppError::from(error).into_response(),
+        Err(error) => return error.into_response(),
     };
     let expected = match req.expected_head_sha.as_deref() {
         Some(raw) => match rg_core::pull_request::normalize_expected_head(raw) {
