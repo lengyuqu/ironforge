@@ -149,8 +149,8 @@ mod legacy {
         {
             return false;
         }
-        // Personal project writes move no ref; the handler applies the
-        // token's repository allow-list item by item.
+        // Project routes move no ref. Source items use the current repository
+        // allow-list, and organization metadata has its own handler checks.
         if matches!(
             segments.as_slice(),
             ["projects"]
@@ -159,6 +159,17 @@ mod legacy {
                 | ["projects", _, "reopen"]
                 | ["projects", _, "items"]
                 | ["projects", _, "items", _]
+                | ["projects", "capabilities", "organization"]
+                | ["projects", "links", _, _]
+                | ["projects", _, "roles" | "fields" | "iterations" | "drafts"]
+                | [
+                    "projects",
+                    _,
+                    "roles" | "fields" | "iterations" | "drafts",
+                    _
+                ]
+                | ["projects", _, "items", _, "planning"]
+                | ["projects", _, "drafts", _, "convert"]
         ) {
             return true;
         }
