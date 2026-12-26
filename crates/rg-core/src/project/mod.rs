@@ -8,6 +8,7 @@
 pub mod access;
 pub mod drafts;
 mod filters;
+pub mod lifecycle;
 pub mod planning;
 pub mod service;
 

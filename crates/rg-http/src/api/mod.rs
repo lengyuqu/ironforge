@@ -75,6 +75,7 @@ pub mod pr_collab;
 pub mod pr_commits;
 pub mod pr_export;
 pub mod project_drafts;
+pub mod project_lifecycle;
 pub mod project_organizations;
 pub mod project_planning;
 pub mod projects;
