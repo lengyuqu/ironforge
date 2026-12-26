@@ -2,7 +2,7 @@
 
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::IntoResponse;
+use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
@@ -451,7 +451,12 @@ pub async fn get_pipeline(
         None => crate::api::ci_attempts::current_detail(&state, &pipeline, false).await,
     };
     match result {
-        Ok(value) => Json(value).into_response(),
+        Ok(mut value) => {
+            if state.ci_engine.supports_retry_debug() {
+                value["capabilities"] = serde_json::json!({"retry_debug_v1": true});
+            }
+            Json(value).into_response()
+        }
         Err(error) => error.into_response(),
     }
 }
@@ -739,12 +744,58 @@ pub async fn trigger_pipeline(
 pub async fn retry_pipeline(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path((owner, name, id)): Path<(String, String, i64)>,
+    Path(target): Path<(String, String, i64)>,
 ) -> impl IntoResponse {
+    retry_pipeline_with_mode(state, headers, target, false).await
+}
+
+/// Request a diagnostic retry without falling back to the normal retry route.
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/pipelines/{id}/retry-debug",
+    tag = "CI/CD",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("id" = i64, Path, description = "pipeline id"),
+    ),
+    responses(
+        (status = 201, description = "Diagnostic retry created", body = serde_json::Value),
+        (status = 400, description = "Bad request", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Forbidden", body = serde_json::Value),
+        (status = 404, description = "Pipeline not found", body = serde_json::Value),
+    ),
+)]
+pub async fn retry_pipeline_debug(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(target): Path<(String, String, i64)>,
+) -> impl IntoResponse {
+    retry_pipeline_with_mode(state, headers, target, true).await
+}
+
+fn with_retry_mode(mut value: serde_json::Value, debug: bool) -> serde_json::Value {
+    if debug {
+        value["debug"] = serde_json::Value::Bool(true);
+    }
+    value
+}
+
+async fn retry_pipeline_with_mode(
+    state: AppState,
+    headers: HeaderMap,
+    (owner, name, id): (String, String, i64),
+    debug: bool,
+) -> Response {
     let (repo, actor_id) = match repo_access::require_write(&state, &headers, &owner, &name).await {
         Ok(access) => access,
         Err(e) => return e.into_response(),
     };
+    if debug && !state.ci_engine.supports_retry_debug() {
+        return AppError::bad_request("CI engine does not support diagnostic retries")
+            .into_response();
+    }
 
     let pipeline = match rg_db::ops::pipeline_ops::get_pipeline(&state.db, id).await {
         Ok(Some(p)) => p,
@@ -786,11 +837,14 @@ pub async fn retry_pipeline(
             Ok(value) => value,
             Err(error) => return error.into_response(),
         };
-    let attempt_source = serde_json::json!({
-        "kind": "pipeline_retry",
-        "from_pipeline_id": id,
-        "from_attempt": frozen_attempt,
-    })
+    let attempt_source = with_retry_mode(
+        serde_json::json!({
+            "kind": "pipeline_retry",
+            "from_pipeline_id": id,
+            "from_attempt": frozen_attempt,
+        }),
+        debug,
+    )
     .to_string();
     match state
         .ci_engine
@@ -819,11 +873,14 @@ pub async fn retry_pipeline(
     {
         Ok(new_id) => (
             StatusCode::CREATED,
-            Json(serde_json::json!({
-                "id": new_id,
-                "status": "pending",
-                "original_pipeline_id": id,
-            })),
+            Json(with_retry_mode(
+                serde_json::json!({
+                    "id": new_id,
+                    "status": "pending",
+                    "original_pipeline_id": id,
+                }),
+                debug,
+            )),
         )
             .into_response(),
         Err(e) => engine_error(e).into_response(),
@@ -911,12 +968,52 @@ pub async fn cancel_pipeline(
 pub async fn rerun_job(
     State(state): State<AppState>,
     headers: HeaderMap,
-    Path((owner, name, pipeline_id, job_id)): Path<(String, String, i64, i64)>,
+    Path(target): Path<(String, String, i64, i64)>,
 ) -> impl IntoResponse {
+    rerun_job_with_mode(state, headers, target, false).await
+}
+
+/// Rerun one failed job in a diagnostic attempt.
+#[utoipa::path(
+    post,
+    path = "/repos/{owner}/{name}/pipelines/{pipeline_id}/jobs/{job_id}/rerun-debug",
+    tag = "CI/CD",
+    params(
+        ("owner" = String, Path, description = "owner"),
+        ("name" = String, Path, description = "name"),
+        ("pipeline_id" = i64, Path, description = "pipeline id"),
+        ("job_id" = i64, Path, description = "job id"),
+    ),
+    responses(
+        (status = 200, description = "Diagnostic job rerun queued", body = serde_json::Value),
+        (status = 400, description = "Bad request", body = serde_json::Value),
+        (status = 401, description = "Unauthorized", body = serde_json::Value),
+        (status = 403, description = "Forbidden", body = serde_json::Value),
+        (status = 404, description = "Pipeline or job not found", body = serde_json::Value),
+    ),
+)]
+pub async fn rerun_job_debug(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    Path(target): Path<(String, String, i64, i64)>,
+) -> impl IntoResponse {
+    rerun_job_with_mode(state, headers, target, true).await
+}
+
+async fn rerun_job_with_mode(
+    state: AppState,
+    headers: HeaderMap,
+    (owner, name, pipeline_id, job_id): (String, String, i64, i64),
+    debug: bool,
+) -> Response {
     let (repo, _) = match repo_access::require_write(&state, &headers, &owner, &name).await {
         Ok(access) => access,
         Err(e) => return e.into_response(),
     };
+    if debug && !state.ci_engine.supports_retry_debug() {
+        return AppError::bad_request("CI engine does not support diagnostic retries")
+            .into_response();
+    }
 
     // Verify pipeline belongs to this repo
     let pipeline = match rg_db::ops::pipeline_ops::get_pipeline(&state.db, pipeline_id).await {
@@ -971,12 +1068,15 @@ pub async fn rerun_job(
             Ok(value) => value,
             Err(error) => return error.into_response(),
         };
-    let attempt_source = serde_json::json!({
-        "kind": "job_rerun",
-        "job_id": job.id,
-        "job_name": job.name,
-        "pipeline_id": pipeline_id,
-    })
+    let attempt_source = with_retry_mode(
+        serde_json::json!({
+            "kind": "job_rerun",
+            "job_id": job.id,
+            "job_name": job.name,
+            "pipeline_id": pipeline_id,
+        }),
+        debug,
+    )
     .to_string();
 
     // Attempt to rerun the failed job
@@ -1010,12 +1110,15 @@ pub async fn rerun_job(
                 }
             }
             tracing::info!(pipeline_id, job_id, "job rerun triggered by user");
-            Json(serde_json::json!({
-                "job_id": job_id,
-                "pipeline_id": pipeline_id,
-                "status": "pending",
-                "message": "job queued for rerun"
-            }))
+            Json(with_retry_mode(
+                serde_json::json!({
+                    "job_id": job_id,
+                    "pipeline_id": pipeline_id,
+                    "status": "pending",
+                    "message": "job queued for rerun"
+                }),
+                debug,
+            ))
             .into_response()
         }
         // A refusal by state (job not failed, an earlier stage did not
