@@ -1,7 +1,8 @@
 //! The receipt lookup uses the same repository authorization as other reads.
 use axum::{
     extract::{Path, State},
-    http::HeaderMap,
+    http::{header, HeaderMap},
+    response::IntoResponse,
     Json,
 };
 use rg_core::write_receipt::{self, Key, Operation};
@@ -55,7 +56,7 @@ pub async fn receipt(
     State(state): State<AppState>,
     Path((owner, repo, operation, id)): Path<(String, String, String, String)>,
     headers: HeaderMap,
-) -> Result<Json<serde_json::Value>, AppError> {
+) -> Result<impl IntoResponse, AppError> {
     let (repo, actor) = require_authenticated_read(&state, &headers, &owner, &repo).await?;
     let operation = Operation::parse(&operation)
         .filter(|_| write_receipt::valid_id(&id))
@@ -63,11 +64,14 @@ pub async fn receipt(
     let receipt = write_receipt::lookup(&state.db, repo.id, actor, operation, &id)
         .await?
         .map(|row| serde_json::json!({"id": row.object_id, "number": row.object_number}));
-    Ok(Json(serde_json::json!({
-        "repo_id": repo.id,
-        "actor_id": actor,
-        "receipt": receipt
-    })))
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(serde_json::json!({
+            "repo_id": repo.id,
+            "actor_id": actor,
+            "receipt": receipt
+        })),
+    ))
 }
 
 #[derive(serde::Deserialize, utoipa::ToSchema)]

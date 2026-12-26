@@ -138,6 +138,14 @@ pub struct RepoResponse {
     pub supports_org_fork: Option<bool>,
     /// Issue creation and updates accept relationship changes atomically.
     pub supports_issue_relation_writes: Option<bool>,
+    /// A create may carry an operation ID and a durable receipt.
+    pub supports_write_recovery: Option<bool>,
+    /// Upload requests can bind a target ID and file digest to a receipt.
+    pub supports_recoverable_attachments: Option<bool>,
+    /// Top-level pull-request reviews and general comments can own assets.
+    pub supports_pr_review_attachments: Option<bool>,
+    /// The authenticated actor for scoping a local recovery record.
+    pub recovery_actor_id: Option<i64>,
     /// The release API accepts explicit latest selection and clearing.
     pub supports_release_latest: Option<bool>,
     /// Old issue URLs remain reserved and project links follow a transfer.

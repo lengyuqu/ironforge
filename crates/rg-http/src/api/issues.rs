@@ -1643,6 +1643,7 @@ pub async fn unpin_issue(
         ("name" = String, Path, description = "name"),
         ("number" = i64, Path, description = "number"),
     ),
+    request_body = Option<super::write_recovery::LockRequest>,
     responses(
         (status = 200, description = "Issue locked", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),

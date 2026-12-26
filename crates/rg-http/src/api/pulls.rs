@@ -1276,6 +1276,7 @@ pub async fn cancel_merge_queue(
 
 #[utoipa::path(put, path = "/repos/{owner}/{name}/pulls/{number}/lock", tag = "Pull Requests",
     params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    request_body = Option<super::write_recovery::LockRequest>,
     responses((status = 200, description = "Discussion locked", body = serde_json::Value), (status = 403, description = "Write permission required")))]
 pub async fn lock_discussion(
     State(state): State<AppState>,
