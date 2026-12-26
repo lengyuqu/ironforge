@@ -42,6 +42,19 @@ impl Session {
     }
 }
 
+fn last_second(db: &sea_orm::DatabaseConnection) -> chrono::DateTime<chrono::Utc> {
+    let timestamp = if db.get_database_backend() == sea_orm::DatabaseBackend::MySql {
+        // The existing MySQL columns store whole seconds and round up
+        // fractional values at the end of a day.
+        "2026-12-26T23:59:59Z"
+    } else {
+        "2026-12-26T23:59:59.500Z"
+    };
+    chrono::DateTime::parse_from_rfc3339(timestamp)
+        .unwrap()
+        .to_utc()
+}
+
 #[tokio::test]
 async fn authorized_advanced_filters_use_current_links_and_exact_filtered_counts() {
     let (base, db) = spawn_test_app_on_env_db().await;
@@ -131,9 +144,7 @@ async fn authorized_advanced_filters_use_current_links_and_exact_filtered_counts
                 StatusCode::OK,
             )
             .await;
-        let instant = chrono::DateTime::parse_from_rfc3339("2026-12-26T23:59:59.500Z")
-            .unwrap()
-            .to_utc();
+        let instant = last_second(&db);
         issue::Entity::update_many()
             .col_expr(issue::Column::State, Expr::val("closed"))
             .col_expr(issue::Column::ClosedAt, Expr::val(instant))
@@ -296,9 +307,7 @@ async fn pull_comments_locks_and_close_dates_use_their_own_stored_facts() {
         )
         .await;
     let repo_id = repo["id"].as_i64().unwrap();
-    let closed = chrono::DateTime::parse_from_rfc3339("2026-12-26T23:59:59.99Z")
-        .unwrap()
-        .to_utc();
+    let closed = last_second(&db);
     let mut ids = Vec::new();
     for number in 1..=2 {
         let row = pull_request::ActiveModel {
