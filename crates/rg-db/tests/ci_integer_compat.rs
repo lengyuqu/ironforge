@@ -240,11 +240,13 @@ async fn stage_read() {
 async fn job_create() {
     let db = connect().await;
     let (stage_id, pipeline_id) = seed_stage(&db).await;
+    // Exceed both the original MySQL VARCHAR(255) and TEXT byte limits.
+    let script = "echo '长脚本'\n".repeat(5000);
     let job = pipeline_ops::create_job(
         &db,
         stage_id,
         &unique("create_job"),
-        "true",
+        &script,
         Some("registry.invalid/ci:latest"),
         Some("[\"linux\"]"),
         Some("{\"MODE\":\"test\"}"),
@@ -258,6 +260,7 @@ async fn job_create() {
     )
     .await
     .unwrap_or_else(|e| panic!("job create: {e:#}"));
+    assert_eq!(job.script, script);
     assert_eq!((job.stage_id, job.timeout_seconds), (stage_id, Some(60)));
     assert_eq!(job.image.as_deref(), Some("registry.invalid/ci:latest"));
     assert_eq!(job.tags.as_deref(), Some("[\"linux\"]"));
