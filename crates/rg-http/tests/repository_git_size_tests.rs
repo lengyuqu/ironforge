@@ -157,6 +157,12 @@ async fn size_remains_unknown_until_observed_and_refreshes_after_invalidation() 
     assert_eq!(count(&db, Some(actor), &name, expected + 9).await, 0);
     assert_eq!(count(&db, Some(actor), &name, 0).await, 0);
     rg_db::run_migrations(&db).await.unwrap();
-    git_sizes::refresh_due(&db, &root).await.unwrap();
+    let (first, second) = tokio::join!(
+        git_sizes::refresh_due(&db, &root),
+        git_sizes::refresh_due(&db, &root),
+    );
+    first.unwrap();
+    second.unwrap();
+
     assert_eq!(count(&db, Some(actor), &name, expected + 9).await, 1);
 }
