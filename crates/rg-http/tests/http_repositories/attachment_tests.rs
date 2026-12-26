@@ -401,6 +401,7 @@ async fn private_pr_and_review_comment_attachments_enforce_access_and_target_sco
             pull_request_id: Set(Some(pull.id)),
             issue_comment_id: Set(None),
             review_comment_id: Set(None),
+            pr_review_id: Set(None),
             filename: Set("quota.txt".to_string()),
             blob_key: Set(format!("attachments/{repo_id}/quota/quota.txt")),
             content_type: Set("text/plain".to_string()),
