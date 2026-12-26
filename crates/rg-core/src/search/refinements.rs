@@ -81,6 +81,7 @@ pub struct Refinements {
     pub license: Option<String>,
     pub forks: Option<StarRange>,
     pub topics: Option<StarRange>,
+    pub size: Option<StarRange>,
     pub author_email: Option<String>,
     pub committer: Option<String>,
     pub author_date: Option<Days>,
@@ -152,6 +153,7 @@ impl Refinements {
             "topics" if repo => {
                 set_once(&mut self.topics, StarRange::parse_named(value, &key)?, &key)?
             }
+            "size" if repo => set_once(&mut self.size, StarRange::parse_named(value, &key)?, &key)?,
             "author-email" if commit => set_once(&mut self.author_email, string()?, &key)?,
             "committer" if commit => set_once(&mut self.committer, string()?, &key)?,
             "author-date" if commit => set_once(&mut self.author_date, Days::parse(value)?, &key)?,
@@ -167,8 +169,8 @@ impl Refinements {
             }
             "merge" if commit => set_once(&mut self.merge, parse_bool(value, &key)?, &key)?,
             "project" | "no-project" | "locked" | "commenter" | "comments" | "closed" | "match"
-            | "license" | "forks" | "topics" | "author-email" | "committer" | "author-date"
-            | "committer-date" | "parent" | "merge" => {
+            | "license" | "forks" | "topics" | "size" | "author-email" | "committer"
+            | "author-date" | "committer-date" | "parent" | "merge" => {
                 return Err(invalid(format!(
                     "{key} does not filter {} search",
                     kind.result_type()
@@ -197,6 +199,7 @@ impl Refinements {
             ("license", self.license.is_some()),
             ("forks", self.forks.is_some()),
             ("topics", self.topics.is_some()),
+            ("size", self.size.is_some()),
             ("author_email", self.author_email.is_some()),
             ("committer", self.committer.is_some()),
             ("author_date", self.author_date.is_some()),

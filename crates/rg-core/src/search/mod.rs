@@ -4,6 +4,7 @@ pub mod code_indexer;
 pub mod commit_search;
 pub mod dialect;
 pub mod filters;
+pub mod git_sizes;
 pub mod indexer;
 pub mod map;
 pub mod outline;

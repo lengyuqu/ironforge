@@ -69,13 +69,33 @@ pub(super) fn numeric_range(where_: &mut Where, expression: &str, range: &StarRa
     where_.bind(format!("{expression} <= ?"), Value::from(range.max));
 }
 
-pub(super) fn repos(where_: &mut Where, filters: &SearchFilters) {
+pub(super) fn repos(where_: &mut Where, backend: DatabaseBackend, filters: &SearchFilters) {
     let extra = &filters.refinements;
     if let Some(license) = &extra.license {
         where_.bind("LOWER(r.license) = ?", Value::from(license.clone()));
     }
     if let Some(forks) = &extra.forks {
         numeric_range(where_, "r.forks_count", forks);
+    }
+    if let Some(size) = &extra.size {
+        let current_branch = if backend == DatabaseBackend::MySql {
+            "BINARY sz.default_branch = BINARY r.default_branch"
+        } else {
+            "sz.default_branch = r.default_branch"
+        };
+        where_.bind_many(
+            format!(
+                "EXISTS (SELECT 1 FROM repository_git_size_observations sz
+              WHERE sz.repo_id = r.id AND {current_branch}
+              AND sz.observed_at >= ? AND sz.observed_at >= r.updated_at
+              AND sz.default_ref_oid IS NOT NULL AND sz.bytes >= ? AND sz.bytes <= ?)"
+            ),
+            vec![
+                crate::search::git_sizes::oldest_usable_observation().into(),
+                size.min.into(),
+                size.max.into(),
+            ],
+        );
     }
 }
 
@@ -90,7 +110,8 @@ pub(super) fn topic_count(where_: &mut Where, backend: DatabaseBackend, range: &
     // commas without the non-overlapping REPLACE problem on runs of commas.
     let encoded = format!("REPLACE({padded}, ',', '!|')");
     let expression = format!(
-        "(LENGTH({padded}) - LENGTH(REPLACE({padded}, ',', '')) - 1            - (LENGTH({encoded}) - LENGTH(REPLACE({encoded}, '|!', ''))) / 2)"
+        "(LENGTH({padded}) - LENGTH(REPLACE({padded}, ',', '')) - 1
+         - (LENGTH({encoded}) - LENGTH(REPLACE({encoded}, '|!', ''))) / 2)"
     );
     numeric_range(where_, &expression, range);
 }
@@ -207,19 +228,19 @@ pub(super) fn items(
         for field in fields {
             match field {
                 MatchField::Title => {
-                    predicates.push(format!("LOWER({table}.title) LIKE ? ESCAPE '!'"))
+                    predicates.push(format!("LOWER({table}.title) LIKE LOWER(?) ESCAPE '!'"))
                 }
                 MatchField::Body => predicates.push(format!(
-                    "LOWER(COALESCE({table}.body, '')) LIKE ? ESCAPE '!'"
+                    "LOWER(COALESCE({table}.body, '')) LIKE LOWER(?) ESCAPE '!'"
                 )),
                 MatchField::Comments => {
                     predicates.extend(comments.iter().map(|(source, link, _, body)| format!(
-                        "EXISTS (SELECT 1 FROM {source} WHERE {link} AND LOWER({body}) LIKE ? ESCAPE '!')"
+                        "EXISTS (SELECT 1 FROM {source} WHERE {link} AND LOWER({body}) LIKE LOWER(?) ESCAPE '!')"
                     )));
                 }
             }
         }
-        let pattern = format!("%{}%", escape_like(&filters.query.to_lowercase()));
+        let pattern = format!("%{}%", escape_like(&filters.query));
         where_.bind_many(
             format!("({})", predicates.join(" OR ")),
             vec![pattern.into(); predicates.len()],

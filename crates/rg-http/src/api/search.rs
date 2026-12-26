@@ -269,7 +269,7 @@ impl SearchQuery {
                 "topic" => params.topic = Some(value),
                 "filename" => params.filename = Some(value),
                 "project" | "no_project" | "locked" | "commenter" | "comments" | "closed"
-                | "match" | "license" | "forks" | "topics" => {
+                | "match" | "license" | "forks" | "topics" | "size" => {
                     params.refinements.push((key, value));
                 }
 
@@ -333,6 +333,7 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
         ("license" = Option<String>, Query, description = "Repository license identifier"),
         ("forks" = Option<String>, Query, description = "Repository fork count or range"),
         ("topics" = Option<String>, Query, description = "Repository topic count or range"),
+        ("size" = Option<String>, Query, description = "Observed default-branch file size in bytes or range"),
         ("topic" = Option<String>, Query, description = "Repository topic"),
         ("language" = Option<String>, Query, description = "Repository language in the code index"),
         ("assignee" = Option<String>, Query, description = "Issue or pull request assignee username or @me"),
@@ -430,7 +431,7 @@ pub async fn search(
             let page = execute()
                 .await
                 .map_err(|error| AppError::internal(error.to_string()))?;
-            if filters.refinements.project.is_some() {
+            if filters.refinements.project.is_some() || filters.refinements.size.is_some() {
                 // Recompute counts and rows against current source grants and
                 // project memberships before releasing any result.
                 let current = execute()
@@ -440,7 +441,7 @@ pub async fn search(
                     return Err(AppError::coded(
                         StatusCode::CONFLICT,
                         "SEARCH_SCOPE_CHANGED",
-                        "project search changed during recheck; retry the whole search",
+                        "advanced search changed during recheck; retry the whole search",
                     ));
                 }
             }

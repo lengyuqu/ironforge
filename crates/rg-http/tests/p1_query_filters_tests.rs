@@ -118,7 +118,7 @@ async fn authorized_advanced_filters_use_current_links_and_exact_filtered_counts
             Method::POST,
             &format!("{path}/issues/1/comments"),
             json!({
-                "body":"Unicode キーワード with 100% literal"
+                "body":"Unicode キーワード with 100% literal CAFÉ"
             }),
             StatusCode::CREATED,
         )
@@ -152,6 +152,14 @@ async fn authorized_advanced_filters_use_current_links_and_exact_filtered_counts
         repositories.push(path);
     }
 
+    assert_eq!(
+        alice
+            .search(&format!(
+                "type=issues&owner={owner}&match=comments&q=CAF%C3%89"
+            ))
+            .await["total"],
+        2
+    );
     let qualifier = format!(
         "type=issues&project={project_id}&locked=true&commenter={viewer}&comments=1&closed=2026-12-26&match=comments&q=100%25+literal&per_page=1"
     );

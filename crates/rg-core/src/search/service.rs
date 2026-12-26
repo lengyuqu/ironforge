@@ -380,7 +380,7 @@ async fn search_repos(
         "r.created_at",
         "r.updated_at",
     );
-    refinements::repos(&mut where_, filters);
+    refinements::repos(&mut where_, backend, filters);
     if let Some(range) = &filters.refinements.topics {
         refinements::topic_count(&mut where_, backend, range);
     }
