@@ -68,6 +68,13 @@ pub enum UpdateBranchError {
         current: Option<String>,
         expected: String,
     },
+    BaseMoved {
+        current: Option<String>,
+        expected: String,
+    },
+    RebaseConflict {
+        commit: String,
+    },
     /// The pull request's head branch is in a fork.
     ForkUnsupported,
     /// The two branches share no history.
@@ -209,4 +216,176 @@ pub async fn update_branch(
     })
     .await
     .map_err(|e| CoreError::internal(format!("update-branch task failed: {e}")))?
+}
+
+/// Both the preview and apply use the same pinned tips. The caller holds the
+/// repository ref guards through this call and queues the source push hook.
+pub struct RebaseRequest<'a> {
+    pub base_path: &'a Path,
+    pub source_path: &'a Path,
+    pub source_repo_id: i64,
+    pub actor_id: i64,
+    pub expected_head: &'a str,
+    pub expected_base: Option<&'a str>,
+    pub dry_run: bool,
+}
+
+#[derive(Debug)]
+pub struct RebasedBranch {
+    pub before: String,
+    pub after: String,
+    pub base: String,
+    pub created_commits: usize,
+}
+
+pub async fn rebase_branch(
+    db: &DatabaseConnection,
+    pr: &PullRequest,
+    request: RebaseRequest<'_>,
+) -> Result<RebasedBranch, UpdateBranchError> {
+    crate::repo::service::ensure_repo_writable(db, request.source_repo_id).await?;
+    if let Some(refusal) = state_gate(pr).state_refusal() {
+        return Err(refusal.into());
+    }
+    let rules = rg_db::ops::protected_branch_ops::list_by_repo(db, request.source_repo_id)
+        .await
+        .map_err(CoreError::from)?;
+    let actor = Some(request.actor_id);
+    use crate::branch_protection::service as protection;
+    if let Some(reason) = protection::direct_commit_rejection(&rules, &pr.head_branch, actor) {
+        return Err(CoreError::forbidden(reason).into());
+    }
+    let base_path = request.base_path.to_path_buf();
+    let source_path = request.source_path.to_path_buf();
+    let base_ref = format!("refs/heads/{}", pr.base_branch);
+    let head_ref = format!("refs/heads/{}", pr.head_branch);
+    let expected_head = request.expected_head.to_string();
+    let expected_base = request.expected_base.map(str::to_string);
+    let dry_run = request.dry_run;
+    let force_denied = rules.iter().any(|rule| {
+        !rule.allow_force_push
+            && protection::rule_matches_ref(rule, &head_ref)
+            && !protection::is_push_allowlisted(rule, actor)
+    });
+
+    tokio::task::spawn_blocking(move || -> Result<RebasedBranch, UpdateBranchError> {
+        let current = rg_git::ops::try_rev_parse(&source_path, &head_ref)?;
+        if current.as_deref() != Some(expected_head.as_str()) {
+            return Err(UpdateBranchError::HeadMoved {
+                current,
+                expected: expected_head,
+            });
+        }
+        let current = rg_git::ops::try_rev_parse(&base_path, &base_ref)?;
+        if let Some(expected) = expected_base {
+            if current.as_deref() != Some(expected.as_str()) {
+                return Err(UpdateBranchError::BaseMoved { current, expected });
+            }
+        }
+        let base =
+            current.ok_or_else(|| CoreError::conflict("the base branch no longer exists"))?;
+        let base_id = gix::ObjectId::from_hex(base.as_bytes()).map_err(anyhow::Error::from)?;
+        let head_id =
+            gix::ObjectId::from_hex(expected_head.as_bytes()).map_err(anyhow::Error::from)?;
+
+        // A fork may lack base objects. Use a disposable Git object database
+        // with both sides as read-only alternates, keeping preview and conflict
+        // objects out of either repository.
+        let scratch = if base_path != source_path {
+            let temp = tempfile::tempdir().map_err(anyhow::Error::from)?;
+            gix::init_bare(temp.path()).map_err(anyhow::Error::from)?;
+            let mut alternates = Vec::new();
+            use std::io::Write as _;
+            for path in [&base_path, &source_path] {
+                let objects = path
+                    .join("objects")
+                    .canonicalize()
+                    .map_err(anyhow::Error::from)?;
+                let bytes = objects.as_os_str().as_encoded_bytes();
+                if bytes.contains(&b'\n') || bytes.contains(&b'\r') {
+                    return Err(CoreError::internal(
+                        "repository path cannot be used as a Git alternate",
+                    )
+                    .into());
+                }
+                alternates.write_all(bytes).map_err(anyhow::Error::from)?;
+                alternates.push(b'\n');
+            }
+            std::fs::write(temp.path().join("objects/info/alternates"), alternates)
+                .map_err(anyhow::Error::from)?;
+            Some(temp)
+        } else {
+            None
+        };
+        let work_path = scratch
+            .as_ref()
+            .map_or(source_path.as_path(), |temp| temp.path());
+        let repository = gix::open(work_path).map_err(anyhow::Error::from)?;
+        if force_denied
+            && !merge_analysis::is_ancestor(work_path, &base, &expected_head)?
+            && !merge_analysis::is_ancestor(work_path, &expected_head, &base)?
+        {
+            return Err(CoreError::forbidden(
+                "force updates are not allowed on the protected source branch",
+            )
+            .into());
+        }
+
+        let repository = if dry_run {
+            repository.with_object_memory()
+        } else {
+            repository
+        };
+        let (sha, created_commits) = match rg_git::ops::replay_onto(&repository, base_id, head_id)?
+        {
+            rg_git::ops::Replayed::NoMergeBase => return Err(UpdateBranchError::NoMergeBase),
+            rg_git::ops::Replayed::Conflict { commit } => {
+                return Err(UpdateBranchError::RebaseConflict {
+                    commit: commit.to_string(),
+                });
+            }
+            rg_git::ops::Replayed::Ready {
+                sha,
+                created_commits,
+            } => (sha.to_string(), created_commits),
+        };
+
+        if !dry_run && sha != expected_head {
+            if scratch.is_some() {
+                rg_git::ops::copy_objects_from_source(work_path, &sha, &source_path)?;
+            }
+            let current = rg_git::ops::try_rev_parse(&base_path, &base_ref)?;
+            if current.as_deref() != Some(base.as_str()) {
+                return Err(UpdateBranchError::BaseMoved {
+                    current,
+                    expected: base,
+                });
+            }
+            if let Err(error) = merge_analysis::update_ref_expecting(
+                &source_path,
+                &head_ref,
+                &sha,
+                &expected_head,
+                "rebase PR branch",
+            ) {
+                let current = rg_git::ops::try_rev_parse(&source_path, &head_ref)?;
+                return Err(if current.as_deref() != Some(expected_head.as_str()) {
+                    UpdateBranchError::HeadMoved {
+                        current,
+                        expected: expected_head,
+                    }
+                } else {
+                    CoreError::internal(format!("failed to move the head branch: {error}")).into()
+                });
+            }
+        }
+        Ok(RebasedBranch {
+            before: expected_head,
+            after: sha,
+            base,
+            created_commits,
+        })
+    })
+    .await
+    .map_err(|error| CoreError::internal(format!("rebase update task failed: {error}")))?
 }

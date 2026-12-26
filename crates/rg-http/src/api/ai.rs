@@ -96,6 +96,9 @@ pub struct SearchCodeQuery {
     pub scoped: Option<bool>,
     pub path: Option<String>,
     pub filename: Option<String>,
+    pub extension: Option<String>,
+    pub size: Option<String>,
+    pub r#match: Option<String>,
     pub language: Option<String>,
     pub q: String,
     #[serde(default)]
@@ -790,6 +793,10 @@ pub struct CodeSearchResult {
     pub file_name: String,
     pub language: String,
     pub snippet: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub match_location: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
 }
 
 /// GET /api/v1/ai/repos/{owner}/{name}/search/code
@@ -805,6 +812,10 @@ pub struct CodeSearchResult {
         ("scoped" = Option<bool>, Query, description = "Guard repository identity and recheck read access for cross-repository Git search"),
         ("path" = Option<String>, Query, description = "Exact file or directory prefix"),
         ("filename" = Option<String>, Query, description = "Exact file name"),
+        ("extension" = Option<String>, Query, description = "Final file extension for bounded Git search"),
+        ("size" = Option<String>, Query, description = "Raw Git blob size in bytes, or range, for bounded Git search"),
+        ("match" = Option<String>, Query, description = "Match content, path or both, using bounded Git search"),
+
         ("language" = Option<String>, Query, description = "Language name"),
         ("limit" = Option<i64>, Query, description = "Max results (default 20, max 100)"),
         ("offset" = Option<i64>, Query, description = "Results to skip (default 0); total in the x-total-count header"),
@@ -822,7 +833,10 @@ pub async fn ai_search_code(
     headers: HeaderMap,
     Query(params): Query<SearchCodeQuery>,
 ) -> Result<axum::response::Response, AppError> {
-    let scoped = params.scoped == Some(true);
+    let scoped = params.scoped == Some(true)
+        || params.extension.is_some()
+        || params.size.is_some()
+        || params.r#match.is_some();
     if scoped && params.source.as_deref() != Some("git") {
         return Err(AppError::bad_request(
             "scoped code search requires source=git",
@@ -862,6 +876,46 @@ async fn ai_search_code_inner(
     let limit = params.limit.unwrap_or(20).clamp(1, 100) as u64;
     let offset = params.offset.unwrap_or(0).max(0) as u64;
 
+    use rg_core::search::{code_indexer::CodeMatch, filters::StarRange};
+    let extension = params
+        .extension
+        .as_deref()
+        .map(|value| {
+            let value = value.trim();
+            let value = value.strip_prefix('.').unwrap_or(value);
+            if value.is_empty()
+                || value.len() > 32
+                || !value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-'))
+            {
+                return Err(AppError::bad_request(
+                    "extension must contain 1-32 letters, digits, underscores or hyphens",
+                ));
+            }
+            Ok(value.to_string())
+        })
+        .transpose()?;
+    let size = params
+        .size
+        .as_deref()
+        .map(|value| StarRange::parse_named(value, "size"))
+        .transpose()
+        .map_err(|error| AppError::bad_request(error.0))?;
+    let location = params
+        .r#match
+        .as_deref()
+        .map(CodeMatch::parse)
+        .transpose()?;
+    let applied = [
+        (extension.is_some(), "extension"),
+        (size.is_some(), "size"),
+        (location.is_some(), "match"),
+    ]
+    .into_iter()
+    .filter_map(|(on, name)| on.then_some(name))
+    .collect::<Vec<_>>()
+    .join(",");
     let filters = rg_core::search::code_indexer::CodeFilters {
         path: params
             .path
@@ -869,6 +923,9 @@ async fn ai_search_code_inner(
             .filter(|p| !p.is_empty()),
         language: params.language,
         filename: params.filename,
+        extension,
+        size,
+        location,
     };
     match params.source.as_deref() {
         Some("git") => {
@@ -899,6 +956,13 @@ async fn ai_search_code_inner(
                 Json(results),
             )
                 .into_response();
+            if !applied.is_empty() {
+                response.headers_mut().insert(
+                    "x-code-search-filters",
+                    axum::http::HeaderValue::from_str(&applied)
+                        .map_err(|error| AppError::internal(error.to_string()))?,
+                );
+            }
             if scoped {
                 response.headers_mut().insert(
                     "x-code-search-scoped",
@@ -963,6 +1027,8 @@ async fn ai_search_code_inner(
             file_name: r.file_name,
             language: r.language,
             snippet: r.snippet,
+            match_location: r.match_location,
+            line: r.line,
         })
         .collect();
 

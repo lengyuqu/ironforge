@@ -7,6 +7,7 @@ pub mod gix_patch;
 pub mod head_sync;
 pub mod merge_queue;
 pub mod readiness;
+pub mod reopen;
 pub mod repair;
 pub mod service;
 pub mod update_branch;

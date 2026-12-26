@@ -7,7 +7,7 @@ use sea_orm::{
     QueryFilter, Set, TransactionTrait,
 };
 
-async fn lock_pr(
+pub(super) async fn lock_pr(
     db: &DatabaseConnection,
     repo_id: i64,
     pr_id: i64,
@@ -108,6 +108,21 @@ pub async fn set_discussion_locked(
     actor_id: i64,
     locked: bool,
 ) -> CoreResult<bool> {
+    Ok(
+        set_discussion_lock_reason(db, repo_id, pr_id, actor_id, locked, None)
+            .await?
+            .0,
+    )
+}
+
+pub async fn set_discussion_lock_reason(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    pr_id: i64,
+    actor_id: i64,
+    locked: bool,
+    reason: Option<crate::discussion::LockReason>,
+) -> CoreResult<(bool, Option<String>)> {
     let (txn, pr) = lock_pr(db, repo_id, pr_id).await?;
     if !crate::repo::service::discussion_access(&txn, repo_id, actor_id).await? {
         return Err(CoreError::forbidden("write access required"));
@@ -115,18 +130,39 @@ pub async fn set_discussion_locked(
     let existing = pull_discussion_lock::Entity::find_by_id(pr.id)
         .one(&txn)
         .await?;
-    if locked && existing.is_none() {
-        pull_discussion_lock::ActiveModel {
-            pull_request_id: Set(pr.id),
+    let lock_reason = if locked {
+        reason
+            .map(|reason| reason.as_str().into())
+            .or_else(|| existing.as_ref().and_then(|row| row.lock_reason.clone()))
+    } else {
+        None
+    };
+    let changed = locked != existing.is_some()
+        || existing
+            .as_ref()
+            .is_some_and(|row| row.lock_reason != lock_reason);
+    if changed {
+        match (locked, existing) {
+            (true, None) => {
+                pull_discussion_lock::ActiveModel {
+                    pull_request_id: Set(pr.id),
+                    lock_reason: Set(lock_reason.clone()),
+                }
+                .insert(&txn)
+                .await?;
+            }
+            (true, Some(existing)) => {
+                let mut active: pull_discussion_lock::ActiveModel = existing.into();
+                active.lock_reason = Set(lock_reason.clone());
+                active.update(&txn).await?;
+            }
+            (false, _) => {
+                pull_discussion_lock::Entity::delete_by_id(pr.id)
+                    .exec(&txn)
+                    .await?;
+            }
         }
-        .insert(&txn)
-        .await?;
-    } else if !locked && existing.is_some() {
-        pull_discussion_lock::Entity::delete_by_id(pr.id)
-            .exec(&txn)
-            .await?;
     }
-    let changed = locked != existing.is_some();
     if changed {
         pr_event_ops::record(
             &txn,
@@ -139,10 +175,10 @@ pub async fn set_discussion_locked(
                 "pull_request_unlocked"
             },
             None,
-            serde_json::json!({}),
+            serde_json::json!({"lock_reason": lock_reason}),
         )
         .await?;
     }
     txn.commit().await.context("db: commit discussion lock")?;
-    Ok(changed)
+    Ok((changed, lock_reason))
 }

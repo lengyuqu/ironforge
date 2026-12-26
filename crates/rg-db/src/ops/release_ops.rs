@@ -132,6 +132,39 @@ pub async fn delete_asset_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<(
     Ok(())
 }
 
+/// Take the repository lock before any release mutation. SQLite can return
+/// BUSY immediately on the first write of a deferred transaction, even with
+/// busy_timeout. Restart only that transaction, never replay a write or event.
+pub async fn begin_locked(
+    db: &DatabaseConnection,
+    repo_id: i64,
+) -> Result<Option<DatabaseTransaction>> {
+    use std::time::{Duration, Instant};
+
+    let start = Instant::now();
+    loop {
+        let tx = db.begin().await.context("db: begin release transaction")?;
+        match lock_repository(&tx, repo_id).await {
+            Ok(true) => return Ok(Some(tx)),
+            Ok(false) => {
+                tx.rollback().await?;
+                return Ok(None);
+            }
+            Err(error) => {
+                tx.rollback().await?;
+                if !error
+                    .downcast_ref::<DbErr>()
+                    .is_some_and(crate::is_sqlite_busy)
+                    || start.elapsed() >= Duration::from_secs(1)
+                {
+                    return Err(error);
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+}
+
 /// Serialize explicit-latest changes for one repository before reading or
 /// clearing the previous marker. The first statement is a write, which takes
 /// the SQLite write lock and a row lock on PostgreSQL/MySQL.
@@ -243,4 +276,44 @@ pub async fn increment_download_count(db: &DatabaseConnection, id: i64) -> Resul
         .await
         .context("db: increment download count")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn release_lock_retries_busy_before_mutation() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = format!(
+            "sqlite://{}?mode=rwc",
+            dir.path().join("release.db").display()
+        );
+        let writer = crate::connect_with_pool(&url, 5, 60, 1).await.unwrap();
+        crate::run_migrations(&writer).await.unwrap();
+        let waiter = crate::connect_with_pool(&url, 5, 60, 1).await.unwrap();
+        waiter
+            .execute_unprepared("PRAGMA busy_timeout=0")
+            .await
+            .unwrap();
+
+        // A separate writer keeps SQLite busy. Use a missing repository to
+        // check that the retry still reports absence once the lock is free.
+        let tx = writer.begin().await.unwrap();
+        assert!(!lock_repository(&tx, 42).await.unwrap());
+        let probe = waiter.begin().await.unwrap();
+        let error = lock_repository(&probe, 42).await.unwrap_err();
+        assert!(crate::is_sqlite_busy(error.downcast_ref().unwrap()));
+        probe.rollback().await.unwrap();
+
+        let request = begin_locked(&waiter, 42);
+        tokio::pin!(request);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(50), &mut request)
+                .await
+                .is_err()
+        );
+        tx.rollback().await.unwrap();
+        assert!(request.await.unwrap().is_none());
+    }
 }

@@ -15,7 +15,7 @@ use crate::AppState;
 
 // ── Request / Response types ────────────────────────────────────────────
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct CreatePrRequest {
     pub title: String,
     #[serde(default)]
@@ -176,10 +176,14 @@ pub struct UpdatePrRequest {
     pub base_branch: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct MergePrRequest {
     /// merge / squash / rebase
     pub strategy: String,
+    /// Custom commit subject for an immediate merge or squash.
+    pub subject: Option<String>,
+    /// Custom commit body for an immediate merge or squash.
+    pub body: Option<String>,
     /// The head commit the caller reviewed. If the head branch has moved since,
     /// nothing is merged and the answer is 409 with `reason: "REF_ADVANCED"`.
     /// The check happens just before the merge starts; a push landing in the
@@ -196,6 +200,8 @@ pub struct MergePrRequest {
 pub struct EnableAutoMergeRequest {
     /// merge / squash / rebase
     pub strategy: String,
+    pub subject: Option<String>,
+    pub body: Option<String>,
     /// Bind auto-merge / the queue entry to this head commit (full SHA). A
     /// later push that moves the head cancels it instead of merging new work.
     #[serde(default)]
@@ -491,14 +497,19 @@ pub async fn get_pr(
             // Without an explicit capability, a client must not send a
             // pinned request to a server that would ignore its SHA.
             body["supports_expected_head_binding"] = serde_json::json!(true);
+            body["supports_merge_message"] = serde_json::json!(true);
+            body["supports_update_branch_rebase"] = serde_json::json!(true);
             let locked = match rg_db::entities::pull_discussion_lock::Entity::find_by_id(pr.id)
                 .one(&state.db)
                 .await
             {
-                Ok(value) => value.is_some(),
+                Ok(value) => value,
                 Err(error) => return AppError::from(error).into_response(),
             };
-            body["discussion_locked"] = serde_json::json!(locked);
+            body["discussion_locked"] = serde_json::json!(locked.is_some());
+            body["lock_reason"] = serde_json::json!(locked.and_then(|row| row.lock_reason));
+            body["supports_lock_reason"] = serde_json::json!(true);
+            body["supports_reopen_with_comment"] = serde_json::json!(true);
             body["supports_discussion_lock"] = serde_json::json!(true);
             body["supports_close_with_comment"] = serde_json::json!(true);
             if let Some(head_repo_id) = pr.head_repo_id {
@@ -576,6 +587,16 @@ pub async fn create_pr(
         return e.into_response();
     }
 
+    let recovery = match super::write_recovery::key(
+        &headers,
+        repo_id,
+        user_id,
+        rg_core::write_receipt::Operation::PrCreate,
+        &req,
+    ) {
+        Ok(key) => key,
+        Err(error) => return error.into_response(),
+    };
     match rg_core::pull_request::resolve_head_ref(&state.db, repo_id, &req.head).await {
         Ok((head_branch, head_repo_id)) => {
             if crate::api::repo_content::dry_run_requested(&headers, req.dry_run) {
@@ -616,7 +637,7 @@ pub async fn create_pr(
                     Err(e) => AppError::from(e).into_response(),
                 };
             }
-            match rg_core::pull_request::create_pr(
+            match rg_core::pull_request::create_pr_with_receipt(
                 &state.db,
                 &state.repo_root,
                 repo_id,
@@ -628,10 +649,12 @@ pub async fn create_pr(
                 head_repo_id,
                 req.draft,
                 req.milestone_id,
+                recovery.as_ref(),
             )
             .await
             {
-                Ok(pr) => {
+                Ok((pr, false)) => (StatusCode::CREATED, Json(pr)).into_response(),
+                Ok((pr, true)) => {
                     crate::api::audit::record_write(
                         &state.db,
                         user_id,
@@ -820,7 +843,7 @@ pub async fn get_diff(
         ("name" = String, Path, description = "name"),
         ("number" = i64, Path, description = "number"),
     ),
-    request_body(content = serde_json::Value),
+    request_body = MergePrRequest,
     responses(
         (status = 201, description = "Created", body = serde_json::Value),
         (status = 400, description = "Bad request", body = serde_json::Value),
@@ -842,6 +865,14 @@ pub async fn merge_pr(
         Ok(strategy) => strategy,
         Err(error) => return AppError::from(error).into_response(),
     };
+
+    let message = rg_core::pull_request::MergeMessage {
+        subject: req.subject,
+        body: req.body,
+    };
+    if let Err(error) = message.validate(strategy) {
+        return AppError::from(error).into_response();
+    }
 
     // Check branch protection before merging
     let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
@@ -917,7 +948,7 @@ pub async fn merge_pr(
     // The check above is only a quick answer: a push can land after it. The merge
     // itself is pinned to the same commit, so it merges exactly what was reviewed
     // or does not happen.
-    match rg_core::pull_request::merge_pr_expecting_head(
+    match rg_core::pull_request::merge_pr_with_message(
         &state.db,
         &state.repo_root,
         &owner,
@@ -925,6 +956,7 @@ pub async fn merge_pr(
         number,
         strategy,
         req.expected_head_sha.as_deref(),
+        &message,
     )
     .await
     {
@@ -992,6 +1024,12 @@ pub async fn enable_auto_merge(
         Ok(access) => access,
         Err(error) => return error.into_response(),
     };
+    if req.subject.is_some() || req.body.is_some() {
+        return AppError::bad_request(
+            "custom commit messages are supported only by immediate merge or squash",
+        )
+        .into_response();
+    }
     let strategy = match rg_core::pull_request::MergeStrategy::parse(&req.strategy) {
         Ok(strategy) => strategy,
         Err(error) => return AppError::from(error).into_response(),
@@ -1149,6 +1187,12 @@ pub async fn enqueue_merge_queue(
         Ok(pr) => pr,
         Err(error) => return AppError::from(error).into_response(),
     };
+    if req.subject.is_some() || req.body.is_some() {
+        return AppError::bad_request(
+            "custom commit messages are supported only by immediate merge or squash",
+        )
+        .into_response();
+    }
     let strategy = match rg_core::pull_request::MergeStrategy::parse(&req.strategy) {
         Ok(strategy) => strategy,
         Err(error) => return AppError::from(error).into_response(),
@@ -1261,13 +1305,24 @@ pub async fn cancel_merge_queue(
 
 #[utoipa::path(put, path = "/repos/{owner}/{name}/pulls/{number}/lock", tag = "Pull Requests",
     params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    request_body = Option<super::write_recovery::LockRequest>,
     responses((status = 200, description = "Discussion locked", body = serde_json::Value), (status = 403, description = "Write permission required")))]
 pub async fn lock_discussion(
     State(state): State<AppState>,
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: axum::http::HeaderMap,
+    request: Option<Json<super::write_recovery::LockRequest>>,
 ) -> impl IntoResponse {
-    set_discussion_lock(state, owner, repo, number, headers, true).await
+    set_discussion_lock(
+        state,
+        owner,
+        repo,
+        number,
+        headers,
+        true,
+        request.and_then(|Json(req)| req.reason),
+    )
+    .await
 }
 
 #[utoipa::path(delete, path = "/repos/{owner}/{name}/pulls/{number}/lock", tag = "Pull Requests",
@@ -1278,7 +1333,7 @@ pub async fn unlock_discussion(
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
-    set_discussion_lock(state, owner, repo, number, headers, false).await
+    set_discussion_lock(state, owner, repo, number, headers, false, None).await
 }
 
 async fn set_discussion_lock(
@@ -1288,6 +1343,7 @@ async fn set_discussion_lock(
     number: i64,
     headers: axum::http::HeaderMap,
     locked: bool,
+    reason: Option<rg_core::discussion::LockReason>,
 ) -> axum::response::Response {
     let (repository, actor_id) = match require_write(&state, &headers, &owner, &repo).await {
         Ok(value) => value,
@@ -1297,16 +1353,17 @@ async fn set_discussion_lock(
         Ok(value) => value,
         Err(error) => return AppError::from(error).into_response(),
     };
-    match rg_core::pull_request::discussion::set_discussion_locked(
+    match rg_core::pull_request::discussion::set_discussion_lock_reason(
         &state.db,
         repository.id,
         pr.id,
         actor_id,
         locked,
+        reason,
     )
     .await
     {
-        Ok(changed) => {
+        Ok((changed, reason)) => {
             if changed {
                 crate::api::audit::record_write(
                     &state.db,
@@ -1320,13 +1377,13 @@ async fn set_discussion_lock(
                     Some(pr.id),
                     &format!("{owner}/{repo}#{number}"),
                     &headers,
-                    serde_json::json!({"locked": locked}),
+                    serde_json::json!({"locked": locked, "lock_reason": reason}),
                 )
                 .await;
             }
             (
                 StatusCode::OK,
-                Json(serde_json::json!({"discussion_locked": locked, "changed": changed})),
+                Json(serde_json::json!({"discussion_locked": locked, "changed": changed, "lock_reason": reason})),
             )
                 .into_response()
         }
@@ -1408,4 +1465,38 @@ pub async fn close_with_comment(
         }
         Err(error) => AppError::from(error).into_response(),
     }
+}
+
+#[utoipa::path(post, path = "/repos/{owner}/{name}/pulls/{number}/reopen", tag = "Pull Requests",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    request_body = super::write_recovery::ReopenRequest,
+    responses((status = 200, description = "Pull request reopened atomically", body = serde_json::Value), (status = 409, description = "Version or state conflict")))]
+pub async fn reopen_with_comment(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<super::write_recovery::ReopenRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let (repo, actor) = require_authenticated_read(&state, &headers, &owner, &repo).await?;
+    let comment = super::validation::require_valid_text(
+        &req.comment,
+        super::validation::MAX_BODY_LEN,
+        "comment body",
+    )?;
+    let (pr, changed) = rg_core::pull_request::reopen::reopen(
+        &state.db,
+        &state.repo_root,
+        repo.id,
+        number,
+        actor,
+        req.expected_object_id,
+        req.expected_updated_at,
+        &req.expected_snapshot,
+        &comment,
+    )
+    .await?;
+    let mut result =
+        serde_json::to_value(UpdatedPrResponse::from(pr)).map_err(AppError::internal)?;
+    result["reopened"] = serde_json::json!(changed);
+    Ok(Json(result))
 }

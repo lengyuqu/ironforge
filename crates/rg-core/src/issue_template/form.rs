@@ -132,7 +132,7 @@ struct Checkbox {
     visible: Option<Vec<Visibility>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(untagged)]
 pub enum FormAnswer {
     Text(String),

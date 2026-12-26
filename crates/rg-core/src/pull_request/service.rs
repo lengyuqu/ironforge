@@ -3,7 +3,6 @@
 use crate::error::{CoreContext, CoreError, CoreResult};
 use chrono::Utc;
 use sea_orm::{DatabaseConnection, EntityTrait, Set, TransactionTrait};
-use std::collections::HashMap;
 
 use rg_db::entities::pull_request::{self, Model as PullRequest};
 use rg_db::entities::repository as repo_entity;
@@ -132,6 +131,40 @@ pub async fn create_pr(
     is_draft: bool,
     milestone_id: Option<i64>,
 ) -> CoreResult<PullRequest> {
+    Ok(create_pr_with_receipt(
+        db,
+        repo_root,
+        repo_id,
+        author_id,
+        title,
+        body,
+        head_branch,
+        base_branch,
+        head_repo_id,
+        is_draft,
+        milestone_id,
+        None,
+    )
+    .await?
+    .0)
+}
+
+/// The second return value tells the caller whether to run creation hooks.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_pr_with_receipt(
+    db: &DatabaseConnection,
+    repo_root: &std::path::Path,
+    repo_id: i64,
+    author_id: i64,
+    title: String,
+    body: Option<String>,
+    head_branch: String,
+    base_branch: String,
+    head_repo_id: Option<i64>,
+    is_draft: bool,
+    milestone_id: Option<i64>,
+    receipt: Option<&crate::write_receipt::Key>,
+) -> CoreResult<(PullRequest, bool)> {
     let guards =
         crate::repo::ref_safety::lock_repositories(&[repo_id, head_repo_id.unwrap_or(repo_id)])
             .await;
@@ -189,11 +222,26 @@ pub async fn create_pr(
     // The PR row, its timeline entry, and the `pull_request.opened` log row
     // commit together (#15, step 6): a crash between them must not leave a PR
     // whose opening event is missing.
-    let txn = db
-        .begin()
-        .await
-        .context("db: begin PR creation transaction")?;
+    let txn = crate::issue::relations::begin_graph_write(db, repo_id).await?;
+    if let Some(receipt) = receipt {
+        crate::repo::service::discussion_access(&txn, repo_id, author_id).await?;
+        if let Some(previous) = receipt.existing(&txn).await? {
+            let pr = pull_request_ops::find_by_id(&txn, previous.object_id)
+                .await?
+                .filter(|pr| pr.repo_id == repo_id && pr.number == previous.object_number)
+                .ok_or_else(|| {
+                    CoreError::conflict(
+                        "the pull request recorded for this recovery ID is unavailable",
+                    )
+                })?;
+            txn.commit().await?;
+            return Ok((pr, false));
+        }
+    }
     let pr = pull_request_ops::create(&txn, model).await?;
+    if let Some(receipt) = receipt {
+        receipt.record(&txn, pr.id, pr.number).await?;
+    }
     rg_db::ops::pr_event_ops::record(
         &txn,
         pr.repo_id,
@@ -251,7 +299,7 @@ pub async fn create_pr(
         tracing::warn!("Failed to deliver PR opened webhook: {e}");
     }
 
-    Ok(pr)
+    Ok((pr, true))
 }
 
 /// Resolve a head reference in `owner:branch` format to (head_branch, head_repo_id).
@@ -314,7 +362,7 @@ pub async fn resolve_head_ref(
 }
 
 pub(super) async fn repository_namespace(
-    db: &DatabaseConnection,
+    db: &impl sea_orm::ConnectionTrait,
     repository: &repo_entity::Model,
 ) -> CoreResult<String> {
     if let Some(org_id) = repository.org_id {
@@ -431,35 +479,7 @@ pub async fn update_pr(
     if state.as_deref() == Some("open") {
         let root = repo_root
             .ok_or_else(|| CoreError::conflict("cannot reopen without repository storage"))?;
-        let source =
-            rg_db::ops::repo_ops::find_by_id(db, existing.head_repo_id.unwrap_or(existing.repo_id))
-                .await?
-                .filter(|repo| repo.deleted_at.is_none())
-                .ok_or_else(|| {
-                    CoreError::conflict("pull request head or base branch is unavailable")
-                })?;
-        let target = rg_db::ops::repo_ops::find_by_id(db, existing.repo_id)
-            .await?
-            .filter(|repo| repo.deleted_at.is_none())
-            .ok_or_else(|| {
-                CoreError::conflict("pull request head or base branch is unavailable")
-            })?;
-        let source_namespace = repository_namespace(db, &source).await?;
-        let target_namespace = repository_namespace(db, &target).await?;
-        let source_path = root.join(format!("{source_namespace}/{}.git", source.name));
-        let target_path = root.join(format!("{target_namespace}/{}.git", target.name));
-        let head = existing.head_branch.clone();
-        let base = existing.base_branch.clone();
-        let valid = tokio::task::spawn_blocking(move || {
-            get_ref_sha(&source_path, &head).is_ok() && get_ref_sha(&target_path, &base).is_ok()
-        })
-        .await
-        .map_err(|error| CoreError::internal(format!("branch check task failed: {error}")))?;
-        if !valid {
-            return Err(CoreError::conflict(
-                "pull request head or base branch is unavailable; restore it and retry",
-            ));
-        }
+        super::reopen::check_refs(db, root, &existing).await?;
     }
     if title
         .as_deref()
@@ -594,6 +614,8 @@ pub async fn update_pr(
             if closed_at.is_none() {
                 active.closed_at = Set(Some(now));
             }
+        } else {
+            active.closed_at = Set(None);
         }
         active.state = Set(state);
     }
@@ -707,6 +729,8 @@ pub struct PrDiff {
 #[derive(Debug, serde::Serialize)]
 pub struct FileDiff {
     pub path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<String>,
     pub status: String, // added / modified / deleted / renamed
     pub additions: i64,
     pub deletions: i64,
@@ -790,7 +814,7 @@ pub fn compare_branches(
         head_sha: head_id.to_string(),
         commits,
         commits_truncated,
-        diff: diff_same_repo_snapshot(repo_path, &repository, base, head, base_id, head_id)?,
+        diff: diff_same_repo_snapshot(repo_path, base, head, base_id, head_id)?,
     })
 }
 
@@ -888,121 +912,84 @@ fn compute_same_repo_diff(repo_path: &std::path::Path, pr: &PullRequest) -> Core
     let repository = gix::open(repo_path).context("failed to open repository for PR diff")?;
     let base = comparison_branch(&repository, &pr.base_branch)?;
     let head = comparison_branch(&repository, &pr.head_branch)?;
-    diff_same_repo_snapshot(
-        repo_path,
-        &repository,
-        &pr.base_branch,
-        &pr.head_branch,
-        base,
-        head,
-    )
+    diff_same_repo_snapshot(repo_path, &pr.base_branch, &pr.head_branch, base, head)
 }
 
 fn diff_same_repo_snapshot(
     repo_path: &std::path::Path,
-    repository: &gix::Repository,
     base_branch: &str,
     head_branch: &str,
     base: gix::ObjectId,
     head: gix::ObjectId,
 ) -> CoreResult<PrDiff> {
-    let merge_base = repository
-        .merge_base(base, head)
-        .context("failed to compute the common ancestor")?
-        .ok_or_else(|| CoreError::invalid_input("branches do not have a common ancestor"))?
-        .to_string();
-    let head = head.to_string();
-    let (mut files, stats) = gix_diff_numstat(repo_path, merge_base.clone(), head.clone())?;
-    if !files.is_empty() {
-        let patch = super::gix_patch::unified_patch(repo_path, &merge_base, &head)
-            .map_err(CoreError::internal)?;
-        attach_patches(&mut files, &String::from_utf8_lossy(&patch));
-    }
-    Ok(PrDiff {
-        base_branch: base_branch.to_owned(),
-        head_branch: head_branch.to_owned(),
-        stats,
-        files_changed: files,
-    })
+    diff_from_tips(
+        repo_path,
+        base_branch,
+        head_branch,
+        &base.to_string(),
+        &head.to_string(),
+    )
 }
 
-/// Compute diff for cross-repo (fork) PR using a fetched ref.
+/// Compute diff for a fork PR using the fetched head revision.
 fn compute_cross_repo_diff(
     repo_path: &std::path::Path,
     base_branch: &str,
     fork_ref: &str,
     pr: &PullRequest,
 ) -> CoreResult<PrDiff> {
-    // Use gix tree-diff for numstat (files_changed + per-file additions/deletions)
-    let (files_changed, stats) = gix_diff_numstat(
+    diff_from_tips(
         repo_path,
-        format!("refs/heads/{}", base_branch),
-        fork_ref.to_string(),
-    )?;
-
-    // Unified diff patch via gix blob-diff（与 `git diff` 字节级对拍通过，见 gix_patch.rs）
-    let patch_bytes = super::gix_patch::unified_patch(repo_path, base_branch, fork_ref)
-        .map_err(CoreError::internal)?;
-    let patch_text = String::from_utf8_lossy(&patch_bytes);
-
-    let mut files = files_changed;
-    attach_patches(&mut files, &patch_text);
-
-    Ok(PrDiff {
-        base_branch: pr.base_branch.clone(),
-        head_branch: pr.head_branch.clone(),
-        stats,
-        files_changed: files,
-    })
+        base_branch,
+        &pr.head_branch,
+        &format!("refs/heads/{base_branch}"),
+        fork_ref,
+    )
 }
 
-fn attach_patches(files: &mut [FileDiff], unified_diff: &str) {
-    let patches = split_unified_diff(unified_diff);
-    for file in files {
-        if let Some(patch) = patches.get(&file.path) {
-            file.lines = parse_diff_lines(patch);
-            file.patch = Some(patch.clone());
+fn diff_from_tips(
+    repo_path: &std::path::Path,
+    base_branch: &str,
+    head_branch: &str,
+    base: &str,
+    head: &str,
+) -> CoreResult<PrDiff> {
+    let patches = super::gix_patch::file_patches(repo_path, base, head).map_err(|error| {
+        if error.is::<super::gix_patch::NoCommonAncestor>() {
+            CoreError::invalid_input(error.to_string())
+        } else {
+            CoreError::from(error)
         }
-    }
-}
-
-fn split_unified_diff(unified_diff: &str) -> HashMap<String, String> {
-    let mut patches = HashMap::new();
-    let mut current_path: Option<String> = None;
-    let mut current_patch = String::new();
-    let mut in_hunk = false;
-
-    let flush =
-        |path: &mut Option<String>, patch: &mut String, patches: &mut HashMap<String, String>| {
-            if let Some(path) = path.take() {
-                patches.insert(path, std::mem::take(patch));
+    })?;
+    let files_changed: Vec<_> = patches
+        .into_iter()
+        .map(|file| {
+            let patch = String::from_utf8(file.bytes).ok();
+            let lines = patch.as_deref().map(parse_diff_lines).unwrap_or_default();
+            let additions = lines.iter().filter(|line| line.kind == "addition").count() as i64;
+            let deletions = lines.iter().filter(|line| line.kind == "deletion").count() as i64;
+            FileDiff {
+                path: file.path,
+                old_path: file.old_path,
+                status: file.status.to_string(),
+                additions,
+                deletions,
+                patch_omitted: patch.is_none(),
+                patch,
+                lines,
             }
-        };
-
-    for line in unified_diff.split_inclusive('\n') {
-        if line.starts_with("diff --git ") {
-            flush(&mut current_path, &mut current_patch, &mut patches);
-            in_hunk = false;
-            let header = line.trim_end();
-            current_path = header
-                .split_whitespace()
-                .nth(3)
-                .map(|path| path.trim_start_matches("b/").trim_matches('"').to_string());
-        } else if line.starts_with("@@ ") {
-            in_hunk = true;
-        } else if let Some(path) = line
-            .strip_prefix("+++ ")
-            .map(str::trim)
-            .filter(|&path| !in_hunk && path != "/dev/null")
-        {
-            current_path = Some(path.trim_start_matches("b/").trim_matches('"').to_string());
-        }
-        if current_path.is_some() {
-            current_patch.push_str(line);
-        }
-    }
-    flush(&mut current_path, &mut current_patch, &mut patches);
-    patches
+        })
+        .collect();
+    Ok(PrDiff {
+        base_branch: base_branch.to_string(),
+        head_branch: head_branch.to_string(),
+        stats: DiffStats {
+            files_changed: files_changed.len() as i64,
+            total_additions: files_changed.iter().map(|file| file.additions).sum(),
+            total_deletions: files_changed.iter().map(|file| file.deletions).sum(),
+        },
+        files_changed,
+    })
 }
 
 pub(super) fn parse_diff_lines(patch: &str) -> Vec<DiffLine> {
@@ -1090,129 +1077,6 @@ fn resolve_ref_for_diff<'repo>(
             ))),
         },
     }
-}
-
-/// Compute per-file diff statistics using gix tree-to-tree diff.
-///
-/// Replaces `git diff --numstat` with native gix tree-diff + per-blob line counting.
-/// Returns file-level additions/deletions/status + aggregated totals.
-///
-/// On failure (e.g. missing refs), falls back with a generic error — the caller
-/// should handle gracefully.
-fn gix_diff_numstat(
-    repo_path: &std::path::Path,
-    old_ref: String,
-    new_ref: String,
-) -> CoreResult<(Vec<FileDiff>, DiffStats)> {
-    use gix::bstr::ByteSlice;
-
-    let repo = gix::open(repo_path)
-        .with_context(|| format!("failed to open repository: {:?}", repo_path))?;
-
-    let old_id = resolve_ref_for_diff(&repo, &old_ref)?;
-    let new_id = resolve_ref_for_diff(&repo, &new_ref)?;
-
-    // If refs point to the same tree, there are no changes
-    if old_id == new_id {
-        return Ok((
-            vec![],
-            DiffStats {
-                total_additions: 0,
-                total_deletions: 0,
-                files_changed: 0,
-            },
-        ));
-    }
-
-    let old_tree = old_id
-        .object()
-        .context("failed to get object for old ref")?
-        .peel_to_tree()
-        .map_err(|_| CoreError::internal(format!("{} is not a tree-ish", old_ref)))?;
-    let new_tree = new_id
-        .object()
-        .context("failed to get object for new ref")?
-        .peel_to_tree()
-        .map_err(|_| CoreError::internal(format!("{} is not a tree-ish", new_ref)))?;
-
-    let mut platform = old_tree
-        .changes()
-        .context("failed to create tree diff platform")?;
-    platform.options(|opts| {
-        opts.track_rewrites(None);
-    });
-
-    let mut files = Vec::new();
-    let mut total_additions = 0i64;
-    let mut total_deletions = 0i64;
-
-    let mut resource_cache = repo
-        .diff_resource_cache(
-            gix::diff::blob::pipeline::Mode::ToGit,
-            gix::diff::blob::pipeline::WorktreeRoots::default(),
-        )
-        .context("failed to create diff resource cache")?;
-
-    let file_count;
-    {
-        let files_ref = &mut files;
-        let total_add_ref = &mut total_additions;
-        let total_del_ref = &mut total_deletions;
-
-        platform
-            .for_each_to_obtain_tree(
-                &new_tree,
-                // gix 0.90 requires the callback to return `gix::Result<Action>`
-                // (`Action = ControlFlow<()>`) instead of an anyhow error.
-                |change| -> std::result::Result<gix::object::tree::diff::Action, gix::Error> {
-                    if super::gix_patch::is_tree_change(&change) {
-                        return Ok(std::ops::ControlFlow::Continue(()));
-                    }
-                    let location = change.location().to_str_lossy().to_string();
-
-                    let (additions, deletions) = change
-                        .diff(&mut resource_cache)
-                        .ok()
-                        .and_then(|mut p| p.line_counts().ok().flatten())
-                        .map(|c| (c.insertions as i64, c.removals as i64))
-                        .unwrap_or((0, 0));
-
-                    let status = match &change {
-                        gix::object::tree::diff::Change::Addition { .. } => "added",
-                        gix::object::tree::diff::Change::Deletion { .. } => "deleted",
-                        _ => "modified",
-                    };
-
-                    *total_add_ref += additions;
-                    *total_del_ref += deletions;
-
-                    files_ref.push(FileDiff {
-                        path: location,
-                        status: status.to_string(),
-                        additions,
-                        deletions,
-                        patch: None,
-                        lines: Vec::new(),
-                        patch_omitted: false,
-                    });
-
-                    resource_cache.clear_resource_cache_keep_allocation();
-                    Ok(std::ops::ControlFlow::Continue(()))
-                },
-            )
-            .map_err(|e| CoreError::internal(format!("tree-diff failed: {e}")))?;
-
-        file_count = files.len() as i64;
-    }
-
-    Ok((
-        files,
-        DiffStats {
-            total_additions,
-            total_deletions,
-            files_changed: file_count,
-        },
-    ))
 }
 
 // ── Merge ───────────────────────────────────────────────────────────────
@@ -1717,6 +1581,69 @@ pub async fn merge_pr_expecting_head(
     strategy: MergeStrategy,
     expected_head: Option<&str>,
 ) -> Result<MergeResult, MergeError> {
+    merge_pr_with_message(
+        db,
+        repo_root,
+        owner,
+        repo_name,
+        number,
+        strategy,
+        expected_head,
+        &MergeMessage::default(),
+    )
+    .await
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct MergeMessage {
+    pub subject: Option<String>,
+    pub body: Option<String>,
+}
+
+impl MergeMessage {
+    pub fn validate(&self, strategy: MergeStrategy) -> CoreResult<()> {
+        if self.subject.is_none() && self.body.is_none() {
+            return Ok(());
+        }
+        if matches!(strategy, MergeStrategy::Rebase) {
+            return Err(CoreError::invalid_input(
+                "a custom merge message requires merge or squash",
+            ));
+        }
+        if self.subject.as_deref().is_some_and(|text| {
+            text.trim().is_empty() || text.chars().any(|c| matches!(c, '\r' | '\n' | '\0'))
+        }) {
+            return Err(CoreError::invalid_input(
+                "merge subject must be a nonempty single line",
+            ));
+        }
+        if self.body.as_deref().is_some_and(|text| text.contains('\0')) {
+            return Err(CoreError::invalid_input("merge body cannot contain NUL"));
+        }
+        Ok(())
+    }
+
+    fn render(&self, default_subject: String) -> String {
+        let subject = self.subject.as_deref().unwrap_or(&default_subject);
+        match self.body.as_deref() {
+            Some(body) if !body.is_empty() => format!("{subject}\n\n{body}"),
+            _ => subject.to_string(),
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn merge_pr_with_message(
+    db: &DatabaseConnection,
+    repo_root: &std::path::Path,
+    owner: &str,
+    repo_name: &str,
+    number: i64,
+    strategy: MergeStrategy,
+    expected_head: Option<&str>,
+    message: &MergeMessage,
+) -> Result<MergeResult, MergeError> {
+    message.validate(strategy)?;
     let mut pr = get_pr(db, owner, repo_name, number).await?;
     crate::repo::service::ensure_repo_writable(db, pr.repo_id)
         .await
@@ -1765,6 +1692,7 @@ pub async fn merge_pr_expecting_head(
         pr.clone(),
         strategy,
         expected_head,
+        message,
     )
     .await;
     if result.is_err() {
@@ -1854,6 +1782,7 @@ pub async fn publish_head_ref(
     Ok(())
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn merge_claimed_pr(
     db: &DatabaseConnection,
     repo_root: &std::path::Path,
@@ -1862,6 +1791,7 @@ async fn merge_claimed_pr(
     pr: PullRequest,
     strategy: MergeStrategy,
     expected_head: Option<&str>,
+    message: &MergeMessage,
 ) -> Result<MergeResult, MergeError> {
     let repo_path = repo_root.join(format!("{}/{}.git", owner, repo_name));
     if !repo_path.exists() {
@@ -1927,9 +1857,10 @@ async fn merge_claimed_pr(
                 let repo_path = repo_path.clone();
                 let pr = pr.clone();
                 let merge_ref = merge_ref.clone();
+                let message = message.clone();
                 tokio::task::spawn_blocking(move || -> CoreResult<String> {
                     ensure_branch_exists(&repo_path, &pr.base_branch, "base")?;
-                    let sha = merge_from_ref(&repo_path, &pr, &merge_ref, strategy)?;
+                    let sha = merge_from_ref(&repo_path, &pr, &merge_ref, strategy, &message)?;
                     // Clean up fetched ref
                     if let Err(e) = gix_delete_ref(&repo_path, &merge_ref) {
                         tracing::warn!("failed to clean up fork ref '{}': {}", merge_ref, e);
@@ -1949,33 +1880,22 @@ async fn merge_claimed_pr(
     let merge_commit_sha = {
         let repo_path = repo_path.clone();
         let pr = pr.clone();
+        let message = message.clone();
         tokio::task::spawn_blocking(move || -> Result<String, MergeError> {
-            // Pinned to a reviewed commit: the head must still be exactly there,
-            // and the merge is then built from that commit id, not from the branch
-            // name, so a push that lands a moment later is not merged either.
-            if let Some(expected) = expected {
-                let current = rg_git::ops::try_rev_parse(
-                    &repo_path,
-                    &format!("refs/heads/{}", pr.head_branch),
-                )
-                .map_err(CoreError::from)?;
+            let ref_name = format!("refs/heads/{}", pr.head_branch);
+            let head = if let Some(expected) = expected {
+                let current =
+                    rg_git::ops::try_rev_parse(&repo_path, &ref_name).map_err(CoreError::from)?;
                 if current.as_deref() != Some(expected.as_str()) {
                     return Err(MergeError::HeadMoved { current, expected });
                 }
-                // Every strategy writes the result to the base branch now, so
-                // its absence is a state conflict, not an internal failure.
-                ensure_branch_exists(&repo_path, &pr.base_branch, "base")?;
-                return Ok(merge_from_ref(&repo_path, &pr, &expected, strategy)?);
-            }
-            // The head branch may have been deleted after the PR was opened;
-            // that is a state conflict, not a server fault.
-            ensure_branch_exists(&repo_path, &pr.head_branch, "head")?;
+                expected
+            } else {
+                ensure_branch_exists(&repo_path, &pr.head_branch, "head")?;
+                ref_name
+            };
             ensure_branch_exists(&repo_path, &pr.base_branch, "base")?;
-            Ok(match strategy {
-                MergeStrategy::Merge => do_merge_commit(&repo_path, &pr),
-                MergeStrategy::Squash => do_squash_merge(&repo_path, &pr),
-                MergeStrategy::Rebase => do_rebase_merge(&repo_path, &pr),
-            }?)
+            Ok(merge_from_ref(&repo_path, &pr, &head, strategy, &message)?)
         })
         .await
         .map_err(|e| CoreError::internal(format!("spawn_blocking task failed: {}", e)))??
@@ -2004,17 +1924,21 @@ fn merge_from_ref(
     pr: &PullRequest,
     merge_ref: &str,
     strategy: MergeStrategy,
+    message: &MergeMessage,
 ) -> CoreResult<String> {
     match strategy {
         MergeStrategy::Merge => {
-            let merge_msg = format!("Merge pull request #{} from {}", pr.number, pr.head_branch);
+            let merge_msg = message.render(format!(
+                "Merge pull request #{} from {}",
+                pr.number, pr.head_branch
+            ));
             gix_merge_no_ff(repo_path, &pr.base_branch, merge_ref, &merge_msg)
         }
         MergeStrategy::Squash => {
-            let squash_msg = format!(
+            let squash_msg = message.render(format!(
                 "Squash merge pull request #{} from {}",
                 pr.number, pr.head_branch
-            );
+            ));
             gix_squash_merge(repo_path, &pr.base_branch, merge_ref, &squash_msg)
         }
         MergeStrategy::Rebase => {
@@ -2133,32 +2057,6 @@ async fn update_pr_merged(
     })
 }
 
-fn do_merge_commit(repo_path: &std::path::Path, pr: &PullRequest) -> CoreResult<String> {
-    let merge_msg = format!("Merge pull request #{} from {}", pr.number, pr.head_branch);
-    gix_merge_no_ff(repo_path, &pr.base_branch, &pr.head_branch, &merge_msg)
-}
-
-fn do_squash_merge(repo_path: &std::path::Path, pr: &PullRequest) -> CoreResult<String> {
-    let squash_msg = format!(
-        "Squash merge pull request #{} from {}",
-        pr.number, pr.head_branch
-    );
-    gix_squash_merge(repo_path, &pr.base_branch, &pr.head_branch, &squash_msg)
-}
-
-fn do_rebase_merge(repo_path: &std::path::Path, pr: &PullRequest) -> CoreResult<String> {
-    match rg_git::ops::rebase_merge(repo_path, &pr.base_branch, &pr.head_branch) {
-        Ok(rg_git::ops::RebaseOutcome::Rebased(sha)) => Ok(sha),
-        Ok(rg_git::ops::RebaseOutcome::Conflict(message)) => Err(CoreError::conflict(format!(
-            "rebase merge failed: {message}"
-        ))),
-        Ok(rg_git::ops::RebaseOutcome::BaseAdvanced) => Err(CoreError::Conflict(
-            "base branch advanced while rebasing".to_string(),
-        )),
-        Err(error) => Err(CoreError::internal(format!("rebase merge failed: {error}"))),
-    }
-}
-
 /// Set HEAD to point to a branch (equivalent to `git checkout <branch>` in a bare repo).
 /// Uses gix to update the HEAD symbolic reference.
 #[allow(dead_code)]
@@ -2258,7 +2156,7 @@ fn get_head_sha_with_repo(repo: &gix::Repository) -> CoreResult<String> {
 }
 
 /// Resolve a branch reference to its SHA using gix.
-fn get_ref_sha(repo_path: &std::path::Path, branch: &str) -> CoreResult<String> {
+pub(super) fn get_ref_sha(repo_path: &std::path::Path, branch: &str) -> CoreResult<String> {
     let repo = gix::open(repo_path)
         .with_context(|| format!("failed to open repository: {:?}", repo_path))?;
     let ref_str = format!("refs/heads/{}", branch);
@@ -2478,7 +2376,7 @@ mod diff_tests {
     use super::*;
 
     #[test]
-    fn splits_patch_by_file_and_parses_line_numbers() {
+    fn parses_patch_line_numbers() {
         let diff = concat!(
             "diff --git a/src/a.rs b/src/a.rs\n",
             "index 111..222 100644\n",
@@ -2489,16 +2387,8 @@ mod diff_tests {
             "-old\n",
             "+new\n",
             "+extra\n",
-            "diff --git a/README.md b/README.md\n",
-            "--- a/README.md\n",
-            "+++ b/README.md\n",
-            "@@ -1 +1 @@\n",
-            "-before\n",
-            "+after\n",
         );
-        let patches = split_unified_diff(diff);
-        assert_eq!(patches.len(), 2);
-        let lines = parse_diff_lines(&patches["src/a.rs"]);
+        let lines = parse_diff_lines(diff);
         assert!(lines.iter().any(|line| {
             line.kind == "deletion" && line.old_line == Some(3) && line.content == "old"
         }));

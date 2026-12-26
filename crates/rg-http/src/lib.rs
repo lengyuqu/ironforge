@@ -342,6 +342,15 @@ pub async fn run_with_state(
     // periodic mirror sync).
     spawn_background_job_worker(state.clone());
 
+    tokio::spawn(rg_core::task_supervisor::supervise(
+        "repo.git_size_observation",
+        {
+            let db = state.db.clone();
+            let root = state.repo_root.as_ref().clone();
+            move || rg_core::search::git_sizes::run(db.clone(), root.clone())
+        },
+    ));
+
     // Spawn runner watchdog background task
     tokio::spawn(rg_core::task_supervisor::supervise(
         "runners.watchdog",
@@ -968,12 +977,20 @@ fn build_routes(
             get(api::issues::get_pull_request_template),
         )
         .route(
+            "/repos/{owner}/{name}/write-receipts/{operation}/{operation_id}",
+            get(api::write_recovery::receipt),
+        )
+        .route(
             "/repos/{owner}/{name}/issues",
             get(api::issues::list_issues).post(api::issues::create_issue),
         )
         .route(
             "/repos/{owner}/{name}/issues/{number}",
             get(api::issues::get_issue).patch(api::issues::update_issue),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/reopen",
+            post(api::issues::reopen_with_comment),
         )
         .route(
             "/repos/{owner}/{name}/issues/{number}/close",
@@ -1096,6 +1113,10 @@ fn build_routes(
             get(api::pulls::get_pr).patch(api::pulls::update_pr),
         )
         .route(
+            "/repos/{owner}/{name}/pulls/{number}/reopen",
+            post(api::pulls::reopen_with_comment),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls/{number}/close",
             post(api::pulls::close_with_comment),
         )
@@ -1113,6 +1134,17 @@ fn build_routes(
             "/repos/{owner}/{name}/pulls/{number}/assets/{attachment_id}",
             get(api::attachments::get_pull_request_attachment)
                 .delete(api::attachments::delete_pull_request_attachment),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets",
+            get(api::attachments::list_pr_review_attachments)
+                .post(api::attachments::create_pr_review_attachment)
+                .layer(RequestBodyLimitLayer::new(101 * 1024 * 1024)),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/reviews/{review_id}/assets/{attachment_id}",
+            get(api::attachments::get_pr_review_attachment)
+                .delete(api::attachments::delete_pr_review_attachment),
         )
         .route(
             "/repos/{owner}/{name}/pulls/comments/{comment_id}/assets",
@@ -1303,6 +1335,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/pipelines/{id}/retry",
             post(api::ci::retry_pipeline),
+        )
+        .route(
+            "/repos/{owner}/{name}/pipelines/{id}/retry-debug",
+            post(api::ci::retry_pipeline_debug),
         )
         .route(
             "/repos/{owner}/{name}/pipelines/{id}/cancel",
@@ -1595,6 +1631,10 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/pipelines/{pipeline_id}/jobs/{job_id}/rerun",
             post(api::ci::rerun_job),
+        )
+        .route(
+            "/repos/{owner}/{name}/pipelines/{pipeline_id}/jobs/{job_id}/rerun-debug",
+            post(api::ci::rerun_job_debug),
         )
         .route(
             "/repos/{owner}/{name}/actions/environments",
@@ -4141,6 +4181,22 @@ async fn post_push_hooks(
     };
     let repo_id = repo_model.id;
     let repo_owner_id = repo_model.owner_id;
+    let default_ref = format!("refs/heads/{}", repo_model.default_branch);
+    if let Some(update) = ref_updates
+        .iter()
+        .find(|update| update.status == "ok" && update.refname == default_ref)
+    {
+        if let Err(error) = rg_core::search::git_sizes::invalidate_default_ref(
+            db,
+            repo_id,
+            &repo_model.default_branch,
+            &update.new_sha,
+        )
+        .await
+        {
+            tracing::warn!(repo_id, %error, "could not invalidate repository size observation");
+        }
+    }
 
     // Secret-scan audit trail for the push that just moved these refs (T04's
     // scanner reported it through a sink because `rg-git` has no database).

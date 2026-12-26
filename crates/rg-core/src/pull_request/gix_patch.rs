@@ -32,8 +32,29 @@ use gix::diff::blob::UnifiedDiff;
 use gix::object::tree::diff::{Change, ChangeDetached};
 use gix::prelude::TreeDiffChangeExt as _;
 
-/// 生成与 `git diff --no-ext-diff --find-renames <base>...<head>` 字节级一致的 unified patch。
+#[derive(Debug, thiserror::Error)]
+#[error("branches do not have a common ancestor")]
+pub(super) struct NoCommonAncestor;
+
+pub(super) struct FilePatch {
+    pub path: String,
+    pub old_path: Option<String>,
+    pub status: &'static str,
+    pub bytes: Vec<u8>,
+}
+
 pub fn unified_patch(repo_path: &Path, base_ref: &str, head_ref: &str) -> anyhow::Result<Vec<u8>> {
+    Ok(file_patches(repo_path, base_ref, head_ref)?
+        .into_iter()
+        .flat_map(|file| file.bytes)
+        .collect())
+}
+
+pub(super) fn file_patches(
+    repo_path: &Path,
+    base_ref: &str,
+    head_ref: &str,
+) -> anyhow::Result<Vec<FilePatch>> {
     let repo = gix::open(repo_path)
         .with_context(|| format!("failed to open repository: {}", repo_path.display()))?;
     let base_id = repo
@@ -48,13 +69,11 @@ pub fn unified_patch(repo_path: &Path, base_ref: &str, head_ref: &str) -> anyhow
     // 失败即报错的语义。
     let merge_base = repo
         .merge_base(base_id.detach(), head_id.detach())?
-        .ok_or_else(|| {
-            anyhow::anyhow!("no merge base between '{}' and '{}'", base_ref, head_ref)
-        })?;
+        .ok_or(NoCommonAncestor)?;
     let old_tree = merge_base.object()?.peel_to_tree()?;
     let new_tree = head_id.object()?.peel_to_tree()?;
 
-    let mut out: Vec<u8> = Vec::new();
+    let mut out = Vec::new();
     let mut resource_cache = repo.diff_resource_cache(
         gix::diff::blob::pipeline::Mode::ToGit,
         gix::diff::blob::pipeline::WorktreeRoots::default(),
@@ -88,7 +107,26 @@ pub fn unified_patch(repo_path: &Path, base_ref: &str, head_ref: &str) -> anyhow
 
     for (_, detached) in &changes {
         let change = detached.attach(&repo, &repo);
-        render_change(&change, &mut resource_cache, &mut out)?;
+        if is_tree_change(&change) {
+            continue;
+        }
+        let path = change.location().to_str()?.to_string();
+        let (status, old_path) = match &change {
+            Change::Addition { .. } => ("added", None),
+            Change::Deletion { .. } => ("deleted", None),
+            Change::Modification { .. } => ("modified", None),
+            Change::Rewrite {
+                source_location, ..
+            } => ("renamed", Some(source_location.to_str()?.to_string())),
+        };
+        let mut bytes = Vec::new();
+        render_change(&change, &mut resource_cache, &mut bytes)?;
+        out.push(FilePatch {
+            path,
+            old_path,
+            status,
+            bytes,
+        });
         resource_cache.clear_resource_cache_keep_allocation();
     }
 
@@ -257,8 +295,8 @@ pub(super) fn render_change(
                     similarity.floor().clamp(0.0, 100.0)
                 ),
             );
-            push_str(out, &format!("rename from {}\n", src.to_str_lossy()));
-            push_str(out, &format!("rename to {}\n", dst.to_str_lossy()));
+            push_str(out, &format!("rename from {}\n", patch_label(src)));
+            push_str(out, &format!("rename to {}\n", patch_label(dst)));
 
             // 纯 rename（source_id == id）：git 不输出 index/---/+++ 行
             if source_id.detach() == id.detach() {
@@ -295,6 +333,8 @@ fn emit_body(
     a_label: &str,
     b_label: &str,
 ) -> anyhow::Result<()> {
+    let a_label = patch_label(a_label.as_bytes().as_bstr());
+    let b_label = patch_label(b_label.as_bytes().as_bstr());
     let mut hunks: Vec<u8> = Vec::new();
     let platform = change.diff(cache)?;
     // gix 0.90 wraps this error in `Exn<..>`, which does not implement
@@ -344,8 +384,15 @@ fn emit_body(
         Operation::NeitherExists => {}
     }
     if !hunks.is_empty() {
-        push_str(out, &format!("--- {a_label}\n"));
-        push_str(out, &format!("+++ {b_label}\n"));
+        let tab = |label: &str| {
+            if !label.starts_with('"') && label.contains(' ') {
+                "\t"
+            } else {
+                ""
+            }
+        };
+        push_str(out, &format!("--- {a_label}{}\n", tab(&a_label)));
+        push_str(out, &format!("+++ {b_label}{}\n", tab(&b_label)));
         out.extend_from_slice(&hunks);
     }
     Ok(())
@@ -441,11 +488,26 @@ fn fmt_range(start: u32, len: u32) -> String {
 
 /// `diff --git a/<p> b/<p>` 行（quotePath=false 语义：原始字节输出）
 fn push_diff_git_line(out: &mut Vec<u8>, a: &BStr, b: &BStr) {
-    out.extend_from_slice(b"diff --git a/");
-    out.extend_from_slice(a);
-    out.extend_from_slice(b" b/");
-    out.extend_from_slice(b);
-    out.push(b'\n');
+    let prefix = |side: &str, path: &BStr| {
+        let mut prefixed = Vec::from(side.as_bytes());
+        prefixed.extend_from_slice(path);
+        patch_label(prefixed.as_bstr())
+    };
+    push_str(
+        out,
+        &format!("diff --git {} {}\n", prefix("a/", a), prefix("b/", b)),
+    );
+}
+
+fn patch_label(path: &BStr) -> String {
+    if path
+        .iter()
+        .any(|byte| byte.is_ascii_control() || matches!(byte, b'"' | b'\\'))
+    {
+        gix::quote::ansi_c::quote(path).to_str_lossy().into_owned()
+    } else {
+        path.to_str_lossy().into_owned()
+    }
 }
 
 fn push_str(out: &mut Vec<u8>, s: &str) {
@@ -527,7 +589,7 @@ mod parity_tests {
             &[0x00u8, 0x01, 0x02, 0xFF, 0xFE, 0x7F, 0x80],
         )?;
         write("empty.txt", b"")?;
-        write("old_name.txt", b"rename me exactly\n")?;
+        write("old name 中文.txt", b"rename me exactly\n")?;
         write("moved/edited.txt", &{
             let mut v = Vec::new();
             for i in 1..=20 {
@@ -535,7 +597,7 @@ mod parity_tests {
             }
             v
         })?;
-        write("del.txt", b"delete me\nline two\n")?;
+        write("del file 中文.txt", b"delete me\nline two\n")?;
         // Trailing blank lines: Git treats the last non-empty line plus the
         // blanks after it as one run, and imara-diff used to diverge here
         // (`track end of file and trailing blanks the way git does`).
@@ -618,7 +680,10 @@ mod parity_tests {
         write("empty.txt", b"now has content\nsecond line\n")?;
 
         // 9) 精确 rename（100%）
-        run(&["mv", "old_name.txt", "new_name.txt"], Some(&repo))?;
+        run(
+            &["mv", "old name 中文.txt", "new name 中文.txt"],
+            Some(&repo),
+        )?;
         // 10) rename + 编辑
         run(
             &["mv", "moved/edited.txt", "moved/renamed_edited.txt"],
@@ -636,7 +701,7 @@ mod parity_tests {
         write("moved/renamed_edited.txt", &edited)?;
 
         // 11) 删除文件
-        std::fs::remove_file(repo.join("del.txt"))?;
+        std::fs::remove_file(repo.join("del file 中文.txt"))?;
 
         // 12) rename + chmod + 编辑：git 的顺序是
         //     diff --git / old mode / new mode / similarity index /
@@ -707,6 +772,13 @@ mod parity_tests {
     fn gix_patch_matches_git_cli_byte_for_byte() {
         let (_dir, repo) = fixture_repo().expect("fixture repo");
 
+        let files = file_patches(&repo, "main", "feature").expect("file patches");
+        assert!(files.iter().any(|file| file.path == "new name 中文.txt"
+            && file.old_path.as_deref() == Some("old name 中文.txt")
+            && file.status == "renamed"));
+        assert!(files
+            .iter()
+            .any(|file| file.path == "del file 中文.txt" && file.status == "deleted"));
         let gix_out = unified_patch(&repo, "main", "feature").expect("gix patch");
         let cli_out = cli_patch(&repo, "main...feature").expect("cli patch");
 

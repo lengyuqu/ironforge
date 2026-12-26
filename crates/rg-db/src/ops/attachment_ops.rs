@@ -70,7 +70,7 @@ pub async fn list_by_review_comment(
 }
 
 async fn list_for_target(
-    db: &DatabaseConnection,
+    db: &impl ConnectionTrait,
     repo_id: i64,
     column: attachment::Column,
     target_id: i64,
@@ -85,7 +85,15 @@ async fn list_for_target(
         .context("db: list attachments for target")
 }
 
-pub async fn repo_size(db: &DatabaseConnection, repo_id: i64) -> Result<i64> {
+pub async fn list_by_pr_review(
+    db: &impl ConnectionTrait,
+    repo_id: i64,
+    review_id: i64,
+) -> Result<Vec<AttachmentModel>> {
+    list_for_target(db, repo_id, attachment::Column::PrReviewId, review_id).await
+}
+
+pub async fn repo_size(db: &impl ConnectionTrait, repo_id: i64) -> Result<i64> {
     let sizes = AttachmentEntity::find()
         .select_only()
         .column(attachment::Column::Size)

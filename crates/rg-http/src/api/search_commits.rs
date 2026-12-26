@@ -62,6 +62,18 @@ pub struct CommitSearchQuery {
     /// Bound path-history traversal for cross-repository searches.
     #[serde(default)]
     pub bounded: Option<bool>,
+    #[serde(default)]
+    pub author_email: Option<String>,
+    #[serde(default)]
+    pub committer: Option<String>,
+    #[serde(default)]
+    pub author_date: Option<String>,
+    #[serde(default)]
+    pub committer_date: Option<String>,
+    #[serde(default)]
+    pub parent: Option<String>,
+    #[serde(default)]
+    pub merge: Option<String>,
 }
 
 /// One matching commit.
@@ -75,6 +87,12 @@ pub struct CommitSearchHit {
     /// Author date, RFC 3339.
     pub date: String,
     pub parents: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committer: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committer_email: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub committer_date: Option<String>,
 }
 
 /// The commit search answer.
@@ -100,6 +118,8 @@ pub struct CommitSearchPage {
     /// Repository identity and read access were guarded and rechecked.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scope_guarded: Option<bool>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub applied_filters: Vec<&'static str>,
 }
 
 /// GET /api/v1/repos/{owner}/{name}/search/commits
@@ -116,6 +136,12 @@ pub struct CommitSearchPage {
         ("limit" = Option<u64>, Query, description = "Max rows (default 20, max 100)"),
         ("offset" = Option<u64>, Query, description = "Rows to skip (default 0)"),
         ("bounded" = Option<bool>, Query, description = "Guard repository identity, recheck read access, and bound examined path-history commits to 2000"),
+        ("author_email" = Option<String>, Query, description = "Exact author email, case-insensitive"),
+        ("committer" = Option<String>, Query, description = "Committer name or email substring"),
+        ("author_date" = Option<String>, Query, description = "UTC author date or range"),
+        ("committer_date" = Option<String>, Query, description = "UTC committer date or range"),
+        ("parent" = Option<String>, Query, description = "Full direct parent commit SHA"),
+        ("merge" = Option<String>, Query, description = "Merge commit with at least two direct parents"),
     ),
     responses(
         (status = 200, description = "Matching commits, newest first unless sort says otherwise", body = CommitSearchPage),
@@ -130,10 +156,31 @@ pub async fn search_commits(
     headers: HeaderMap,
     Query(params): Query<CommitSearchQuery>,
 ) -> Result<Json<CommitSearchPage>, AppError> {
-    if params.bounded == Some(true) {
+    let mut filters = SearchFilters::parse(
+        params.q.as_deref().unwrap_or_default(),
+        rg_core::search::filters::Kind::Commits,
+    )
+    .map_err(|error| AppError::bad_request(error.0))?;
+    for (name, value) in [
+        ("author_email", params.author_email.as_deref()),
+        ("committer", params.committer.as_deref()),
+        ("author_date", params.author_date.as_deref()),
+        ("committer_date", params.committer_date.as_deref()),
+        ("parent", params.parent.as_deref()),
+        ("merge", params.merge.as_deref()),
+    ] {
+        if let Some(value) = value {
+            filters
+                .refinements
+                .apply(rg_core::search::filters::Kind::Commits, name, value)
+                .map_err(|error| AppError::bad_request(error.0))?;
+        }
+    }
+    let advanced = !filters.refinements.applied().is_empty();
+    if params.bounded == Some(true) || advanced {
         return tokio::time::timeout(std::time::Duration::from_secs(30), async move {
             let _guard = rg_core::repo::service::lock_repository_lifecycle().await;
-            search_commits_inner(state, owner, name, headers, params, true).await
+            search_commits_inner(state, (owner, name), headers, params, filters, true).await
         })
         .await
         .map_err(|_| {
@@ -144,15 +191,15 @@ pub async fn search_commits(
             )
         })?;
     }
-    search_commits_inner(state, owner, name, headers, params, false).await
+    search_commits_inner(state, (owner, name), headers, params, filters, false).await
 }
 
 async fn search_commits_inner(
     state: AppState,
-    owner: String,
-    name: String,
+    (owner, name): (String, String),
     headers: HeaderMap,
     params: CommitSearchQuery,
+    mut filters: SearchFilters,
     scoped: bool,
 ) -> Result<Json<CommitSearchPage>, AppError> {
     let repo = if scoped {
@@ -164,9 +211,6 @@ async fn search_commits_inner(
 
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let offset = params.offset.unwrap_or(0);
-    let raw = params.q.clone().unwrap_or_default();
-    let mut filters = SearchFilters::parse(&raw, rg_core::search::filters::Kind::Commits)
-        .map_err(|error| AppError::bad_request(error.0))?;
     if scoped && (filters.repo.is_some() || !filters.owners.is_empty()) {
         return Err(AppError::bad_request(
             "use --scope-repo instead of repository or owner qualifiers for scoped commit search",
@@ -233,17 +277,20 @@ async fn search_commits_inner(
         .r#ref
         .clone()
         .unwrap_or_else(|| format!("refs/heads/{}", repo.default_branch));
+    let applied_filters = filters.refinements.applied();
+    let show_signatures = !applied_filters.is_empty();
     let query = CommitQuery {
         git_ref: requested_ref,
         path: filters.path.clone(),
         text: filters.query.clone(),
         author: filters.author.clone(),
         created: filters.created.clone(),
+        refinements: filters.refinements,
         sort: filters.sort,
         order: filters.order.unwrap_or(Order::Desc),
         limit,
         offset,
-        max_examined: params.bounded.filter(|value| *value).map(|_| MAX_WALK),
+        max_examined: scoped.then_some(MAX_WALK),
     };
 
     // The walk is git work over potentially many commits: keep it off the
@@ -275,6 +322,9 @@ async fn search_commits_inner(
                 author_email: hit.author_email,
                 date: hit.date,
                 parents: hit.parents,
+                committer: show_signatures.then_some(hit.committer).flatten(),
+                committer_email: show_signatures.then_some(hit.committer_email).flatten(),
+                committer_date: show_signatures.then_some(hit.committer_date).flatten(),
             })
             .collect(),
         total: page.total,
@@ -283,7 +333,8 @@ async fn search_commits_inner(
         truncated: page.truncated,
         scan_bounded: params.bounded.filter(|value| *value),
         repository_id: params.bounded.filter(|value| *value).map(|_| repo.id),
-        scope_guarded: scoped.then_some(true),
+        scope_guarded: params.bounded.filter(|value| *value),
+        applied_filters,
     }))
 }
 

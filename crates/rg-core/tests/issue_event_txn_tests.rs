@@ -295,6 +295,7 @@ async fn an_event_in_a_rolled_back_transaction_is_neither_logged_nor_delivered()
         deleted_at: Set(None),
         is_pinned: Set(false),
         is_locked: Set(false),
+        lock_reason: Set(None),
         original_repo_id: Set(None),
         original_number: Set(None),
     }
