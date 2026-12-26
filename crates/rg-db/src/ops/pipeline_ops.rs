@@ -1711,9 +1711,6 @@ async fn reopened_job_status<C: ConnectionTrait>(
     db: &C,
     job: &pipeline_job::Model,
 ) -> Result<&'static str> {
-    if job.when_condition == "manual" {
-        return Ok("manual");
-    }
     if let Some(environment_id) = job.environment_id {
         let protected = crate::entities::ci_environment::Entity::find_by_id(environment_id)
             .one(db)
@@ -1723,6 +1720,9 @@ async fn reopened_job_status<C: ConnectionTrait>(
         if protected {
             return Ok("waiting_approval");
         }
+    }
+    if job.when_condition == "manual" {
+        return Ok("manual");
     }
     Ok("pending")
 }
@@ -1878,10 +1878,11 @@ pub async fn rerun_failed_job_recorded(
     }
 
     // 1. Reset the job itself.
+    let reopened = reopened_job_status(&txn, &job).await?;
     let reset = pipeline_job::Entity::update_many()
         .filter(pipeline_job::Column::Id.eq(job_id))
         .filter(pipeline_job::Column::Status.eq(&job.status))
-        .col_expr(pipeline_job::Column::Status, Expr::value("pending"))
+        .col_expr(pipeline_job::Column::Status, Expr::value(reopened))
         .col_expr(
             pipeline_job::Column::Log,
             Expr::value(Option::<String>::None),
@@ -1917,11 +1918,24 @@ pub async fn rerun_failed_job_recorded(
         return Err(RerunRefused(format!("job {job_id} was already reset")).into());
     }
 
+    ci_environment_approval::Entity::delete_many()
+        .filter(ci_environment_approval::Column::JobId.eq(job_id))
+        .exec(&txn)
+        .await
+        .context("db: clear approvals from the previous CI attempt")?;
+
     // 2. Re-open the job's own stage if it had been closed as failed.
     pipeline_stage::Entity::update_many()
         .filter(pipeline_stage::Column::Id.eq(stage_id))
         .filter(pipeline_stage::Column::Status.is_in(["error", "failed", "canceled"]))
-        .col_expr(pipeline_stage::Column::Status, Expr::value("pending"))
+        .col_expr(
+            pipeline_stage::Column::Status,
+            Expr::value(if reopened == "waiting_approval" {
+                reopened
+            } else {
+                "pending"
+            }),
+        )
         .col_expr(
             pipeline_stage::Column::FinishedAt,
             Expr::value(sea_orm::Value::ChronoDateTime(None)),
@@ -1982,6 +1996,11 @@ pub async fn rerun_failed_job_recorded(
                 .exec(&txn)
                 .await
                 .context("db: reopen downstream job")?;
+            ci_environment_approval::Entity::delete_many()
+                .filter(ci_environment_approval::Column::JobId.eq(downstream_job.id))
+                .exec(&txn)
+                .await
+                .context("db: clear approvals for reopened CI job")?;
         }
         pipeline_stage::Entity::update_many()
             .filter(pipeline_stage::Column::Id.eq(downstream.id))
@@ -2001,7 +2020,14 @@ pub async fn rerun_failed_job_recorded(
         .filter(
             pipeline::Column::Status.is_in(["error", "failure", "failed", "canceled", "running"]),
         )
-        .col_expr(pipeline::Column::Status, Expr::value("pending"))
+        .col_expr(
+            pipeline::Column::Status,
+            Expr::value(if reopened == "waiting_approval" {
+                reopened
+            } else {
+                "pending"
+            }),
+        )
         .col_expr(
             pipeline::Column::FinishedAt,
             Expr::value(sea_orm::Value::ChronoDateTime(None)),

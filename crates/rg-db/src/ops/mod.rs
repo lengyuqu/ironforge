@@ -8,6 +8,7 @@ pub mod background_job_ops;
 pub mod board_ops;
 pub mod ci_environment_ops;
 pub mod ci_retention_ops;
+pub mod ci_scope_ops;
 pub mod ci_secret_ops;
 pub mod ci_variable_ops;
 pub mod ci_workflow_state_ops;

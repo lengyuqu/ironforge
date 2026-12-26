@@ -204,16 +204,11 @@ pub async fn delete(
         Ok(_) => return AppError::not_found("environment not found").into_response(),
         Err(error) => return AppError::internal(error).into_response(),
     }
-    match rg_db::ops::ci_environment_ops::has_jobs(&state.db, id).await {
-        Ok(true) => {
-            return AppError::conflict("environment is referenced by pipeline history")
-                .into_response()
-        }
-        Ok(false) => {}
-        Err(error) => return AppError::internal(error).into_response(),
-    }
     match rg_db::ops::ci_environment_ops::delete(&state.db, id).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) if error.is::<rg_db::ops::ci_environment_ops::InUse>() => {
+            AppError::conflict("environment is referenced by pipeline history").into_response()
+        }
         Err(error) => AppError::internal(error).into_response(),
     }
 }

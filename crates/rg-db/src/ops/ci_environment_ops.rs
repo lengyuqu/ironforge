@@ -1,4 +1,4 @@
-use crate::entities::{ci_environment, ci_environment_approval, pipeline_job};
+use crate::entities::{ci_environment, ci_environment_approval, ci_variable, pipeline_job};
 use anyhow::{Context, Result};
 use sea_orm::sea_query::Expr;
 use sea_orm::*;
@@ -46,11 +46,42 @@ pub async fn update(
 ) -> Result<ci_environment::Model> {
     model.update(db).await.context("db: update CI environment")
 }
-pub async fn delete(db: &DatabaseConnection, id: i64) -> Result<()> {
-    ci_environment::Entity::delete_by_id(id)
+#[derive(Debug, thiserror::Error)]
+#[error("environment is referenced by pipeline history")]
+pub struct InUse;
+
+async fn lock_environment<C: ConnectionTrait>(db: &C, id: i64) -> Result<()> {
+    ci_environment::Entity::update_many()
+        .filter(ci_environment::Column::Id.eq(id))
+        .col_expr(
+            ci_environment::Column::Id,
+            Expr::col(ci_environment::Column::Id),
+        )
         .exec(db)
         .await
-        .context("db: delete CI environment")?;
+        .context("db: lock CI environment")?;
+    Ok(())
+}
+
+pub async fn delete(db: &DatabaseConnection, id: i64) -> Result<()> {
+    let txn = db.begin().await?;
+    lock_environment(&txn, id).await?;
+    if let Some(env) = ci_environment::Entity::find_by_id(id).one(&txn).await? {
+        if has_jobs(&txn, id).await? {
+            return Err(InUse.into());
+        }
+        ci_variable::Entity::delete_many()
+            .filter(ci_variable::Column::RepoId.eq(env.repo_id))
+            .filter(ci_variable::Column::Environment.eq(env.name))
+            .exec(&txn)
+            .await
+            .context("db: delete legacy environment variables")?;
+        ci_environment::Entity::delete_by_id(id)
+            .exec(&txn)
+            .await
+            .context("db: delete CI environment")?;
+    }
+    txn.commit().await?;
     Ok(())
 }
 
@@ -67,6 +98,11 @@ pub async fn attach_job<C: ConnectionTrait>(
             Expr::value(environment_name),
         );
     if let Some(environment) = environment {
+        lock_environment(db, environment.id).await?;
+        let environment = ci_environment::Entity::find_by_id(environment.id)
+            .one(db)
+            .await?
+            .context("CI environment was deleted while creating a job")?;
         update = update.col_expr(
             pipeline_job::Column::EnvironmentId,
             Expr::value(environment.id),
@@ -161,7 +197,7 @@ pub async fn release_approved_job(db: &DatabaseConnection, job_id: i64) -> Resul
     Ok(result.rows_affected == 1)
 }
 
-pub async fn has_jobs(db: &DatabaseConnection, environment_id: i64) -> Result<bool> {
+pub async fn has_jobs<C: ConnectionTrait>(db: &C, environment_id: i64) -> Result<bool> {
     Ok(pipeline_job::Entity::find()
         .filter(pipeline_job::Column::EnvironmentId.eq(environment_id))
         .count(db)

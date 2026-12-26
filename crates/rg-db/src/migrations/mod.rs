@@ -150,6 +150,7 @@ pub mod m20261225_120001_issue_pr_actions;
 pub mod m20261225_130000_project_item_archive;
 pub mod m20261225_180001_create_ci_cache_refs;
 pub mod m20261225_190001_repo_event_retention_generation;
+pub mod m20261226_130001_create_ci_scopes;
 
 use sea_orm_migration::prelude::*;
 
@@ -293,6 +294,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_130000_project_item_archive::Migration),
             Box::new(m20261225_180001_create_ci_cache_refs::Migration),
             Box::new(m20261225_190001_repo_event_retention_generation::Migration),
+            Box::new(m20261226_130001_create_ci_scopes::Migration),
         ]
     }
 }

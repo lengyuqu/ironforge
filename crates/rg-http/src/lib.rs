@@ -1576,6 +1576,34 @@ fn build_routes(
             get(api::ci_retention::preview_expired).delete(api::ci_retention::cleanup),
         )
         .route(
+            "/orgs/{name}/actions/secrets",
+            get(api::ci_scopes::list_org_secrets),
+        )
+        .route(
+            "/orgs/{name}/actions/secrets/{secret_name}",
+            axum::routing::put(api::ci_scopes::put_org_secret).delete(api::ci_scopes::delete_org_secret),
+        )
+        .route(
+            "/orgs/{name}/actions/variables",
+            get(api::ci_scopes::list_org_variables),
+        )
+        .route(
+            "/orgs/{name}/actions/variables/{variable_name}",
+            get(api::ci_scopes::get_org_variable).put(api::ci_scopes::put_org_variable).delete(api::ci_scopes::delete_org_variable),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/environments/by-name/{environment}/secrets",
+            get(api::ci_scopes::list_environment_secrets),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/environments/by-name/{environment}/secrets/{secret_name}",
+            axum::routing::put(api::ci_scopes::put_environment_secret).delete(api::ci_scopes::delete_environment_secret),
+        )
+        .route(
+            "/repos/{owner}/{name}/actions/configuration/effective",
+            get(api::ci_scopes::effective),
+        )
+        .route(
             "/repos/{owner}/{name}/actions/secrets",
             get(api::ci_secrets::list),
         )

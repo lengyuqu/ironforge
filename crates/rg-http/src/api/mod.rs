@@ -18,6 +18,7 @@ pub mod ci_feedback;
 pub mod ci_names;
 pub mod ci_oidc;
 pub mod ci_retention;
+pub mod ci_scopes;
 pub mod ci_secrets;
 pub mod ci_variables;
 pub mod collab;
