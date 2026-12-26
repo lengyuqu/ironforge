@@ -121,7 +121,7 @@ async fn live_execution<C: ConnectionTrait>(
         pipeline_ops::selected_workflow_attempt(&pipeline).ok_or_else(inactive)?;
     if job.status != "running"
         || job.started_at.is_none()
-        || pipeline.status != "running"
+        || !matches!(pipeline.status.as_str(), "pending" | "running")
         || pipeline.repo_id != claims.repository_id
         || pipeline.id != claims.pipeline_id
         || pipeline.commit_sha != claims.sha
@@ -278,7 +278,7 @@ impl Source {
             {
                 "eligible"
             }
-            ("running" | "success", "running") => "pending",
+            ("running" | "success", "pending" | "running") => "pending",
             _ => "failed_run",
         }
     }

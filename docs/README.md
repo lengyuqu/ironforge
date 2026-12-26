@@ -36,6 +36,7 @@
 | [operations.md](operations.md) | 支持边界、失效矩阵、备份恢复、单实例升级、多实例阻塞项 |
 | [releasing.md](releasing.md) | 发布流程：版本、文档同步、检查门禁、双端推送 |
 | [p2-auth-refresh.md](p2-auth-refresh.md) | P2 C：凭据元数据自省、组织访问诊断与后续组织授权协议设计 |
+| [p2-build-provenance.md](p2-build-provenance.md) | CI 制品来源、Release 关联、签发密钥和恢复 |
 
 ## Agent 接入
 

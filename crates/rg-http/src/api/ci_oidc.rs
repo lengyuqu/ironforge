@@ -130,7 +130,7 @@ pub async fn token(
         let selected = rg_db::ops::pipeline_ops::selected_workflow_attempt(&pipeline)
             .map(|(attempt, _)| attempt);
         if job.status != "running"
-            || pipeline.status != "running"
+            || !matches!(pipeline.status.as_str(), "pending" | "running")
             || selected.is_none()
             || claims.attempt != selected
             || claims.exp <= chrono::Utc::now().timestamp()
