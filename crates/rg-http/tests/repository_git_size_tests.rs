@@ -3,7 +3,6 @@
 mod common;
 
 use std::path::Path;
-use std::process::Command;
 
 use rg_core::search::{
     filters::{Kind, SearchFilters},
@@ -15,23 +14,26 @@ use sea_orm::{EntityTrait, Set};
 use serde_json::{json, Value};
 
 fn git(path: &Path, args: &[&str]) -> String {
-    let output = Command::new("git")
-        .args(args)
-        .current_dir(path)
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .env("GIT_AUTHOR_NAME", "Size Fixture")
-        .env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
-        .env("GIT_COMMITTER_NAME", "Size Fixture")
-        .env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "git {args:?}: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout).unwrap().trim().to_string()
+    let output = rg_git::cli_gateway::global_gateway()
+        .as_ref()
+        .expect("Git command gateway")
+        .run_with_env(
+            args,
+            Some(path),
+            &[
+                ("GIT_CONFIG_NOSYSTEM", "1"),
+                ("GIT_CONFIG_GLOBAL", "/dev/null"),
+                ("GIT_AUTHOR_NAME", "Size Fixture"),
+                ("GIT_AUTHOR_EMAIL", "fixture@example.invalid"),
+                ("GIT_COMMITTER_NAME", "Size Fixture"),
+                ("GIT_COMMITTER_EMAIL", "fixture@example.invalid"),
+            ],
+        )
+        .expect("run fixture Git command");
+    output
+        .ensure_success()
+        .expect("fixture Git command succeeded");
+    output.stdout_str().trim().to_string()
 }
 
 async fn count(
