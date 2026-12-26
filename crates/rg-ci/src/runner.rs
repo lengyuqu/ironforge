@@ -1085,6 +1085,18 @@ impl PipelineRunner {
             return Ok(());
         }
         let size = std::fs::metadata(&archive)?.len() as i64;
+        if let Some(entry) = &entry {
+            let pipeline = rg_db::ops::pipeline_ops::get_pipeline(&self.db, self.pipeline_id)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("pipeline not found"))?;
+            rg_db::ops::ci_retention_ops::observe_cache_ref(
+                &self.db,
+                entry.id,
+                &pipeline.ref_name,
+                false,
+            )
+            .await?;
+        }
         tar::Archive::new(std::fs::File::open(&archive)?)
             .unpack(self.workspace_path())
             .context("unpack CI cache")?;
@@ -1104,6 +1116,22 @@ impl PipelineRunner {
         let archive = self.cache_archive_path(key);
         let key_hash = cache_key_hash(key);
         let _guard = rg_db::ops::ci_retention_ops::lock_cache_key(self.repo_id, &key_hash).await;
+        let previous =
+            rg_db::ops::ci_retention_ops::find_cache_entry(&self.db, self.repo_id, &key_hash)
+                .await?;
+        let new_entry = previous.is_none() && !archive.exists();
+        let pipeline = rg_db::ops::pipeline_ops::get_pipeline(&self.db, self.pipeline_id)
+            .await?
+            .ok_or_else(|| anyhow::anyhow!("pipeline not found"))?;
+        if let Some(entry) = &previous {
+            rg_db::ops::ci_retention_ops::observe_cache_ref(
+                &self.db,
+                entry.id,
+                &pipeline.ref_name,
+                false,
+            )
+            .await?;
+        }
         if let Some(parent) = archive.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -1138,7 +1166,7 @@ impl PipelineRunner {
         }
         let size = std::fs::metadata(&archive)?.len() as i64;
         let policy = rg_db::ops::ci_retention_ops::get_policy(&self.db, self.repo_id).await?;
-        if let Err(error) = rg_db::ops::ci_retention_ops::upsert_cache_entry(
+        let entry = match rg_db::ops::ci_retention_ops::upsert_cache_entry(
             &self.db,
             self.repo_id,
             &key_hash,
@@ -1148,14 +1176,26 @@ impl PipelineRunner {
         )
         .await
         {
-            let _ = std::fs::remove_file(&archive);
-            let _ = rg_db::ops::ci_retention_ops::delete_cache_entry_by_key(
+            Ok(entry) => entry,
+            Err(error) => {
+                let _ = std::fs::remove_file(&archive);
+                let _ = rg_db::ops::ci_retention_ops::delete_cache_entry_by_key(
+                    &self.db,
+                    self.repo_id,
+                    &key_hash,
+                )
+                .await;
+                return Err(error);
+            }
+        };
+        if new_entry {
+            rg_db::ops::ci_retention_ops::observe_cache_ref(
                 &self.db,
-                self.repo_id,
-                &key_hash,
+                entry.id,
+                &pipeline.ref_name,
+                true,
             )
-            .await;
-            return Err(error);
+            .await?;
         }
         Ok(())
     }
@@ -1377,7 +1417,17 @@ mod tests {
         .unwrap();
         let repo_path = temp.path().join("repos/owner/repo.git");
         std::fs::create_dir_all(&repo_path).unwrap();
-        let mut runner = PipelineRunner::new_local_only(db, &repo_path, 77);
+        let pipeline = rg_db::ops::pipeline_ops::create_pipeline(
+            &db,
+            repository.id,
+            "abc123",
+            "refs/heads/main",
+            "manual",
+            Some(user.id),
+        )
+        .await
+        .unwrap();
+        let mut runner = PipelineRunner::new_local_only(db, &repo_path, pipeline.id);
         runner.set_repo_id(repository.id);
         let workspace = runner.workspace_path();
         std::fs::create_dir_all(workspace.join("target")).unwrap();

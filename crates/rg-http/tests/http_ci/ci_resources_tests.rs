@@ -582,6 +582,87 @@ async fn cache_management_enforces_admin_repo_scope_and_reconciles_files() {
         .unwrap();
     assert_eq!(listed.len(), 1);
     let cache_id = listed[0]["id"].as_i64().unwrap();
+    let inventory: Value = client
+        .get(format!("{list_a_url}?inventory=true"))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(inventory["inventory_version"], 2);
+    assert_eq!(inventory["repo_id"], repo_a);
+    assert_eq!(inventory["entries"][0]["id"], cache_id);
+    assert_eq!(inventory["entries"][0]["refs"], json!(["refs/heads/main"]));
+    let unknown = rg_db::ops::ci_retention_ops::upsert_cache_entry(
+        &db,
+        repo_a,
+        &cache_hash("legacy-unknown"),
+        "/not-managed",
+        1,
+        7,
+    )
+    .await
+    .unwrap();
+    assert!(rg_db::ops::ci_retention_ops::cache_refs(&db, unknown.id)
+        .await
+        .unwrap()
+        .is_empty());
+    assert_eq!(
+        client
+            .delete(format!(
+                "{list_a_url}/{}/ref-exclusive?ref=refs%2Fheads%2Fmain",
+                unknown.id
+            ))
+            .bearer_auth(&owner_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        client
+            .delete(format!(
+                "{list_a_url}/{cache_id}/ref-exclusive?ref=refs%2Ftags%2Fmain"
+            ))
+            .bearer_auth(&owner_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    {
+        let _guard =
+            rg_db::ops::ci_retention_ops::lock_cache_key(repo_a, &cache_hash("shared-key")).await;
+        rg_db::ops::ci_retention_ops::observe_cache_ref(&db, cache_id, "refs/heads/other", false)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        client
+            .delete(format!(
+                "{list_a_url}/{cache_id}/ref-exclusive?ref=refs%2Fheads%2Fmain"
+            ))
+            .bearer_auth(&owner_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        409
+    );
+    assert_eq!(
+        client
+            .get(format!("{list_a_url}?inventory=true"))
+            .bearer_auth(&writer_token)
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        403
+    );
     assert_eq!(listed[0]["key_hash"], cache_hash("shared-key"));
     assert_eq!(listed[0]["size"], 12);
     assert_eq!(

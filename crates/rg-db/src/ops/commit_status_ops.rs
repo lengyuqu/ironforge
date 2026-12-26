@@ -8,8 +8,8 @@ use crate::entities::commit_status::{
 };
 
 /// Create or update a commit status (upsert by repo_id + sha + context).
-pub async fn create_or_update(
-    db: &DatabaseConnection,
+pub async fn create_or_update<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     sha: &str,
     context: &str,

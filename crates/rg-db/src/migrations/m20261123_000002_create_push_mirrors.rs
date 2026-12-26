@@ -279,16 +279,6 @@ mod tests {
         row.try_get_by_index::<i64>(0).unwrap()
     }
 
-    fn rollback_steps() -> u32 {
-        let migrations = crate::migrations::Migrator::migrations();
-        let position = migrations
-            .iter()
-            .rev()
-            .position(|migration| migration.name() == "m20261123_000002_create_push_mirrors")
-            .expect("this migration must be registered");
-        (position + 1) as u32
-    }
-
     #[test]
     fn ddl_uses_the_plural_table_name_and_unique_index_on_all_backends() {
         for sql in [
@@ -308,7 +298,7 @@ mod tests {
     #[tokio::test]
     async fn down_drops_the_table_and_up_recreates_it() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261123_000002_create_push_mirrors").await;
         assert_eq!(
             count(
                 &db,
@@ -318,8 +308,7 @@ mod tests {
             1
         );
 
-        let steps = rollback_steps();
-        crate::migrations::Migrator::down(&db, Some(steps))
+        crate::migrations::Migrator::down(&db, Some(1))
             .await
             .unwrap();
         assert_eq!(
@@ -332,7 +321,7 @@ mod tests {
             "down must drop the table"
         );
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261123_000002_create_push_mirrors").await;
         assert_eq!(
             count(
                 &db,

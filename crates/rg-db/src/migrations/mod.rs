@@ -1,4 +1,24 @@
 pub mod m20260424_000001_create_users;
+
+/// Apply only through the named migration in isolated rollback tests. Later
+/// migrations may deliberately forbid rollback to protect persisted state.
+#[cfg(test)]
+async fn test_up_through(db: &sea_orm::DatabaseConnection, name: &str) {
+    use sea_orm_migration::MigratorTrait;
+    let migrations = Migrator::migrations();
+    let target = migrations
+        .iter()
+        .position(|migration| migration.name() == name)
+        .expect("the target migration must be registered")
+        + 1;
+    let applied = Migrator::get_applied_migrations(db).await.unwrap().len();
+    assert!(applied <= target, "database is newer than the test target");
+    if applied < target {
+        Migrator::up(db, Some((target - applied) as u32))
+            .await
+            .unwrap();
+    }
+}
 pub mod m20260424_000002_create_repositories;
 pub mod m20260424_000003_create_keys_tokens;
 pub mod m20260424_000004_create_issues;
@@ -128,6 +148,8 @@ pub mod m20261224_140002_create_release_attestations;
 pub mod m20261225_000001_issue_transfer_identity;
 pub mod m20261225_120001_issue_pr_actions;
 pub mod m20261225_130000_project_item_archive;
+pub mod m20261225_180001_create_ci_cache_refs;
+pub mod m20261225_190001_repo_event_retention_generation;
 
 use sea_orm_migration::prelude::*;
 
@@ -269,6 +291,8 @@ impl MigratorTrait for Migrator {
             Box::new(m20261225_000001_issue_transfer_identity::Migration),
             Box::new(m20261225_120001_issue_pr_actions::Migration),
             Box::new(m20261225_130000_project_item_archive::Migration),
+            Box::new(m20261225_180001_create_ci_cache_refs::Migration),
+            Box::new(m20261225_190001_repo_event_retention_generation::Migration),
         ]
     }
 }

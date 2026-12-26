@@ -118,16 +118,6 @@ mod tests {
         row.try_get_by_index::<i64>(0).unwrap() == 1
     }
 
-    fn rollback_steps() -> u32 {
-        let migrations = crate::migrations::Migrator::migrations();
-        let position = migrations
-            .iter()
-            .rev()
-            .position(|migration| migration.name() == "m20261123_000003_add_ldap_group_sync")
-            .expect("this migration must be registered");
-        (position + 1) as u32
-    }
-
     #[tokio::test]
     async fn the_three_columns_exist_and_are_all_optional() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
@@ -165,10 +155,10 @@ mod tests {
     #[tokio::test]
     async fn down_drops_the_columns_and_up_puts_them_back() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261123_000003_add_ldap_group_sync").await;
         assert!(has_column(&db, "ldap_group_team_org_id").await);
 
-        crate::migrations::Migrator::down(&db, Some(rollback_steps()))
+        crate::migrations::Migrator::down(&db, Some(1))
             .await
             .unwrap();
         assert!(
@@ -176,7 +166,7 @@ mod tests {
             "down must drop the column"
         );
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261123_000003_add_ldap_group_sync").await;
         assert!(
             has_column(&db, "ldap_group_team_org_id").await,
             "up must add it back"

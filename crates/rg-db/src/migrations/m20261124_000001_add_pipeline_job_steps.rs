@@ -102,23 +102,14 @@ mod tests {
     #[tokio::test]
     async fn down_drops_them_in_reverse_order() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
-        let steps = {
-            let migrations = crate::migrations::Migrator::migrations();
-            let position = migrations
-                .iter()
-                .rev()
-                .position(|migration| migration.name() == "m20261124_000001_add_pipeline_job_steps")
-                .expect("this migration must be registered");
-            (position + 1) as u32
-        };
-        crate::migrations::Migrator::down(&db, Some(steps))
+        crate::migrations::test_up_through(&db, "m20261124_000001_add_pipeline_job_steps").await;
+        crate::migrations::Migrator::down(&db, Some(1))
             .await
             .unwrap();
         assert!(!column_exists(&db, "steps_json").await);
         assert!(!column_exists(&db, "outputs_json").await);
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261124_000001_add_pipeline_job_steps").await;
         assert!(column_exists(&db, "steps_json").await);
     }
 }

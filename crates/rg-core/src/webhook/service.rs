@@ -8,7 +8,9 @@
 
 use anyhow::{Context, Result};
 use chrono::Utc;
-use sea_orm::{ConnectionTrait, DatabaseConnection, EntityTrait};
+use sea_orm::{
+    ConnectionTrait, DatabaseConnection, DatabaseTransaction, EntityTrait, TransactionTrait,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -446,12 +448,13 @@ pub async fn trigger_event(
 /// caller's transaction must abort rather than commit a business change whose
 /// event is missing. The delivery half is [`deliver_event`], called after the
 /// commit.
-pub async fn record_event_in_txn<C: ConnectionTrait>(
-    conn: &C,
+pub async fn record_event_in_txn(
+    conn: &DatabaseTransaction,
     repo_id: i64,
     event: &str,
     payload: &Value,
 ) -> Result<()> {
+    rg_db::ops::repo_event_ops::lock_event_stream(conn, repo_id).await?;
     let actor = event_actor_on(conn, payload).await;
     let envelope = EventEnvelope::new(repo_id, event, actor, payload.clone()).to_value();
     append_envelope(conn, repo_id, event, &envelope, false)
@@ -599,14 +602,22 @@ pub async fn trigger_event_quietly(
 ///
 /// Returns the new event id when the row was written. `dispatched` says whether
 /// the row is already settled — see [`append_envelope`].
-async fn record_envelope<C: ConnectionTrait>(
-    conn: &C,
+async fn record_envelope(
+    conn: &DatabaseConnection,
     repo_id: i64,
     event: &str,
     envelope: &Value,
     dispatched: bool,
 ) -> Option<i64> {
-    match append_envelope(conn, repo_id, event, envelope, dispatched).await {
+    let result: Result<i64> = async {
+        let txn = conn.begin().await?;
+        rg_db::ops::repo_event_ops::lock_event_stream(&txn, repo_id).await?;
+        let id = append_envelope(&txn, repo_id, event, envelope, dispatched).await?;
+        txn.commit().await?;
+        Ok(id)
+    }
+    .await;
+    match result {
         Ok(id) => Some(id),
         Err(error) => {
             tracing::warn!(repo_id, %event, %error, "failed to record a repository event");

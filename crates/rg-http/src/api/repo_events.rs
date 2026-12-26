@@ -58,6 +58,12 @@ pub struct EventsQuery {
     /// at most 60).
     #[serde(default)]
     pub timeout: Option<u64>,
+    /// Retention generation captured together with `since`.
+    #[serde(default)]
+    pub generation: Option<i64>,
+    /// Deletion watermark captured together with `since` and `generation`.
+    #[serde(default)]
+    pub deleted_through: Option<i64>,
 }
 
 /// An event name: 1–64 characters of `[a-z0-9._-]`.
@@ -127,6 +133,8 @@ fn unpack_payload(stored: Option<&str>) -> (Option<serde_json::Value>, Option<se
         ("types" = Option<String>, Query, description = "Comma-separated event names"),
         ("limit" = Option<u64>, Query, description = "Most events to return (default 100, at most 200)"),
         ("timeout" = Option<u64>, Query, description = "Seconds to wait for a new event (default 0, at most 60)"),
+        ("generation" = Option<i64>, Query, description = "Retention generation captured together with the cursor"),
+        ("deleted_through" = Option<i64>, Query, description = "Deletion watermark captured together with the cursor"),
     ),
     responses(
         (status = 200, description = "Events after the cursor, with next_cursor", body = serde_json::Value),
@@ -150,8 +158,20 @@ pub async fn list_events(
         Ok(types) => types,
         Err(e) => return e.into_response(),
     };
-    if params.since.is_some_and(|since| since < 0) {
-        return AppError::bad_request("since must not be negative").into_response();
+    if params.since.is_some_and(|since| since < 0)
+        || params.generation.is_some_and(|generation| generation < 0)
+        || params.deleted_through.is_some_and(|value| value < 0)
+    {
+        return AppError::bad_request("since, generation and deleted_through must not be negative")
+            .into_response();
+    }
+    if params.generation.is_some() != params.deleted_through.is_some()
+        || (params.generation.is_some() && params.since.is_none())
+    {
+        return AppError::bad_request(
+            "generation and deleted_through must be supplied together with since",
+        )
+        .into_response();
     }
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
     let timeout = Duration::from_secs(params.timeout.unwrap_or(0).min(MAX_TIMEOUT_SECS));
@@ -168,20 +188,30 @@ pub async fn list_events(
 
     // No cursor: report where the log ends now, so the client can start there.
     let Some(since) = params.since else {
+        let before = match rg_db::ops::repo_event_ops::retention_state(&state.db, repo.id).await {
+            Ok(value) => value,
+            Err(e) => return AppError::from(e).into_response(),
+        };
         let latest = match rg_db::ops::repo_event_ops::latest_id(&state.db, repo.id).await {
             Ok(id) => id,
+            Err(e) => return AppError::from(e).into_response(),
+        };
+        let after = match rg_db::ops::repo_event_ops::retention_state(&state.db, repo.id).await {
+            Ok(value) => value,
             Err(e) => return AppError::from(e).into_response(),
         };
         return (
             StatusCode::OK,
             Json(serde_json::json!({
                 "events": [],
-                "next_cursor": latest,
+                "next_cursor": latest.max(after.1),
                 "timed_out": false,
                 "retention_days": RETENTION.num_days(),
                 "oldest_retained_at": oldest_retained_at,
                 "oldest_retained_id": oldest_retained_id,
-                "cursor_expired": false,
+                "cursor_expired": before != after,
+                "retention_generation": after.0,
+                "retention_deleted_through_id": after.1,
             })),
         )
             .into_response();
@@ -190,6 +220,10 @@ pub async fn list_events(
     let deadline = Instant::now() + timeout;
     let mut _permit = None;
     loop {
+        let before = match rg_db::ops::repo_event_ops::retention_state(&state.db, repo.id).await {
+            Ok(value) => value,
+            Err(e) => return AppError::from(e).into_response(),
+        };
         let rows =
             match rg_db::ops::repo_event_ops::list_after(&state.db, repo.id, since, &types, limit)
                 .await
@@ -197,14 +231,35 @@ pub async fn list_events(
                 Ok(rows) => rows,
                 Err(e) => return AppError::from(e).into_response(),
             };
+        let after = match rg_db::ops::repo_event_ops::retention_state(&state.db, repo.id).await {
+            Ok(value) => value,
+            Err(e) => return AppError::from(e).into_response(),
+        };
         let remaining = deadline.saturating_duration_since(Instant::now());
-        if !rows.is_empty() || remaining.is_zero() {
+        if !rows.is_empty()
+            || remaining.is_zero()
+            || params
+                .generation
+                .is_some_and(|expected| expected != before.0 || after != before)
+        {
             let timed_out = rows.is_empty();
             let next_cursor = rows.last().map(|row| row.id).unwrap_or(since);
             // Conservative expiry signal: if the oldest retained event id is
             // already newer than the cursor, events in that gap may have been
             // removed by retention. Clients re-check resource state on it.
-            let cursor_expired = oldest_retained_id.is_some_and(|oldest| since < oldest);
+            let cursor_expired = match (params.generation, params.deleted_through) {
+                (Some(expected), Some(expected_deleted)) => {
+                    before.0 < expected
+                        || before.1 < expected_deleted
+                        || (before.0 == expected && before.1 != expected_deleted)
+                        || after.0 < before.0
+                        || after.1 < before.1
+                        || (after.0 == before.0 && after.1 != before.1)
+                        || after.1 > since
+                }
+                (None, None) => oldest_retained_id.is_some_and(|oldest| since < oldest),
+                _ => true,
+            };
             let events: Vec<serde_json::Value> = rows
                 .into_iter()
                 .map(|row| {
@@ -233,6 +288,8 @@ pub async fn list_events(
                     "oldest_retained_at": oldest_retained_at,
                     "oldest_retained_id": oldest_retained_id,
                     "cursor_expired": cursor_expired,
+                    "retention_generation": after.0,
+                "retention_deleted_through_id": after.1,
                 })),
             )
                 .into_response();

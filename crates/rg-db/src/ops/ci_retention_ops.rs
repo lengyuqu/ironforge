@@ -223,3 +223,71 @@ fn cache_lock_for(repo_id: i64, key_hash: &str) -> std::sync::Arc<tokio::sync::M
 pub async fn lock_cache_key(repo_id: i64, key_hash: &str) -> tokio::sync::OwnedMutexGuard<()> {
     cache_lock_for(repo_id, key_hash).lock_owned().await
 }
+
+fn cache_ref_epoch() -> &'static str {
+    static EPOCH: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    EPOCH.get_or_init(|| format!("!epoch:{}", uuid::Uuid::new_v4()))
+}
+
+async fn raw_cache_refs(db: &DatabaseConnection, cache_id: i64) -> Result<Vec<String>> {
+    use crate::entities::ci_cache_entry_ref as refs;
+    Ok(refs::Entity::find()
+        .filter(refs::Column::CacheId.eq(cache_id))
+        .all(db)
+        .await?
+        .into_iter()
+        .map(|row| row.ref_name)
+        .collect())
+}
+
+/// Empty means unknown. On process restart old provenance is conservatively
+/// invalidated: an older binary might have used the cache while downgraded.
+pub async fn cache_refs(db: &DatabaseConnection, cache_id: i64) -> Result<Vec<String>> {
+    let refs = raw_cache_refs(db, cache_id).await?;
+    if !refs.iter().any(|value| value == cache_ref_epoch()) || refs.iter().any(String::is_empty) {
+        return Ok(Vec::new());
+    }
+    Ok(refs
+        .into_iter()
+        .filter(|value| !value.starts_with("!epoch:"))
+        .collect())
+}
+
+/// Must be called while holding the cache-key lock. `new_entry` is true only
+/// when neither a row nor an archive existed before the current write.
+pub async fn observe_cache_ref(
+    db: &DatabaseConnection,
+    cache_id: i64,
+    reference: &str,
+    new_entry: bool,
+) -> Result<()> {
+    use crate::entities::ci_cache_entry_ref as refs;
+    let existing = cache_refs(db, cache_id).await?;
+    if existing.is_empty() && !new_entry {
+        return Ok(());
+    }
+    let valid = reference.len() <= 255
+        && (reference.starts_with("refs/heads/") || reference.starts_with("refs/tags/"))
+        && !reference.chars().any(char::is_control);
+    let value = if valid { reference } else { "" };
+    if existing.iter().any(|item| item == value) {
+        return Ok(());
+    }
+    if new_entry {
+        refs::ActiveModel {
+            id: NotSet,
+            cache_id: Set(cache_id),
+            ref_name: Set(cache_ref_epoch().to_owned()),
+        }
+        .insert(db)
+        .await?;
+    }
+    refs::ActiveModel {
+        id: NotSet,
+        cache_id: Set(cache_id),
+        ref_name: Set(value.to_owned()),
+    }
+    .insert(db)
+    .await?;
+    Ok(())
+}

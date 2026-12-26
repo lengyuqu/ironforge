@@ -546,30 +546,17 @@ mod tests {
         }
     }
 
-    /// How many migrations to roll back so this one is undone. Counting from the
-    /// end keeps the test correct when a later migration is appended.
-    fn rollback_steps() -> u32 {
-        let migrations = crate::migrations::Migrator::migrations();
-        let position = migrations
-            .iter()
-            .rev()
-            .position(|migration| {
-                migration.name() == "m20261114_000002_create_authorization_requests"
-            })
-            .expect("this migration must be registered");
-        (position + 1) as u32
-    }
-
     /// `down` really drops both tables (child first) and `up` recreates them; the
     /// rollback must not leave a half-applied schema behind.
     #[tokio::test]
     async fn down_drops_both_tables_and_up_recreates_them() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261114_000002_create_authorization_requests")
+            .await;
         assert_eq!(table_exists(&db, REQUESTS).await, 1);
         assert_eq!(table_exists(&db, DECISIONS).await, 1);
 
-        crate::migrations::Migrator::down(&db, Some(rollback_steps()))
+        crate::migrations::Migrator::down(&db, Some(1))
             .await
             .unwrap();
         assert_eq!(
@@ -583,7 +570,8 @@ mod tests {
             "down must drop decisions"
         );
 
-        crate::migrations::Migrator::up(&db, None).await.unwrap();
+        crate::migrations::test_up_through(&db, "m20261114_000002_create_authorization_requests")
+            .await;
         assert_eq!(table_exists(&db, REQUESTS).await, 1);
         assert_eq!(table_exists(&db, DECISIONS).await, 1);
         assert_eq!(
