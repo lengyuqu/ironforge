@@ -29,7 +29,10 @@ describe('OrgGrantReview', () => {
     expect(current.queryByText('acme/two')).toBeNull();
     expect(requested.getByText('Read and write')).toBeInTheDocument();
     expect(requested.getByText('acme/two')).toBeInTheDocument();
-    expect(requested.getByText(example.requested.expires_at)).toBeInTheDocument();
+    const expires = requested.getByTitle(example.requested.expires_at);
+    expect(expires).toHaveAttribute('datetime', example.requested.expires_at);
+    expect(expires.textContent).not.toBe(example.requested.expires_at);
+    expect(screen.getByTitle(example.requestExpiresAt)).toHaveAttribute('datetime', example.requestExpiresAt);
     expect(screen.getByText('@alice')).toBeInTheDocument();
     expect(onDecide).not.toHaveBeenCalled();
     await fireEvent.click(screen.getByRole('button', { name: 'Approve grant' }));
