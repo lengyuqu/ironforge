@@ -251,9 +251,9 @@ ironforge/
 
 ## 状态与边界
 
-当前版本：**0.8.0**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：**0.9.0**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
-配合 ifg 0.13.0 可管理个人跨仓项目、按预期 SHA 排队合并、查看流水线重跑历史，并用本地信任的公钥校验发布证明。升级前请备份数据库、Git 仓库、Blob 存储及配置，详见[升级指南](docs/operations.md)。
+配合 ifg 0.14.0 可管理组织项目、CI 配置和可撤销授权，并验证发布资产的构建来源。升级涉及 11 条数据库迁移，请先成套备份数据库、仓库、Blob 存储、配置和密钥。详见[升级指南](docs/operations.md)。
 
 - **只支持单实例。** 多实例部署与滚动升级不支持：数据库、仓库存储、启动迁移和周期任务都没有外置。见 [docs/operations.md](docs/operations.md)。
 - **仓库权限仍是三档**（read / write / admin）。Unit 级权限已设计但未实现（见 [docs/design/authorization.md](docs/design/authorization.md) §9）。

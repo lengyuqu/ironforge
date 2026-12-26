@@ -1,7 +1,7 @@
 # IronForge — AI 协作上下文
 
 > 所有 AI 工具的统一深度入口。**当前状态以本文件与 `docs/design/` 为准**；实现细节以代码为准。
-> 状态：维护中 ｜ 最后更新：2026-12-25（0.8.0）｜ 来源：仓库代码 / 运行结果
+> 状态：维护中 ｜ 最后更新：2026-12-26（0.9.0）｜ 来源：仓库代码 / 运行结果
 
 ---
 
@@ -73,7 +73,7 @@ cargo test -p <crate>      # 单 crate
 
 ---
 
-## 当前实现（0.8.0）
+## 当前实现（0.9.0）
 
 | 领域 | 模块 | 说明 |
 |---|---|---|
@@ -86,7 +86,7 @@ cargo test -p <crate>      # 单 crate
 | 前端 | `web/` | Svelte 5 + SvelteKit 3 SPA，中英双语（key 一致性由 `scripts/i18n-key-check.mjs` 校验） |
 | MCP | `rg-mcp` | Tools + Resources，stdio 与 streamable HTTP |
 
-跨仓项目使用稳定对象 ID，并按当前权限过滤条目与计数。发布列表以 `effective_latest_id` 标识实际默认版本，`is_latest` 仅表示显式指定。
+跨仓项目支持个人与组织范围，使用稳定对象 ID，按当前权限过滤条目与计数。CI 支持组织与环境级配置，构建来源验证独立于发布者签名。发布列表以 `effective_latest_id` 标识实际默认版本，`is_latest` 仅表示显式指定。
 
 细节见 [ARCHITECTURE.md](ARCHITECTURE.md) 与 `docs/design/`。
 
