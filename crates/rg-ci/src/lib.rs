@@ -373,6 +373,16 @@ async fn create_and_start_pipeline(
     .await?;
 
     let pipeline_id = pipeline.id;
+    if let Some(workflow) = recorded_workflow {
+        let source = serde_json::json!({"kind": "initial", "selected_workflow": workflow});
+        rg_db::ops::pipeline_ops::set_pipeline_attempt_metadata(
+            &creation,
+            pipeline_id,
+            "[]",
+            &source.to_string(),
+        )
+        .await?;
+    }
     let attribution = recorded_workflow.or(detected_workflow.as_deref());
     if let Some(workflow_id) = attribution {
         rg_db::ops::pipeline_ops::set_pipeline_workflow_id(&creation, pipeline_id, workflow_id)

@@ -1567,6 +1567,7 @@ fn build_routes(
         )
         .route("/ci/oidc/jwks", get(api::ci_oidc::jwks))
         .route("/ci/oidc/token", get(api::ci_oidc::token))
+        .route("/ci/provenance/artifacts", post(api::build_provenance::upload))
         .route(
             "/repos/{owner}/{name}/actions/retention",
             get(api::ci_retention::get_policy).put(api::ci_retention::update_policy),
@@ -2015,6 +2016,18 @@ fn build_routes(
             get(api::releases::get_tag_source),
         )
         // Release Assets
+        .route(
+            "/repos/{owner}/{name}/build-provenance",
+            get(api::build_provenance::capability),
+        )
+        .route(
+            "/repos/{owner}/{name}/artifacts/{artifact_id}/provenance",
+            get(api::build_provenance::get_artifact),
+        )
+        .route(
+            "/repos/{owner}/{name}/releases/assets/{asset_id}/provenance",
+            get(api::build_provenance::get_asset).put(api::build_provenance::bind_asset),
+        )
         .route(
             "/repos/{owner}/{name}/releases/{release_id}/assets",
             get(api::releases::list_assets).post(api::releases::upload_asset).put(api::releases::replace_asset),

@@ -398,14 +398,20 @@ async fn parse_artifact_upload(
     })
 }
 
-fn artifact_key(job_id: i64, name: &str) -> Result<rg_core::blob_storage::BlobKey, String> {
+pub(crate) fn artifact_key(
+    job_id: i64,
+    name: &str,
+) -> Result<rg_core::blob_storage::BlobKey, String> {
     let job_id = job_id.to_string();
     let object = format!("{}-{name}", Uuid::new_v4());
     rg_core::blob_storage::BlobKey::from_segments(["artifacts", "jobs", &job_id, &object])
         .map_err(|error| error.to_string())
 }
 
-async fn read_artifact_bytes(state: &AppState, storage_path: &str) -> Result<Vec<u8>, AppError> {
+pub(crate) async fn read_artifact_bytes(
+    state: &AppState,
+    storage_path: &str,
+) -> Result<Vec<u8>, AppError> {
     match rg_core::blob_storage::BlobKey::new(storage_path) {
         Ok(key) => state.blob_storage.get(&key).await.map_err(|error| {
             if matches!(error, rg_core::blob_storage::BlobStorageError::NotFound(_)) {
@@ -457,7 +463,7 @@ fn artifact_root(state: &AppState) -> PathBuf {
     state.repo_root.join("_artifacts")
 }
 
-fn artifact_name_from_headers(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn artifact_name_from_headers(headers: &HeaderMap) -> Option<String> {
     if let Some(name) = headers
         .get("x-artifact-name")
         .and_then(|v| v.to_str().ok())
@@ -481,7 +487,7 @@ fn parse_filename_from_disposition(value: &str) -> Option<String> {
     })
 }
 
-fn sanitize_artifact_name(name: &str) -> String {
+pub(crate) fn sanitize_artifact_name(name: &str) -> String {
     let sanitized: String = name
         .chars()
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))

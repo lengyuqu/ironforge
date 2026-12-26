@@ -521,6 +521,11 @@ pub struct PaginatedRepoResponse {
         crate::api::runners::get_runner_admin,
         crate::api::runners::delete_runner_admin,
         // Artifacts
+        crate::api::build_provenance::capability,
+        crate::api::build_provenance::upload,
+        crate::api::build_provenance::get_artifact,
+        crate::api::build_provenance::get_asset,
+        crate::api::build_provenance::bind_asset,
         crate::api::artifacts::upload_artifact,
         crate::api::artifacts::list_pipeline_artifacts,
         crate::api::artifacts::get_artifact,

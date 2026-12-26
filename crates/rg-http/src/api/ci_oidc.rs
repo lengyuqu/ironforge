@@ -26,7 +26,7 @@ fn issuer(state: &AppState, headers: &HeaderMap) -> Result<String, AppError> {
         })?;
     Ok(format!("http://{host}/api/v1/ci/oidc"))
 }
-fn bearer(headers: &HeaderMap) -> Option<&str> {
+pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
     headers
         .get(header::AUTHORIZATION)?
         .to_str()
@@ -122,6 +122,25 @@ pub async fn token(
         Ok(value) => value,
         Err(error) => return error.into_response(),
     };
+    let (issuer, attempt) = if query.audience == rg_core::auth::ci_oidc::ARTIFACT_UPLOAD_AUDIENCE {
+        let Some(instance) = super::build_provenance::instance(&state) else {
+            return AppError::forbidden("artifact identity requires a configured instance URL")
+                .into_response();
+        };
+        let selected = rg_db::ops::pipeline_ops::selected_workflow_attempt(&pipeline)
+            .map(|(attempt, _)| attempt);
+        if job.status != "running"
+            || pipeline.status != "running"
+            || selected.is_none()
+            || claims.attempt != selected
+            || claims.exp <= chrono::Utc::now().timestamp()
+        {
+            return AppError::forbidden("CI job has no live provenance execution").into_response();
+        }
+        (format!("{instance}/api/v1/ci/oidc"), selected)
+    } else {
+        (issuer, None)
+    };
     let (value, expires_at) = match rg_core::auth::ci_oidc::issue(
         &state.jwt_secret,
         &issuer,
@@ -131,6 +150,7 @@ pub async fn token(
         job.id,
         &pipeline.ref_name,
         &pipeline.commit_sha,
+        attempt,
     ) {
         Ok(value) => value,
         Err(error) => return AppError::internal(error).into_response(),

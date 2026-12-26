@@ -10,6 +10,7 @@ pub mod audit;
 pub mod auth;
 pub mod boards;
 pub mod branch_protection;
+pub mod build_provenance;
 pub mod ci;
 pub mod ci_attempts;
 pub mod ci_caches;
