@@ -68,22 +68,21 @@ async fn historical_ownership_and_project_conflicts_survive_upgrade() {
         .await
         .unwrap();
     }
-    let proj = project_ops::create_project(
-        &db,
-        project::ActiveModel {
-            owner_id: Set(u.id),
-            name: Set("legacy".into()),
-            state: Set("closed".into()),
-            version: Set(1),
-            created_at: Set(now),
-            updated_at: Set(now),
-            ..Default::default()
-        },
-    )
+    let project_id = project::Entity::insert(project::ActiveModel {
+        owner_id: Set(u.id),
+        name: Set("legacy".into()),
+        state: Set("closed".into()),
+        version: Set(1),
+        created_at: Set(now),
+        updated_at: Set(now),
+        ..Default::default()
+    })
+    .exec(&db)
     .await
-    .unwrap();
+    .unwrap()
+    .last_insert_id;
     let link = |repo, kind: &str, note: &str| project_item::ActiveModel {
-        project_id: Set(proj.id),
+        project_id: Set(project_id),
         source_repo_id: Set(repo),
         object_id: Set(moved.id),
         object_type: Set(kind.into()),
@@ -125,7 +124,7 @@ async fn historical_ownership_and_project_conflicts_survive_upgrade() {
     );
     assert_eq!(issue_ops::next_number(&db, a).await.unwrap(), 8);
     assert_eq!(issue_ops::next_number(&db, b).await.unwrap(), 10);
-    let items = project_ops::list_items_by_project(&db, proj.id)
+    let items = project_ops::list_items_by_project(&db, project_id)
         .await
         .unwrap();
     assert_eq!(items.len(), 2);

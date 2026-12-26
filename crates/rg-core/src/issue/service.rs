@@ -2,7 +2,7 @@
 
 use crate::error::{CoreContext, CoreError, CoreResult};
 use chrono::Utc;
-use sea_orm::{DatabaseConnection, EntityTrait, Set};
+use sea_orm::{DatabaseConnection, DatabaseTransaction, EntityTrait, Set};
 
 use rg_db::entities::issue::{self, Model as Issue};
 use rg_db::entities::issue_comment::{self, Model as Comment};
@@ -31,52 +31,19 @@ pub async fn create_issue(
     }
 
     let txn = super::relations::begin_graph_write(db, repo_id).await?;
-    let number = issue_ops::next_number(&txn, repo_id).await?;
     let labels_json = labels
         .as_ref()
-        .map(|l| serde_json::to_string(l).unwrap_or_else(|_| "[]".into()));
-
-    let model = issue::ActiveModel {
-        id: sea_orm::NotSet,
-        repo_id: Set(repo_id),
-        number: Set(number),
-        title: Set(title),
-        body: Set(body),
-        state: Set("open".to_string()),
-        author_id: Set(author_id),
-        assignee_id: Set(None),
-        milestone_id: Set(milestone_id),
-        labels: Set(labels_json),
-        created_at: Set(Utc::now()),
-        updated_at: Set(Utc::now()),
-        closed_at: Set(None),
-        deleted_at: Set(None),
-        is_pinned: Set(false),
-        is_locked: Set(false),
-        original_repo_id: Set(None),
-        original_number: Set(None),
-    };
-
-    // FTS sync is handled by database triggers created in the migration chain.
-    let issue = issue_ops::insert_claimed(&txn, model).await?;
-
-    // Trigger issue.opened webhook. The event is written on the **same**
-    // transaction as the issue (#15, step 1), so the two commit or roll back
-    // together: no committed issue without its event. The payload is exactly
-    // what `trigger_issue_opened` published before, only written earlier.
-    let payload = serde_json::json!({
-        "event": "issue.opened",
-        "issue": {
-            "id": issue.id,
-            "repo_id": issue.repo_id,
-            "number": issue.number,
-            "title": issue.title,
-            "state": issue.state,
-            "author_id": issue.author_id,
-        },
-    });
-    crate::webhook::service::record_event_in_txn(&txn, repo_id, "issue.opened", &payload).await?;
-
+        .map(|names| serde_json::json!(names).to_string());
+    let (issue, payload) = insert_open_issue(
+        &txn,
+        repo_id,
+        author_id,
+        title,
+        body,
+        labels_json,
+        milestone_id,
+    )
+    .await?;
     txn.commit().await.context("db: commit transaction")?;
 
     // Delivery stays outside the transaction: a receiver must never be woken by
@@ -103,6 +70,62 @@ pub async fn create_issue(
     }
 
     Ok(issue)
+}
+
+/// Insert a numbered issue and its opened event while the caller holds the repository lock.
+pub(crate) async fn insert_open_issue(
+    txn: &DatabaseTransaction,
+    repo_id: i64,
+    author_id: i64,
+    title: String,
+    body: Option<String>,
+    labels_json: Option<String>,
+    milestone_id: Option<i64>,
+) -> CoreResult<(Issue, serde_json::Value)> {
+    let number = issue_ops::next_number(txn, repo_id).await?;
+
+    let model = issue::ActiveModel {
+        id: sea_orm::NotSet,
+        repo_id: Set(repo_id),
+        number: Set(number),
+        title: Set(title),
+        body: Set(body),
+        state: Set("open".to_string()),
+        author_id: Set(author_id),
+        assignee_id: Set(None),
+        milestone_id: Set(milestone_id),
+        labels: Set(labels_json),
+        created_at: Set(Utc::now()),
+        updated_at: Set(Utc::now()),
+        closed_at: Set(None),
+        deleted_at: Set(None),
+        is_pinned: Set(false),
+        is_locked: Set(false),
+        original_repo_id: Set(None),
+        original_number: Set(None),
+    };
+
+    // FTS sync is handled by database triggers created in the migration chain.
+    let issue = issue_ops::insert_claimed(txn, model).await?;
+
+    // Trigger issue.opened webhook. The event is written on the **same**
+    // transaction as the issue (#15, step 1), so the two commit or roll back
+    // together: no committed issue without its event. The payload is exactly
+    // what `trigger_issue_opened` published before, only written earlier.
+    let payload = serde_json::json!({
+        "event": "issue.opened",
+        "issue": {
+            "id": issue.id,
+            "repo_id": issue.repo_id,
+            "number": issue.number,
+            "title": issue.title,
+            "state": issue.state,
+            "author_id": issue.author_id,
+        },
+    });
+    crate::webhook::service::record_event_in_txn(txn, repo_id, "issue.opened", &payload).await?;
+
+    Ok((issue, payload))
 }
 
 /// List issues for a repo, optionally filtered by state.

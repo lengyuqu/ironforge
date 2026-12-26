@@ -295,6 +295,32 @@ async fn write_grant<C: ConnectionTrait>(
     Ok(result)
 }
 
+/// Evaluate source access in a project transaction without using the permission cache.
+pub(crate) async fn project_repo_access<C: ConnectionTrait>(
+    db: &C,
+    repo: &rg_db::entities::repository::Model,
+    actor_id: i64,
+    write: bool,
+) -> CoreResult<bool> {
+    if write && repo.archived {
+        return Ok(false);
+    }
+    let owner = match crate::agent::owner_cap(db, actor_id).await? {
+        crate::agent::OwnerCap::None => None,
+        crate::agent::OwnerCap::Owner(id) => Some(id),
+        crate::agent::OwnerCap::Denied => return Ok(false),
+    };
+    for user in std::iter::once(actor_id).chain(owner) {
+        if repo.is_private && !read_grant(db, repo, Some(user)).await? {
+            return Ok(false);
+        }
+        if write && !write_grant(db, repo, Some(user)).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 /// Recheck access after acquiring repository and object locks. Never use or
 /// populate the process cache with a transaction snapshot. The caller needs
 /// read access even when the discussion is unlocked or the actor is its author.

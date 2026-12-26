@@ -750,6 +750,49 @@ fn build_routes(
         .route("/users/me/work-items", get(api::dashboard::work_items))
         .route("/users/me/milestones", get(api::dashboard::my_milestones))
         .route("/users/me/repositories", get(api::dashboard::my_repositories))
+        .route(
+            "/projects/capabilities/organization",
+            get(api::project_organizations::capabilities),
+        )
+        .route("/projects/{id}/roles", get(api::project_organizations::list_roles))
+        .route(
+            "/projects/{id}/roles/{member}",
+            put(api::project_organizations::put_role).delete(api::project_organizations::delete_role),
+        )
+        .route(
+            "/projects/links/{kind}/{object_id}",
+            get(api::project_organizations::object_links),
+        )
+        .route(
+            "/projects/{id}/fields",
+            get(api::project_planning::list_fields).post(api::project_planning::create_field),
+        )
+        .route(
+            "/projects/{id}/fields/{key}",
+            patch(api::project_planning::edit_field).delete(api::project_planning::remove_field),
+        )
+        .route(
+            "/projects/{id}/iterations",
+            get(api::project_planning::list_iterations).post(api::project_planning::create_iteration),
+        )
+        .route(
+            "/projects/{id}/iterations/{iteration_id}",
+            patch(api::project_planning::edit_iteration).delete(api::project_planning::remove_iteration),
+        )
+        .route(
+            "/projects/{id}/items/{item_id}/planning",
+            patch(api::project_planning::update_planning),
+        )
+        .route(
+            "/projects/{id}/drafts",
+            get(api::project_drafts::list_drafts).post(api::project_drafts::create_draft),
+        )
+        .route(
+            "/projects/{id}/drafts/{draft_id}",
+            get(api::project_drafts::get_draft).patch(api::project_drafts::update_draft),
+        )
+        .route("/projects/{id}/drafts/{draft_id}/convert", post(api::project_drafts::convert_draft))
+        .route("/projects/copy", post(api::project_drafts::copy_structure))
         // Personal cross-repository projects
         .route(
             "/projects",
