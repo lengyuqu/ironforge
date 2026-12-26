@@ -16,6 +16,7 @@
 //! the item, its title and its contribution to every count.
 
 use sea_orm::{ConnectionTrait, DatabaseBackend, QuerySelect};
+use serde::Serialize;
 use std::collections::HashMap;
 
 use chrono::Utc;
@@ -25,9 +26,10 @@ use rg_db::entities::{issue, pull_request};
 use rg_db::ops::{issue_ops, org_ops, project_ops, pull_request_ops, repo_ops, user_ops};
 use sea_orm::{
     ActiveValue::Set, ColumnTrait, DatabaseConnection, DatabaseTransaction, EntityTrait,
-    QueryFilter, TransactionTrait,
+    QueryFilter,
 };
 
+use super::access::{self, Actor, Role};
 use super::{
     ItemFilter, ItemPage, ProjectError, ProjectResult, RepoRef, StatusCounts, VisibleItem,
     OBJECT_TYPES, PROJECT_CLOSED, PROJECT_OPEN, STATUSES,
@@ -91,7 +93,7 @@ pub fn parse_project_state_filter(value: Option<&str>) -> ProjectResult<Option<&
     }
 }
 
-fn validate_name(name: &str) -> ProjectResult<String> {
+pub(super) fn validate_name(name: &str) -> ProjectResult<String> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(ProjectError::InvalidInput(
@@ -106,7 +108,7 @@ fn validate_name(name: &str) -> ProjectResult<String> {
     Ok(trimmed.to_string())
 }
 
-fn validate_description(description: Option<&str>) -> ProjectResult<Option<String>> {
+pub(super) fn validate_description(description: Option<&str>) -> ProjectResult<Option<String>> {
     match description {
         None => Ok(None),
         Some(text) if text.trim().is_empty() => Ok(None),
@@ -121,7 +123,7 @@ fn validate_description(description: Option<&str>) -> ProjectResult<Option<Strin
     }
 }
 
-fn validate_note(note: Option<&str>) -> ProjectResult<Option<String>> {
+pub(super) fn validate_note(note: Option<&str>) -> ProjectResult<Option<String>> {
     match note {
         None => Ok(None),
         Some(text) => {
@@ -135,38 +137,27 @@ fn validate_note(note: Option<&str>) -> ProjectResult<Option<String>> {
     }
 }
 
-// The preliminary read may be stale after resolving the source and checking
-// visibility. Serialize the final state check and item write with close/reopen.
-async fn begin_item_write(
+// Check access once before waiting, then authorize against the locked project.
+pub(super) async fn begin_item_write(
     db: &DatabaseConnection,
-    project: &Project,
-) -> ProjectResult<DatabaseTransaction> {
-    let tx = db.begin().await?;
-    let current = project_ops::lock_project_for_item_write(&tx, project.id)
-        .await?
-        .filter(|row| row.owner_id == project.owner_id)
-        .ok_or_else(|| ProjectError::NotFound("project not found".into()))?;
-    if current.state != PROJECT_OPEN {
+    actor: Actor<'_>,
+    project_id: i64,
+) -> ProjectResult<(DatabaseTransaction, Project)> {
+    access::get(db, actor, project_id, Role::Editor).await?;
+    let tx = access::begin(db).await?;
+    let row = access::lock(&tx, actor, project_id, Role::Editor).await?;
+    require_open(&row)?;
+    Ok((tx, row))
+}
+
+pub(super) fn require_open(row: &Project) -> ProjectResult<()> {
+    if row.state != PROJECT_OPEN {
         return Err(ProjectError::ProjectClosed);
     }
-    Ok(tx)
+    Ok(())
 }
 
-async fn require_owned_project(
-    db: &DatabaseConnection,
-    actor_id: i64,
-    project_id: i64,
-) -> ProjectResult<Project> {
-    let project = project_ops::find_project_by_id(db, project_id)
-        .await?
-        .ok_or_else(|| ProjectError::NotFound("project not found".into()))?;
-    if project.owner_id != actor_id {
-        return Err(ProjectError::Forbidden("project access denied".into()));
-    }
-    Ok(project)
-}
-
-fn token_allows_repo(allow: Option<&[String]>, owner: &str, name: &str) -> bool {
+pub(super) fn token_allows_repo(allow: Option<&[String]>, owner: &str, name: &str) -> bool {
     match allow {
         None => true,
         Some(list) => crate::auth::pat_scope::repo_in_allowlist(owner, name, list),
@@ -175,12 +166,16 @@ fn token_allows_repo(allow: Option<&[String]>, owner: &str, name: &str) -> bool 
 
 /// Current `owner/name` of a repository, or `None` when its namespace row is
 /// gone.
-async fn repo_ref(
-    db: &DatabaseConnection,
+pub(super) async fn repo_ref<C: ConnectionTrait>(
+    db: &C,
     repo: &rg_db::entities::repository::Model,
 ) -> Option<RepoRef> {
     let owner = if let Some(org_id) = repo.org_id {
-        org_ops::get_org(db, org_id).await.ok()??.name
+        let org = org_ops::get_org(db, org_id).await.ok()??;
+        if org.deleted_at.is_some() {
+            return None;
+        }
+        org.name
     } else {
         user_ops::find_by_id(db, repo.owner_id)
             .await
@@ -197,10 +192,9 @@ async fn repo_ref(
 /// Resolve a source repository to its current path if `actor_id` may read it
 /// right now (and the token's repository allow-list, when present, includes
 /// that current path).
-async fn visible_repo(
-    db: &DatabaseConnection,
-    actor_id: i64,
-    allow: Option<&[String]>,
+async fn visible_repo<C: ConnectionTrait>(
+    db: &C,
+    actor: Actor<'_>,
     repo_id: i64,
 ) -> ProjectResult<Option<RepoRef>> {
     let Some(repo) = repo_ops::find_by_id(db, repo_id).await? else {
@@ -209,10 +203,10 @@ async fn visible_repo(
     let Some(reference) = repo_ref(db, &repo).await else {
         return Ok(None);
     };
-    if !token_allows_repo(allow, &reference.owner, &reference.name) {
+    if !token_allows_repo(actor.allow_repos, &reference.owner, &reference.name) {
         return Ok(None);
     }
-    if !crate::repo::service::can_read_repo(db, &repo, Some(actor_id)).await? {
+    if !crate::repo::service::project_repo_access(db, &repo, actor.id, false).await? {
         return Ok(None);
     }
     Ok(Some(reference))
@@ -222,8 +216,7 @@ async fn visible_repo(
 /// repository is visible and whose object still exists in that repository.
 async fn collect_visible_items(
     db: &DatabaseConnection,
-    actor_id: i64,
-    allow: Option<&[String]>,
+    actor: Actor<'_>,
     project_id: i64,
 ) -> ProjectResult<Vec<VisibleItem>> {
     let items = project_ops::list_items_by_project(db, project_id).await?;
@@ -234,7 +227,7 @@ async fn collect_visible_items(
     let mut repos: HashMap<i64, Option<RepoRef>> = HashMap::new();
     for item in &items {
         if let std::collections::hash_map::Entry::Vacant(slot) = repos.entry(item.source_repo_id) {
-            let resolved = visible_repo(db, actor_id, allow, item.source_repo_id).await?;
+            let resolved = visible_repo(db, actor, item.source_repo_id).await?;
             slot.insert(resolved);
         }
     }
@@ -333,15 +326,29 @@ fn count_statuses(items: &[VisibleItem]) -> StatusCounts {
 
 pub async fn create_project(
     db: &DatabaseConnection,
-    owner_id: i64,
+    actor: Actor<'_>,
+    name: &str,
+    description: Option<&str>,
+) -> ProjectResult<Project> {
+    let tx = access::begin(db).await?;
+    let project = create_in_transaction(&tx, actor, name, description).await?;
+    tx.commit().await?;
+    Ok(project)
+}
+
+pub(super) async fn create_in_transaction(
+    tx: &DatabaseTransaction,
+    actor: Actor<'_>,
     name: &str,
     description: Option<&str>,
 ) -> ProjectResult<Project> {
     let name = validate_name(name)?;
     let description = validate_description(description)?;
+    let owner_id = access::authorize_create(tx, actor).await?;
     let now = Utc::now();
     let model = ProjectAM {
         owner_id: Set(owner_id),
+        organization_id: Set(actor.organization_id),
         name: Set(name),
         description: Set(description),
         state: Set(PROJECT_OPEN.to_string()),
@@ -350,27 +357,37 @@ pub async fn create_project(
         updated_at: Set(now),
         ..Default::default()
     };
-    Ok(project_ops::create_project(db, model).await?)
+    Ok(project_ops::create_project(tx, model).await?)
 }
 
 pub async fn get_project(
     db: &DatabaseConnection,
-    actor_id: i64,
+    actor: Actor<'_>,
     project_id: i64,
 ) -> ProjectResult<Project> {
-    require_owned_project(db, actor_id, project_id).await
+    access::get(db, actor, project_id, Role::Viewer).await
 }
 
 /// List the acting account's projects, newest first, with pagination applied
 /// after the owner filter.
 pub async fn list_projects(
     db: &DatabaseConnection,
-    actor_id: i64,
+    actor: Actor<'_>,
     state: Option<&str>,
     offset: u64,
     limit: u64,
 ) -> ProjectResult<(Vec<Project>, u64)> {
-    let all = project_ops::list_projects_by_owner(db, actor_id, state).await?;
+    if let Some(id) = actor.organization_id {
+        access::effective_org(db, id, actor).await?;
+    }
+    let candidates =
+        project_ops::list_projects_by_owner(db, actor.id, actor.organization_id, state).await?;
+    let mut all = Vec::new();
+    for project in candidates {
+        if access::role_for(db, actor, &project).await?.is_some() {
+            all.push(project);
+        }
+    }
     let total = all.len() as u64;
     let start = offset.min(total) as usize;
     let end = start.saturating_add(limit as usize).min(all.len());
@@ -381,13 +398,13 @@ pub async fn list_projects(
 /// check. Returns `VersionConflict { current_version }` when stale.
 pub async fn update_project(
     db: &DatabaseConnection,
-    actor_id: i64,
+    actor: Actor<'_>,
     project_id: i64,
     name: Option<&str>,
     description: Option<Option<&str>>,
     expected_version: i64,
 ) -> ProjectResult<Project> {
-    let _ = require_owned_project(db, actor_id, project_id).await?;
+    access::get(db, actor, project_id, Role::Manager).await?;
     if name.is_none() && description.is_none() {
         return Err(ProjectError::InvalidInput(
             "specify a new name or description".into(),
@@ -398,8 +415,11 @@ pub async fn update_project(
         Some(value) => Some(validate_description(value)?),
         None => None,
     };
-    match project_ops::update_project_if_version(
-        db,
+    let tx = access::begin(db).await?;
+    let current = access::lock(&tx, actor, project_id, Role::Manager).await?;
+    access::check_version(expected_version, current.version)?;
+    let updated = project_ops::update_project_if_version(
+        &tx,
         project_id,
         expected_version,
         name,
@@ -408,24 +428,26 @@ pub async fn update_project(
         Utc::now(),
     )
     .await?
-    {
-        Some(project) => Ok(project),
-        None => version_conflict_project(db, project_id).await,
-    }
+    .ok_or_else(|| ProjectError::NotFound("project not found".into()))?;
+    tx.commit().await?;
+    Ok(updated)
 }
 
 /// Close (`close = true`) or reopen a project under an optimistic version check.
 pub async fn set_project_state(
     db: &DatabaseConnection,
-    actor_id: i64,
+    actor: Actor<'_>,
     project_id: i64,
     close: bool,
     expected_version: i64,
 ) -> ProjectResult<Project> {
-    let _ = require_owned_project(db, actor_id, project_id).await?;
+    access::get(db, actor, project_id, Role::Manager).await?;
     let state = if close { PROJECT_CLOSED } else { PROJECT_OPEN };
-    match project_ops::update_project_if_version(
-        db,
+    let tx = access::begin(db).await?;
+    let current = access::lock(&tx, actor, project_id, Role::Manager).await?;
+    access::check_version(expected_version, current.version)?;
+    let updated = project_ops::update_project_if_version(
+        &tx,
         project_id,
         expected_version,
         None,
@@ -434,29 +456,19 @@ pub async fn set_project_state(
         Utc::now(),
     )
     .await?
-    {
-        Some(project) => Ok(project),
-        None => version_conflict_project(db, project_id).await,
-    }
-}
-
-async fn version_conflict_project<T>(db: &DatabaseConnection, project_id: i64) -> ProjectResult<T> {
-    match project_ops::find_project_by_id(db, project_id).await? {
-        Some(current) => Err(ProjectError::VersionConflict {
-            current_version: current.version,
-        }),
-        None => Err(ProjectError::NotFound("project not found".into())),
-    }
+    .ok_or_else(|| ProjectError::NotFound("project not found".into()))?;
+    tx.commit().await?;
+    Ok(updated)
 }
 
 /// Visible item count and per-status counts for a project.
 pub async fn project_stats(
     db: &DatabaseConnection,
-    actor_id: i64,
-    allow: Option<&[String]>,
+    actor: Actor<'_>,
     project_id: i64,
 ) -> ProjectResult<(u64, StatusCounts)> {
-    let visible = collect_visible_items(db, actor_id, allow, project_id).await?;
+    access::get(db, actor, project_id, Role::Viewer).await?;
+    let visible = collect_visible_items(db, actor, project_id).await?;
     let counts = count_statuses(&visible);
     Ok((counts.total(), counts))
 }
@@ -467,15 +479,14 @@ pub async fn project_stats(
 /// statistics — all computed after source visibility filtering.
 pub async fn list_items(
     db: &DatabaseConnection,
-    actor_id: i64,
-    allow: Option<&[String]>,
+    actor: Actor<'_>,
     project_id: i64,
     filter: &ItemFilter,
     offset: u64,
     limit: u64,
 ) -> ProjectResult<ItemPage> {
-    let _ = require_owned_project(db, actor_id, project_id).await?;
-    let visible = collect_visible_items(db, actor_id, allow, project_id).await?;
+    access::get(db, actor, project_id, Role::Viewer).await?;
+    let visible = collect_visible_items(db, actor, project_id).await?;
     let legacy_counts = count_statuses(&visible);
     let basic: Vec<VisibleItem> = visible
         .into_iter()
@@ -502,7 +513,7 @@ pub async fn list_items(
         || filter.archived.is_some();
     let assignee = match filter.assignee.as_deref() {
         None => None,
-        Some("@me") => Some(actor_id),
+        Some("@me") => Some(actor.id),
         Some(name) => match user_ops::find_by_username(db, name)
             .await
             .map_err(ProjectError::Internal)?
@@ -552,13 +563,12 @@ pub async fn list_items(
 
 pub async fn get_item(
     db: &DatabaseConnection,
-    actor_id: i64,
-    allow: Option<&[String]>,
+    actor: Actor<'_>,
     project_id: i64,
     item_id: i64,
 ) -> ProjectResult<VisibleItem> {
-    let _ = require_owned_project(db, actor_id, project_id).await?;
-    let visible = collect_visible_items(db, actor_id, allow, project_id).await?;
+    access::get(db, actor, project_id, Role::Viewer).await?;
+    let visible = collect_visible_items(db, actor, project_id).await?;
     visible
         .into_iter()
         .find(|entry| entry.item.id == item_id)
@@ -571,8 +581,7 @@ pub async fn get_item(
 #[allow(clippy::too_many_arguments)]
 pub async fn add_item(
     db: &DatabaseConnection,
-    actor_id: i64,
-    allow: Option<&[String]>,
+    actor: Actor<'_>,
     project_id: i64,
     repo_owner: &str,
     repo_name: &str,
@@ -582,10 +591,8 @@ pub async fn add_item(
     status: Option<&str>,
     note: Option<&str>,
 ) -> ProjectResult<VisibleItem> {
-    let project = require_owned_project(db, actor_id, project_id).await?;
-    if project.state == PROJECT_CLOSED {
-        return Err(ProjectError::ProjectClosed);
-    }
+    let project = access::get(db, actor, project_id, Role::Editor).await?;
+    require_open(&project)?;
     let object_type = normalize_object_type(object_type).ok_or_else(|| {
         ProjectError::InvalidInput(format!(
             "invalid item type '{object_type}'; expected one of: {}",
@@ -612,18 +619,11 @@ pub async fn add_item(
         .await
         .map_err(|error| ProjectError::Internal(anyhow::anyhow!(error)))?
         .ok_or_else(|| ProjectError::NotFound("repository not found".into()))?;
-    if !token_allows_repo(allow, repo_owner, repo_name)
-        || !crate::repo::service::can_read_repo(db, &repo, Some(actor_id)).await?
-    {
+    if visible_repo(db, actor, repo.id).await?.is_none() {
         return Err(ProjectError::Forbidden("access denied".into()));
     }
-    let reference = RepoRef {
-        id: repo.id,
-        owner: repo_owner.to_string(),
-        name: repo_name.to_string(),
-    };
 
-    let (object_id, object_number, object_title, object_state) = match object_type.as_str() {
+    let object_id = match object_type.as_str() {
         "issue" => {
             let issue = issue_ops::find_by_repo_and_number(db, repo.id, number)
                 .await
@@ -634,7 +634,7 @@ pub async fn add_item(
                         "issue #{number} not found in {repo_owner}/{repo_name}"
                     ))
                 })?;
-            (issue.id, issue.number, issue.title, issue.state)
+            issue.id
         }
         "pr" => {
             let pull = pull_request_ops::find_by_repo_and_number(db, repo.id, number)
@@ -644,7 +644,7 @@ pub async fn add_item(
                         "pull request #{number} not found in {repo_owner}/{repo_name}"
                     ))
                 })?;
-            (pull.id, pull.number, pull.title, pull.state)
+            pull.id
         }
         _ => unreachable!("object type was validated"),
     };
@@ -664,28 +664,44 @@ pub async fn add_item(
         note: Set(note.clone()),
         archived: Set(false),
         version: Set(1),
-        created_by: Set(actor_id),
+        created_by: Set(actor.id),
         created_at: Set(now),
         updated_at: Set(now),
         ..Default::default()
     };
-    let tx = begin_item_write(db, &project).await?;
-    if object_type == "issue" {
-        // A transfer can commit between the initial lookup and this write.
-        // Lock its row until commit, or use the writer lock already held on SQLite.
-        let mut query = issue::Entity::find_by_id(object_id)
-            .filter(issue::Column::RepoId.eq(repo.id))
-            .filter(issue::Column::Number.eq(number))
-            .filter(issue::Column::DeletedAt.is_null());
-        if tx.get_database_backend() != DatabaseBackend::Sqlite {
-            query = query.lock_shared();
+    let (tx, project) = begin_item_write(db, actor, project.id).await?;
+    let (object_number, object_title, object_state) = match object_type.as_str() {
+        "issue" => {
+            let mut query = issue::Entity::find_by_id(object_id)
+                .filter(issue::Column::RepoId.eq(repo.id))
+                .filter(issue::Column::Number.eq(number))
+                .filter(issue::Column::DeletedAt.is_null());
+            if tx.get_database_backend() != DatabaseBackend::Sqlite {
+                query = query.lock_shared();
+            }
+            let row = query
+                .one(&tx)
+                .await?
+                .ok_or_else(|| ProjectError::NotFound("issue moved or no longer visible".into()))?;
+            (row.number, row.title, row.state)
         }
-        if query.one(&tx).await?.is_none() {
-            return Err(ProjectError::NotFound(
-                "issue moved or no longer visible".into(),
-            ));
+        "pr" => {
+            let mut query = pull_request::Entity::find_by_id(object_id)
+                .filter(pull_request::Column::RepoId.eq(repo.id))
+                .filter(pull_request::Column::Number.eq(number));
+            if tx.get_database_backend() != DatabaseBackend::Sqlite {
+                query = query.lock_shared();
+            }
+            let row = query.one(&tx).await?.ok_or_else(item_not_found)?;
+            (row.number, row.title, row.state)
         }
-    }
+        _ => unreachable!("object type was validated"),
+    };
+    access::current_token(&tx, actor).await?;
+    access::require(&tx, actor, &project, Role::Editor).await?;
+    let reference = visible_repo(&tx, actor, repo.id)
+        .await?
+        .ok_or_else(|| ProjectError::Forbidden("access denied".into()))?;
     let item = match project_ops::create_item(&tx, model).await {
         Ok(item) => item,
         Err(error) => {
@@ -716,8 +732,7 @@ pub async fn add_item(
 #[allow(clippy::too_many_arguments)]
 pub async fn update_item(
     db: &DatabaseConnection,
-    actor_id: i64,
-    allow: Option<&[String]>,
+    actor: Actor<'_>,
     project_id: i64,
     item_id: i64,
     status: Option<&str>,
@@ -725,10 +740,8 @@ pub async fn update_item(
     archived: Option<bool>,
     expected_version: i64,
 ) -> ProjectResult<VisibleItem> {
-    let project = require_owned_project(db, actor_id, project_id).await?;
-    if project.state == PROJECT_CLOSED {
-        return Err(ProjectError::ProjectClosed);
-    }
+    let project = access::get(db, actor, project_id, Role::Editor).await?;
+    require_open(&project)?;
     if status.is_none() && note.is_none() && archived.is_none() {
         return Err(ProjectError::InvalidInput(
             "specify status, note or archived".into(),
@@ -748,13 +761,8 @@ pub async fn update_item(
         None => None,
     };
 
-    // The item must belong to the project and its source must be visible now.
-    let visible = collect_visible_items(db, actor_id, allow, project_id).await?;
-    if !visible.iter().any(|entry| entry.item.id == item_id) {
-        return Err(ProjectError::NotFound("project item not found".into()));
-    }
-
-    let tx = begin_item_write(db, &project).await?;
+    let (tx, current) = begin_item_write(db, actor, project.id).await?;
+    let entry = visible_item_for_write(&tx, actor, &current, item_id).await?;
     match project_ops::update_item_if_version(
         &tx,
         item_id,
@@ -768,10 +776,6 @@ pub async fn update_item(
     {
         Some(updated) => {
             tx.commit().await?;
-            let entry = visible
-                .into_iter()
-                .find(|entry| entry.item.id == item_id)
-                .expect("item was visible above");
             Ok(VisibleItem {
                 item: updated,
                 ..entry
@@ -791,21 +795,15 @@ pub async fn update_item(
 /// Remove an item under an optimistic version check.
 pub async fn remove_item(
     db: &DatabaseConnection,
-    actor_id: i64,
-    allow: Option<&[String]>,
+    actor: Actor<'_>,
     project_id: i64,
     item_id: i64,
     expected_version: i64,
 ) -> ProjectResult<()> {
-    let project = require_owned_project(db, actor_id, project_id).await?;
-    if project.state == PROJECT_CLOSED {
-        return Err(ProjectError::ProjectClosed);
-    }
-    let visible = collect_visible_items(db, actor_id, allow, project_id).await?;
-    if !visible.iter().any(|entry| entry.item.id == item_id) {
-        return Err(ProjectError::NotFound("project item not found".into()));
-    }
-    let tx = begin_item_write(db, &project).await?;
+    let project = access::get(db, actor, project_id, Role::Editor).await?;
+    require_open(&project)?;
+    let (tx, current) = begin_item_write(db, actor, project.id).await?;
+    visible_item_for_write(&tx, actor, &current, item_id).await?;
     let removed = project_ops::delete_item_if_version(&tx, item_id, expected_version).await?;
     if removed > 0 {
         tx.commit().await?;
@@ -819,6 +817,125 @@ pub async fn remove_item(
     }
 }
 
+fn item_not_found() -> ProjectError {
+    ProjectError::NotFound("project item not found".into())
+}
+
+pub(super) async fn visible_item_for_write(
+    tx: &DatabaseTransaction,
+    actor: Actor<'_>,
+    project: &Project,
+    item_id: i64,
+) -> ProjectResult<VisibleItem> {
+    let candidate = project_ops::find_item_by_id(tx, item_id)
+        .await?
+        .filter(|item| item.project_id == project.id)
+        .ok_or_else(item_not_found)?;
+    let (object_number, object_title, object_state, source_repo_id) =
+        match candidate.object_type.as_str() {
+            "issue" => {
+                let mut query = issue::Entity::find_by_id(candidate.object_id)
+                    .filter(issue::Column::DeletedAt.is_null());
+                if tx.get_database_backend() != DatabaseBackend::Sqlite {
+                    query = query.lock_shared();
+                }
+                let row = query.one(tx).await?.ok_or_else(item_not_found)?;
+                (row.number, row.title, row.state, row.repo_id)
+            }
+            "pr" => {
+                let mut query = pull_request::Entity::find_by_id(candidate.object_id);
+                if tx.get_database_backend() != DatabaseBackend::Sqlite {
+                    query = query.lock_shared();
+                }
+                let row = query.one(tx).await?.ok_or_else(item_not_found)?;
+                (row.number, row.title, row.state, row.repo_id)
+            }
+            _ => return Err(item_not_found()),
+        };
+    let item = project_ops::find_item_by_id(tx, item_id)
+        .await?
+        .filter(|item| item.project_id == project.id && item.source_repo_id == source_repo_id)
+        .ok_or_else(item_not_found)?;
+    access::current_token(tx, actor).await?;
+    access::require(tx, actor, project, Role::Editor).await?;
+    let repo = visible_repo(tx, actor, source_repo_id)
+        .await?
+        .ok_or_else(item_not_found)?;
+    Ok(VisibleItem {
+        item,
+        repo,
+        object_number,
+        object_title,
+        object_state,
+    })
+}
+
+#[derive(Debug, Serialize)]
+pub struct ObjectLink {
+    pub project_id: i64,
+    pub project_name: String,
+    pub project_state: String,
+    pub item_id: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<i64>,
+}
+
+pub async fn object_links(
+    db: &DatabaseConnection,
+    actor: Actor<'_>,
+    kind: &str,
+    object_id: i64,
+) -> ProjectResult<Vec<ObjectLink>> {
+    use rg_db::entities::project_item;
+    let current_repo = match kind {
+        "issue" => issue_ops::find_by_id(db, object_id)
+            .await?
+            .filter(|row| row.deleted_at.is_none())
+            .map(|row| row.repo_id),
+        "pr" => pull_request_ops::find_by_id(db, object_id)
+            .await?
+            .map(|row| row.repo_id),
+        _ => {
+            return Err(ProjectError::InvalidInput(
+                "link source must be issue or pr".into(),
+            ))
+        }
+    };
+    let Some(repo_id) = current_repo else {
+        return Ok(Vec::new());
+    };
+    if visible_repo(db, actor, repo_id).await?.is_none() {
+        return Ok(Vec::new());
+    }
+    let items = project_item::Entity::find()
+        .filter(project_item::Column::ObjectType.eq(kind))
+        .filter(project_item::Column::ObjectId.eq(object_id))
+        .filter(project_item::Column::SourceRepoId.eq(repo_id))
+        .all(db)
+        .await?;
+    let mut links = Vec::new();
+    for item in items {
+        let Some(project) = project_ops::find_project_by_id(db, item.project_id).await? else {
+            continue;
+        };
+        let scoped = Actor {
+            organization_id: project.organization_id,
+            ..actor
+        };
+        if access::role_for(db, scoped, &project).await?.is_some() {
+            links.push(ObjectLink {
+                project_id: project.id,
+                project_name: project.name,
+                project_state: project.state,
+                item_id: item.id,
+                organization_id: project.organization_id,
+            });
+        }
+    }
+    links.sort_by_key(|link| std::cmp::Reverse(link.project_id));
+    Ok(links)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -827,7 +944,7 @@ mod tests {
     #[tokio::test]
     async fn an_item_write_that_observed_open_before_close_rechecks_under_lock() {
         let db = Database::connect("sqlite::memory:").await.unwrap();
-        db.execute_unprepared("CREATE TABLE projects (id INTEGER PRIMARY KEY, owner_id INTEGER, name TEXT, description TEXT, state TEXT, version INTEGER, created_at TEXT, updated_at TEXT)").await.unwrap();
+        db.execute_unprepared("CREATE TABLE projects (id INTEGER PRIMARY KEY, owner_id INTEGER, organization_id INTEGER, name TEXT, description TEXT, state TEXT, version INTEGER, created_at TEXT, updated_at TEXT)").await.unwrap();
         let now = Utc::now();
         let stale = project_ops::create_project(
             &db,
@@ -847,16 +964,23 @@ mod tests {
         db.execute_unprepared("UPDATE projects SET state='closed', version=2 WHERE id=1")
             .await
             .unwrap();
+        let actor = Actor {
+            id: 7,
+            organization_id: None,
+            token_id: None,
+            allow_repos: None,
+        };
         assert!(matches!(
-            begin_item_write(&db, &stale).await,
+            begin_item_write(&db, actor, stale.id).await,
             Err(ProjectError::ProjectClosed)
         ));
         db.execute_unprepared("UPDATE projects SET state='open', version=3 WHERE id=1")
             .await
             .unwrap();
-        begin_item_write(&db, &stale)
+        begin_item_write(&db, actor, stale.id)
             .await
             .unwrap()
+            .0
             .commit()
             .await
             .unwrap();

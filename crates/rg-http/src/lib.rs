@@ -750,6 +750,19 @@ fn build_routes(
         .route("/users/me/work-items", get(api::dashboard::work_items))
         .route("/users/me/milestones", get(api::dashboard::my_milestones))
         .route("/users/me/repositories", get(api::dashboard::my_repositories))
+        .route(
+            "/projects/capabilities/organization",
+            get(api::project_organizations::capabilities),
+        )
+        .route("/projects/{id}/roles", get(api::project_organizations::list_roles))
+        .route(
+            "/projects/{id}/roles/{member}",
+            put(api::project_organizations::put_role).delete(api::project_organizations::delete_role),
+        )
+        .route(
+            "/projects/links/{kind}/{object_id}",
+            get(api::project_organizations::object_links),
+        )
         // Personal cross-repository projects
         .route(
             "/projects",

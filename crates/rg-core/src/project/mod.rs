@@ -1,10 +1,11 @@
-//! Personal cross-repository projects.
+//! Cross-repository projects.
 //!
 //! A project is owned by one account and holds items that point at issues and
 //! pull requests in any repository on the instance. See
 //! `docs/design/projects.md` for the model, authorization boundary and the
 //! visibility rules; [`service`] implements them.
 
+pub mod access;
 mod filters;
 pub mod service;
 

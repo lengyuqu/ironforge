@@ -1,6 +1,6 @@
-//! Personal cross-repository project REST API.
+//! Cross-repository project REST API.
 //!
-//! Projects are personal and private to their owner (`/api/v1/projects`):
+//! Projects belong to a personal or organization namespace (`/api/v1/projects`):
 //!
 //!   POST   /projects                       — create project
 //!   GET    /projects                       — list own projects (paginated)
@@ -26,6 +26,7 @@ use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
 use axum::Json;
 use chrono::{DateTime, Utc};
+use rg_core::project::access::{self, Actor, Role};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -36,6 +37,11 @@ use crate::AppState;
 
 // ── Request DTOs ─────────────────────────────────────────────────────────
 
+#[derive(Debug, Default, Deserialize)]
+pub struct OrganizationScopeQuery {
+    pub organization_id: Option<i64>,
+}
+
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct CreateProjectRequest {
     pub name: String,
@@ -43,7 +49,9 @@ pub struct CreateProjectRequest {
     pub description: Option<String>,
 }
 
-fn deserialize_nullable_string<'de, D>(deserializer: D) -> Result<Option<Option<String>>, D::Error>
+pub(super) fn deserialize_nullable_string<'de, D>(
+    deserializer: D,
+) -> Result<Option<Option<String>>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -106,6 +114,7 @@ pub struct UpdateProjectItemRequest {
 
 #[derive(Debug, Deserialize)]
 pub struct ListProjectsQuery {
+    pub organization_id: Option<i64>,
     /// `open`, `closed` or `all` (default)
     #[serde(default)]
     pub state: Option<String>,
@@ -115,6 +124,7 @@ pub struct ListProjectsQuery {
 
 #[derive(Debug, Deserialize)]
 pub struct ListProjectItemsQuery {
+    pub organization_id: Option<i64>,
     /// `todo`, `in_progress` or `done`
     #[serde(default)]
     pub status: Option<String>,
@@ -138,6 +148,7 @@ pub struct ListProjectItemsQuery {
 
 #[derive(Debug, Default, Deserialize)]
 pub struct RemoveProjectItemQuery {
+    pub organization_id: Option<i64>,
     #[serde(default)]
     pub expected_version: Option<i64>,
 }
@@ -155,6 +166,12 @@ pub struct StatusCountsDto {
 pub struct ProjectResponse {
     pub id: i64,
     pub owner_id: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub organization_id: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_role: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_edit_items: Option<bool>,
     pub name: String,
     pub description: Option<String>,
     /// `open` or `closed`
@@ -218,8 +235,9 @@ pub struct ProjectItemsResponse {
 
 // ── Helpers ──────────────────────────────────────────────────────────────
 
-struct Caller {
+pub(super) struct Caller {
     actor_id: i64,
+    token_id: Option<i64>,
     /// Repository allow-list of the personal access token, if limited.
     allow_repos: Option<Vec<String>>,
 }
@@ -227,7 +245,18 @@ struct Caller {
 /// Authenticate the request and recover the PAT's repository allow-list (a
 /// login session or an unrestricted token has none). The allow-list is
 /// re-checked per item against the repository's current path.
-async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppError> {
+impl Caller {
+    pub(super) fn actor(&self, organization_id: Option<i64>) -> Actor<'_> {
+        Actor {
+            id: self.actor_id,
+            organization_id,
+            token_id: self.token_id,
+            allow_repos: self.allow_repos.as_deref(),
+        }
+    }
+}
+
+pub(super) async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppError> {
     let claims = extract_claims(headers, &state.jwt_secret)
         .ok_or_else(|| AppError::unauthorized("authentication required"))?;
     let actor_id: i64 = claims
@@ -237,6 +266,7 @@ async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppErro
     let Some(token_id) = claims.tid else {
         return Ok(Caller {
             actor_id,
+            token_id: None,
             allow_repos: None,
         });
     };
@@ -252,6 +282,7 @@ async fn caller(state: &AppState, headers: &HeaderMap) -> Result<Caller, AppErro
     }
     Ok(Caller {
         actor_id,
+        token_id: Some(token_id),
         allow_repos: token
             .repo_allowlist
             .as_deref()
@@ -271,14 +302,22 @@ fn counts_dto(counts: rg_core::project::StatusCounts) -> StatusCountsDto {
     }
 }
 
-fn project_response(
+pub(super) fn project_response(
     project: rg_db::entities::project::Model,
     item_count: u64,
     counts: rg_core::project::StatusCounts,
+    role: Option<Role>,
 ) -> ProjectResponse {
     ProjectResponse {
         id: project.id,
         owner_id: project.owner_id,
+        organization_id: project.organization_id,
+        project_role: project
+            .organization_id
+            .and(role.map(|role| role.as_str().into())),
+        can_edit_items: project
+            .organization_id
+            .and(role.map(|role| role >= Role::Editor)),
         name: project.name,
         description: project.description,
         state: project.state,
@@ -293,7 +332,20 @@ fn project_response(
     }
 }
 
-fn item_response(entry: rg_core::project::VisibleItem) -> ProjectItemResponse {
+async fn project_with_stats(
+    state: &AppState,
+    actor: Actor<'_>,
+    project: rg_db::entities::project::Model,
+) -> Result<ProjectResponse, AppError> {
+    let (count, counts) =
+        rg_core::project::service::project_stats(&state.db, actor, project.id).await?;
+    let role = access::role_for(&state.db, actor, &project)
+        .await?
+        .ok_or_else(|| AppError::forbidden("project access denied"))?;
+    Ok(project_response(project, count, counts, Some(role)))
+}
+
+pub(super) fn item_response(entry: rg_core::project::VisibleItem) -> ProjectItemResponse {
     ProjectItemResponse {
         id: entry.item.id,
         project_id: entry.item.project_id,
@@ -315,7 +367,7 @@ fn item_response(entry: rg_core::project::VisibleItem) -> ProjectItemResponse {
     }
 }
 
-fn split_repo(repo: &str) -> Result<(String, String), AppError> {
+pub(super) fn split_repo(repo: &str) -> Result<(String, String), AppError> {
     let Some((owner, name)) = repo.split_once('/') else {
         return Err(AppError::bad_request(
             "repo must be formatted as owner/name".to_string(),
@@ -335,6 +387,7 @@ fn split_repo(repo: &str) -> Result<(String, String), AppError> {
     post,
     path = "/projects",
     tag = "Projects",
+    params(("organization_id" = Option<i64>, Query, description = "Organization namespace")),
     request_body = CreateProjectRequest,
     responses(
         (status = 201, description = "Created", body = ProjectResponse),
@@ -345,19 +398,25 @@ fn split_repo(repo: &str) -> Result<(String, String), AppError> {
 pub async fn create_project(
     State(state): State<AppState>,
     headers: HeaderMap,
+    Query(query): Query<OrganizationScopeQuery>,
     Json(body): Json<CreateProjectRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
     let project = rg_core::project::service::create_project(
         &state.db,
-        caller.actor_id,
+        caller.actor(query.organization_id),
         &body.name,
         body.description.as_deref(),
     )
     .await?;
     Ok((
         StatusCode::CREATED,
-        Json(project_response(project, 0, Default::default())),
+        Json(project_response(
+            project,
+            0,
+            Default::default(),
+            Some(Role::Manager),
+        )),
     ))
 }
 
@@ -366,6 +425,7 @@ pub async fn create_project(
     path = "/projects",
     tag = "Projects",
     params(
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("state" = Option<String>, Query, description = "open (default all), closed or all"),
         ("page" = Option<u64>, Query, description = "Page number (1-based, default 1)"),
         ("per_page" = Option<u64>, Query, description = "Items per page (default 20, max 100)"),
@@ -387,7 +447,7 @@ pub async fn list_projects(
         rg_core::project::service::parse_project_state_filter(query.state.as_deref())?;
     let (projects, total) = rg_core::project::service::list_projects(
         &state.db,
-        caller.actor_id,
+        caller.actor(query.organization_id),
         state_filter,
         (pagination.page - 1).saturating_mul(pagination.per_page),
         pagination.per_page,
@@ -395,14 +455,7 @@ pub async fn list_projects(
     .await?;
     let mut data = Vec::with_capacity(projects.len());
     for project in projects {
-        let (item_count, counts) = rg_core::project::service::project_stats(
-            &state.db,
-            caller.actor_id,
-            caller.allow_repos.as_deref(),
-            project.id,
-        )
-        .await?;
-        data.push(project_response(project, item_count, counts));
+        data.push(project_with_stats(&state, caller.actor(query.organization_id), project).await?);
     }
     Ok(Json(ProjectListResponse {
         data,
@@ -414,7 +467,8 @@ pub async fn list_projects(
     get,
     path = "/projects/{id}",
     tag = "Projects",
-    params(("id" = i64, Path, description = "Project id")),
+    params(("id" = i64, Path, description = "Project id"),
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace")),
     responses(
         (status = 200, description = "Project with visible totals", body = ProjectResponse),
         (status = 401, description = "Unauthorized", body = crate::error::ErrorResponse),
@@ -426,25 +480,26 @@ pub async fn get_project(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(project_id): Path<i64>,
+    Query(query): Query<OrganizationScopeQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
-    let project =
-        rg_core::project::service::get_project(&state.db, caller.actor_id, project_id).await?;
-    let (item_count, counts) = rg_core::project::service::project_stats(
+    let project = rg_core::project::service::get_project(
         &state.db,
-        caller.actor_id,
-        caller.allow_repos.as_deref(),
+        caller.actor(query.organization_id),
         project_id,
     )
     .await?;
-    Ok(Json(project_response(project, item_count, counts)))
+    Ok(Json(
+        project_with_stats(&state, caller.actor(query.organization_id), project).await?,
+    ))
 }
 
 #[utoipa::path(
     patch,
     path = "/projects/{id}",
     tag = "Projects",
-    params(("id" = i64, Path, description = "Project id")),
+    params(("id" = i64, Path, description = "Project id"),
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace")),
     request_body = UpdateProjectRequest,
     responses(
         (status = 200, description = "Updated", body = ProjectResponse),
@@ -459,33 +514,30 @@ pub async fn update_project(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(project_id): Path<i64>,
+    Query(query): Query<OrganizationScopeQuery>,
     Json(body): Json<UpdateProjectRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
     let project = rg_core::project::service::update_project(
         &state.db,
-        caller.actor_id,
+        caller.actor(query.organization_id),
         project_id,
         body.name.as_deref(),
         body.description.as_ref().map(|value| value.as_deref()),
         body.expected_version,
     )
     .await?;
-    let (item_count, counts) = rg_core::project::service::project_stats(
-        &state.db,
-        caller.actor_id,
-        caller.allow_repos.as_deref(),
-        project_id,
-    )
-    .await?;
-    Ok(Json(project_response(project, item_count, counts)))
+    Ok(Json(
+        project_with_stats(&state, caller.actor(query.organization_id), project).await?,
+    ))
 }
 
 #[utoipa::path(
     post,
     path = "/projects/{id}/close",
     tag = "Projects",
-    params(("id" = i64, Path, description = "Project id")),
+    params(("id" = i64, Path, description = "Project id"),
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace")),
     request_body = ProjectVersionRequest,
     responses(
         (status = 200, description = "Closed", body = ProjectResponse),
@@ -499,32 +551,29 @@ pub async fn close_project(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(project_id): Path<i64>,
+    Query(query): Query<OrganizationScopeQuery>,
     Json(body): Json<ProjectVersionRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
     let project = rg_core::project::service::set_project_state(
         &state.db,
-        caller.actor_id,
+        caller.actor(query.organization_id),
         project_id,
         true,
         body.expected_version,
     )
     .await?;
-    let (item_count, counts) = rg_core::project::service::project_stats(
-        &state.db,
-        caller.actor_id,
-        caller.allow_repos.as_deref(),
-        project_id,
-    )
-    .await?;
-    Ok(Json(project_response(project, item_count, counts)))
+    Ok(Json(
+        project_with_stats(&state, caller.actor(query.organization_id), project).await?,
+    ))
 }
 
 #[utoipa::path(
     post,
     path = "/projects/{id}/reopen",
     tag = "Projects",
-    params(("id" = i64, Path, description = "Project id")),
+    params(("id" = i64, Path, description = "Project id"),
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace")),
     request_body = ProjectVersionRequest,
     responses(
         (status = 200, description = "Reopened", body = ProjectResponse),
@@ -538,25 +587,21 @@ pub async fn reopen_project(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(project_id): Path<i64>,
+    Query(query): Query<OrganizationScopeQuery>,
     Json(body): Json<ProjectVersionRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
     let project = rg_core::project::service::set_project_state(
         &state.db,
-        caller.actor_id,
+        caller.actor(query.organization_id),
         project_id,
         false,
         body.expected_version,
     )
     .await?;
-    let (item_count, counts) = rg_core::project::service::project_stats(
-        &state.db,
-        caller.actor_id,
-        caller.allow_repos.as_deref(),
-        project_id,
-    )
-    .await?;
-    Ok(Json(project_response(project, item_count, counts)))
+    Ok(Json(
+        project_with_stats(&state, caller.actor(query.organization_id), project).await?,
+    ))
 }
 
 // ── Item handlers ────────────────────────────────────────────────────────
@@ -566,6 +611,7 @@ pub async fn reopen_project(
     path = "/projects/{id}/items",
     tag = "Projects",
     params(
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("id" = i64, Path, description = "Project id"),
         ("status" = Option<String>, Query, description = "todo, in_progress or done"),
         ("type" = Option<String>, Query, description = "issue or pr"),
@@ -631,8 +677,7 @@ pub async fn list_project_items(
     };
     let page = rg_core::project::service::list_items(
         &state.db,
-        caller.actor_id,
-        caller.allow_repos.as_deref(),
+        caller.actor(query.organization_id),
         project_id,
         &filter,
         (pagination.page - 1).saturating_mul(pagination.per_page),
@@ -651,7 +696,8 @@ pub async fn list_project_items(
     post,
     path = "/projects/{id}/items",
     tag = "Projects",
-    params(("id" = i64, Path, description = "Project id")),
+    params(("id" = i64, Path, description = "Project id"),
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace")),
     request_body = AddProjectItemRequest,
     responses(
         (status = 201, description = "Added", body = ProjectItemResponse),
@@ -666,14 +712,14 @@ pub async fn add_project_item(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path(project_id): Path<i64>,
+    Query(query): Query<OrganizationScopeQuery>,
     Json(body): Json<AddProjectItemRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
     let (owner, name) = split_repo(&body.repo)?;
     let entry = rg_core::project::service::add_item(
         &state.db,
-        caller.actor_id,
-        caller.allow_repos.as_deref(),
+        caller.actor(query.organization_id),
         project_id,
         &owner,
         &name,
@@ -692,6 +738,7 @@ pub async fn add_project_item(
     path = "/projects/{id}/items/{item_id}",
     tag = "Projects",
     params(
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("id" = i64, Path, description = "Project id"),
         ("item_id" = i64, Path, description = "Project item id"),
     ),
@@ -706,12 +753,12 @@ pub async fn get_project_item(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((project_id, item_id)): Path<(i64, i64)>,
+    Query(query): Query<OrganizationScopeQuery>,
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
     let entry = rg_core::project::service::get_item(
         &state.db,
-        caller.actor_id,
-        caller.allow_repos.as_deref(),
+        caller.actor(query.organization_id),
         project_id,
         item_id,
     )
@@ -724,6 +771,7 @@ pub async fn get_project_item(
     path = "/projects/{id}/items/{item_id}",
     tag = "Projects",
     params(
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("id" = i64, Path, description = "Project id"),
         ("item_id" = i64, Path, description = "Project item id"),
     ),
@@ -741,13 +789,13 @@ pub async fn update_project_item(
     State(state): State<AppState>,
     headers: HeaderMap,
     Path((project_id, item_id)): Path<(i64, i64)>,
+    Query(query): Query<OrganizationScopeQuery>,
     Json(body): Json<UpdateProjectItemRequest>,
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
     let entry = rg_core::project::service::update_item(
         &state.db,
-        caller.actor_id,
-        caller.allow_repos.as_deref(),
+        caller.actor(query.organization_id),
         project_id,
         item_id,
         body.status.as_deref(),
@@ -764,6 +812,7 @@ pub async fn update_project_item(
     path = "/projects/{id}/items/{item_id}",
     tag = "Projects",
     params(
+        ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("id" = i64, Path, description = "Project id"),
         ("item_id" = i64, Path, description = "Project item id"),
         ("expected_version" = i64, Query, description = "Version last read for this item"),
@@ -789,8 +838,7 @@ pub async fn remove_project_item(
         .ok_or_else(|| AppError::bad_request("expected_version is required".to_string()))?;
     rg_core::project::service::remove_item(
         &state.db,
-        caller.actor_id,
-        caller.allow_repos.as_deref(),
+        caller.actor(query.organization_id),
         project_id,
         item_id,
         expected_version,

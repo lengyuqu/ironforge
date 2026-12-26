@@ -216,6 +216,10 @@ pub const ROUTES: &[RouteMeta] = &[
     // A repository-limited token is admitted to the family by the PAT
     // middleware and the handler filters every item by the token's allow-list.
     repo("/projects").open(),
+    repo("/projects/capabilities/organization").open(),
+    repo("/projects/{id}/roles").open(),
+    repo("/projects/{id}/roles/{member}").open(),
+    repo("/projects/links/{kind}/{object_id}").open(),
     repo("/projects/{id}").open(),
     repo("/projects/{id}/close").open(),
     repo("/projects/{id}/reopen").open(),

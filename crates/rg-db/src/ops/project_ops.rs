@@ -24,14 +24,20 @@ pub async fn find_project_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<O
         .context("db: find project")
 }
 
-/// List one owner's projects, newest first. `state` optionally filters to
+/// List projects in one organization or personal namespace, newest first. `state` optionally filters to
 /// `open` or `closed`.
 pub async fn list_projects_by_owner(
     db: &DatabaseConnection,
     owner_id: i64,
+    organization_id: Option<i64>,
     state: Option<&str>,
 ) -> Result<Vec<Project>> {
-    let mut query = ProjectEntity::find().filter(project::Column::OwnerId.eq(owner_id));
+    let mut query = match organization_id {
+        Some(id) => ProjectEntity::find().filter(project::Column::OrganizationId.eq(id)),
+        None => ProjectEntity::find()
+            .filter(project::Column::OrganizationId.is_null())
+            .filter(project::Column::OwnerId.eq(owner_id)),
+    };
     if let Some(state) = state {
         query = query.filter(project::Column::State.eq(state));
     }
@@ -45,8 +51,8 @@ pub async fn list_projects_by_owner(
 /// Update a project only when its version still equals `expected_version`.
 /// Returns the updated row, or `None` when the conditional update matched
 /// nothing (missing row or stale version — the caller distinguishes).
-pub async fn update_project_if_version(
-    db: &DatabaseConnection,
+pub async fn update_project_if_version<C: ConnectionTrait>(
+    db: &C,
     id: i64,
     expected_version: i64,
     name: Option<String>,
@@ -115,8 +121,8 @@ pub async fn find_item_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Opti
 
 /// All items of a project, newest first. The service filters this set by
 /// current source-object visibility before counting or paginating it.
-pub async fn list_items_by_project(
-    db: &DatabaseConnection,
+pub async fn list_items_by_project<C: ConnectionTrait>(
+    db: &C,
     project_id: i64,
 ) -> Result<Vec<ProjectItem>> {
     ItemEntity::find()

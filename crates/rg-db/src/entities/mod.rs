@@ -92,6 +92,7 @@ pub mod pr_review;
 pub mod pr_reviewer_request;
 pub mod project;
 pub mod project_item;
+pub mod project_member_role;
 pub mod protected_branch;
 pub mod protected_tag;
 pub mod pull_discussion_lock;
