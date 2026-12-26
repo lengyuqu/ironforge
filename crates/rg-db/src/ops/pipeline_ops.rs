@@ -238,6 +238,28 @@ pub async fn set_pipeline_attempt_metadata<C: ConnectionTrait>(
     Ok(())
 }
 
+/// Provenance only accepts a workflow selected at scheduling time. Full
+/// pipeline retry can rebuild configuration and copy display attribution.
+pub fn selected_workflow_attempt(pipeline: &pipeline::Model) -> Option<(i64, String)> {
+    let current: serde_json::Value =
+        serde_json::from_str(pipeline.attempt_source_json.as_deref()?).ok()?;
+    let history: Vec<serde_json::Value> =
+        serde_json::from_str(pipeline.attempt_history_json.as_deref().unwrap_or("[]")).ok()?;
+    let source = match history.first() {
+        None if current["kind"] == "initial" => &current,
+        Some(initial)
+            if current["kind"] == "job_rerun"
+                && initial["detail"]["pipeline"]["id"] == pipeline.id =>
+        {
+            &initial["source"]
+        }
+        _ => return None,
+    };
+    let selected = source["selected_workflow"].as_str()?;
+    (pipeline.workflow_id.as_deref() == Some(selected) && !selected.is_empty())
+        .then(|| (history.len() as i64 + 1, selected.to_owned()))
+}
+
 /// Delete a pipeline together with its stages, jobs, environment approvals
 /// and artifact rows. The caller removes artifact blobs first. Runs in one
 /// transaction; returns the number of artifact rows removed.

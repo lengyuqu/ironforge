@@ -7,8 +7,8 @@ use sea_orm::*;
 use crate::entities::artifact::{ActiveModel, Column, Entity as ArtifactEntity, Model as Artifact};
 
 /// Create a new artifact record.
-pub async fn create_artifact(
-    db: &DatabaseConnection,
+pub async fn create_artifact<C: ConnectionTrait>(
+    db: &C,
     job_id: i64,
     name: &str,
     file_path: &str,
