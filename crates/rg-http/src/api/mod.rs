@@ -84,6 +84,7 @@ pub mod pull_readiness;
 pub mod pulls;
 pub mod push_mirrors;
 pub mod registry_discovery;
+pub mod release_refs;
 pub mod releases;
 pub mod remote_credentials;
 pub(crate) mod repo_access;

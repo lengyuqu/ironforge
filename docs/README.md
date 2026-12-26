@@ -39,6 +39,7 @@
 | [releasing.md](releasing.md) | 发布流程：版本、文档同步、检查门禁、双端推送 |
 | [p2-auth-refresh.md](p2-auth-refresh.md) | P2 C：凭据元数据自省、组织访问诊断与后续组织授权协议设计 |
 | [p2-org-grants.md](p2-org-grants.md) | P2 C：组织授权、用户同意、收窄与撤销 |
+| [release-ref-changes.md](release-ref-changes.md) | 条件修改发布目标、保护验证与标签清理 |
 | [p2-build-provenance.md](p2-build-provenance.md) | CI 制品来源、Release 关联、签发密钥和恢复 |
 
 ## Agent 接入

@@ -148,6 +148,8 @@ pub struct RepoResponse {
     pub recovery_actor_id: Option<i64>,
     /// The release API accepts explicit latest selection and clearing.
     pub supports_release_latest: Option<bool>,
+    /// Release targets and tag cleanup support guarded reference changes.
+    pub supports_release_ref_changes: Option<bool>,
     /// Old issue URLs remain reserved and project links follow a transfer.
     pub supports_issue_transfer_identity: Option<bool>,
     /// Scoped CI configuration and effective source discovery are available.
@@ -530,6 +532,7 @@ pub async fn get_repo(
             response["recovery_actor_id"] = serde_json::json!(actor);
             response["supports_issue_relation_writes"] = serde_json::json!(true);
             response["supports_release_latest"] = serde_json::json!(true);
+            response["supports_release_ref_changes"] = serde_json::json!(true);
             response["supports_issue_transfer_identity"] = serde_json::json!(true);
             response["supports_ci_scopes"] = serde_json::json!(true);
             response["supports_guarded_branch_delete"] = serde_json::json!(true);

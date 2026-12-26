@@ -3,6 +3,10 @@ use anyhow::{Context, Result};
 use sea_orm::*;
 
 pub async fn list_by_repo(db: &DatabaseConnection, repo_id: i64) -> Result<Vec<Model>> {
+    list_by_repo_on(db, repo_id).await
+}
+
+pub async fn list_by_repo_on<C: ConnectionTrait>(db: &C, repo_id: i64) -> Result<Vec<Model>> {
     Entity::find()
         .filter(protected_tag::Column::RepoId.eq(repo_id))
         .order_by_asc(protected_tag::Column::Pattern)

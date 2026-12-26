@@ -2135,6 +2135,14 @@ fn build_routes(
                 .delete(api::releases::delete_release),
         )
         .route(
+            "/repos/{owner}/{name}/releases/{id}/target",
+            get(api::release_refs::preview_target).patch(api::release_refs::edit_target),
+        )
+        .route(
+            "/repos/{owner}/{name}/releases/{id}/cleanup-tag",
+            get(api::release_refs::preview_cleanup).post(api::release_refs::delete_and_cleanup),
+        )
+        .route(
             "/repos/{owner}/{name}/releases/{id}/pipelines",
             get(api::ci::list_release_pipelines),
         )
