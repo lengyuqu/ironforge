@@ -11,8 +11,8 @@ impl MigrationName for Migration {
 }
 
 #[derive(DeriveIden)]
-#[sea_orm(iden = "repository_git_size_observations")]
 enum Observations {
+    #[sea_orm(iden = "repository_git_size_observations")]
     Table,
     RepoId,
     DefaultBranch,
@@ -22,8 +22,8 @@ enum Observations {
 }
 
 #[derive(DeriveIden)]
-#[sea_orm(iden = "repositories")]
 enum Repositories {
+    #[sea_orm(iden = "repositories")]
     Table,
     Id,
 }
