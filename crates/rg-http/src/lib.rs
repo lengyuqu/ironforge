@@ -1911,6 +1911,15 @@ fn build_routes(
             get(api::repos::get_combined_status),
         )
         // Organizations
+        .route("/org-grants/capabilities", get(api::org_grants::capabilities))
+        .route("/orgs/{name}/grants", get(api::org_grants::list))
+        .route("/orgs/{name}/grants/requests", post(api::org_grants::start))
+        .route("/orgs/{name}/grants/requests/{request_id}", get(api::org_grants::get_request))
+        .route("/orgs/{name}/grants/requests/{request_id}/decision", post(api::org_grants::decide))
+        .route("/orgs/{name}/grants/{id}", get(api::org_grants::view).patch(api::org_grants::narrow))
+        .route("/orgs/{name}/grants/{id}/revoke", post(api::org_grants::revoke))
+        .route("/orgs/{name}/grants/{id}/sessions", post(api::org_grants::exchange))
+        .route("/orgs/{name}/grants/repositories", get(api::org_grants::repositories))
         .route(
             "/orgs",
             get(api::orgs::list_orgs).post(api::orgs::create_org),
@@ -2785,6 +2794,12 @@ async fn pat_auth_middleware(
     // The token id header is ours alone: drop whatever the client sent, then set
     // it only when this request is made with a personal access token.
     req.headers_mut().remove(api::audit::ACCESS_TOKEN_ID_HEADER);
+    match api::org_grants::authenticate(&state, &mut req).await {
+        Ok(true) => return next.run(req).await,
+        Ok(false) => {}
+        Err(error) => return error.into_response(),
+    }
+
     let required_scope = required_pat_scope(req.method(), req.uri().path());
     match pat_to_bearer_jwt(
         &state,

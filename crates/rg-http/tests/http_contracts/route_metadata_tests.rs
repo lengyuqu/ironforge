@@ -53,6 +53,26 @@ mod legacy {
         if path == "/users/me/credential" {
             return None;
         }
+        // Grant operations authenticate and enforce their ceilings in their
+        // handlers, including when a repository-limited PAT is the caller.
+        // Only the registered shapes have this behavior.
+        let segments: Vec<_> = path.strip_prefix('/').unwrap_or(path).split('/').collect();
+        let safe_segments = segments
+            .iter()
+            .all(|part| !matches!(*part, "" | "." | ".."));
+        if safe_segments
+            && matches!(
+                segments.as_slice(),
+                ["org-grants", "capabilities"]
+                    | ["orgs", _, "grants"]
+                    | ["orgs", _, "grants", _]
+                    | ["orgs", _, "grants", "requests", _]
+                    | ["orgs", _, "grants", "requests", _, "decision"]
+                    | ["orgs", _, "grants", _, "revoke" | "sessions"]
+            )
+        {
+            return None;
+        }
         if path.starts_with("/admin") || path == "/runners/register" {
             return Some("admin");
         }
