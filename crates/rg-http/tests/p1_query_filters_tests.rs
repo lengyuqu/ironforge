@@ -333,6 +333,7 @@ async fn pull_comments_locks_and_close_dates_use_their_own_stored_facts() {
     }
     pull_discussion_lock::ActiveModel {
         pull_request_id: Set(ids[0]),
+        lock_reason: Set(Some("spam".into())),
     }
     .insert(&db)
     .await
