@@ -190,6 +190,7 @@ pub async fn create_release(
     }
 
     let repo_path = state.repo_root.join(format!("{}/{}.git", owner, name));
+    let _ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&repo_path).await;
     use rg_core::release::service::TargetKind;
     let (target, kind) = match body.target_commitish.as_deref() {
         Some(target) => (target, TargetKind::Explicit),

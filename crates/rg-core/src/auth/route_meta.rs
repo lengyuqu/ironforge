@@ -592,6 +592,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/releases/generate-notes").idem(),
     repo("/repos/{owner}/{name}/releases/{id}").idem(),
     repo("/repos/{owner}/{name}/releases/{id}/target").idem(),
+    repo("/repos/{owner}/{name}/releases/{id}/cleanup-tag").idem(),
     repo("/repos/{owner}/{name}/releases/{id}/pipelines"),
     repo("/repos/{owner}/{name}/releases/{id}/archive/{archive}").idem(),
     repo("/repos/{owner}/{name}/git/tags/{tag}"),

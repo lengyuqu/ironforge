@@ -416,6 +416,8 @@ pub struct PaginatedRepoResponse {
         crate::api::releases::delete_release,
         crate::api::release_refs::preview_target,
         crate::api::release_refs::edit_target,
+        crate::api::release_refs::preview_cleanup,
+        crate::api::release_refs::delete_and_cleanup,
         crate::api::releases::list_assets,
         crate::api::releases::upload_asset,
         crate::api::releases::replace_asset,

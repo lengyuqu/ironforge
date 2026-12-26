@@ -22,3 +22,6 @@ mod release_workflow_tests;
 
 #[path = "http_packages/release_assets_tests.rs"]
 mod release_assets_tests;
+
+#[path = "http_packages/release_ref_tests.rs"]
+mod release_ref_tests;
