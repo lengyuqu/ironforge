@@ -143,11 +143,12 @@ pub async fn create_release_with_target(
     // Validation and the duplicate-tag check stay outside the transaction: a
     // conflict is a refusal, not a partially written row, and SQLite has no row
     // locks for the check to gain anything from being inside.
-    let txn = db.begin().await.context("db: begin release transaction")?;
+    let txn = if is_latest {
+        begin_locked_release(db, repo_id).await?
+    } else {
+        db.begin().await.context("db: begin release transaction")?
+    };
     if is_latest {
-        if !rg_db::ops::release_ops::lock_repository(&txn, repo_id).await? {
-            return Err(CoreError::not_found("repository not found"));
-        }
         if rg_db::ops::release_ops::find_by_repo_and_tag(&txn, repo_id, tag_name)
             .await?
             .is_some()
@@ -207,6 +208,15 @@ pub async fn list_releases(
     limit: u64,
 ) -> CoreResult<(Vec<Release>, i64)> {
     Ok(rg_db::ops::release_ops::list_by_repo(db, repo_id, offset, limit).await?)
+}
+
+async fn begin_locked_release(
+    db: &DatabaseConnection,
+    repo_id: i64,
+) -> CoreResult<sea_orm::DatabaseTransaction> {
+    rg_db::ops::release_ops::begin_locked(db, repo_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("repository not found"))
 }
 
 /// The release `id`, as long as it belongs to `repo_id`.
@@ -269,11 +279,8 @@ pub async fn update_release(
         }
     }
 
-    let tx = db.begin().await.context("db: begin release update")?;
+    let tx = begin_locked_release(db, repo_id).await?;
     let result: CoreResult<(Release, bool)> = async {
-        if !rg_db::ops::release_ops::lock_repository(&tx, repo_id).await? {
-            return Err(CoreError::not_found("repository not found"));
-        }
         let existing = release_in_repo(&tx, repo_id, id).await?;
         let effective_draft = is_draft.unwrap_or(existing.is_draft);
         let effective_pre = is_prerelease.unwrap_or(existing.is_prerelease);
