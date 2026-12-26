@@ -671,6 +671,9 @@ pub struct DeleteBranchQuery {
     /// otherwise), so a stale "this is merged" decision cannot discard new work.
     #[serde(default)]
     pub expected_sha: Option<String>,
+    /// Refuse if this path now resolves to a different stable repository ID.
+    #[serde(default)]
+    pub expected_repo_id: Option<i64>,
     /// Run every check and report what would be deleted. `X-Dry-Run: 1` means the same.
     #[serde(default)]
     pub dry_run: Option<bool>,
@@ -683,6 +686,7 @@ pub(crate) fn delete_branch_error(error: rg_core::repo::branch::DeleteBranchErro
         E::InvalidName(message) => AppError::bad_request(message),
         E::NotFound => AppError::not_found("branch not found"),
         E::Archived => AppError::forbidden("repository is archived"),
+        E::RepositoryChanged => AppError::conflict("repository identity changed; resolve it again"),
         E::DefaultBranch => AppError::conflict_because(
             "DEFAULT_BRANCH",
             false,
@@ -697,16 +701,11 @@ pub(crate) fn delete_branch_error(error: rg_core::repo::branch::DeleteBranchErro
             serde_json::json!({ "rule": pattern }),
             "remove or relax the branch protection rule first",
         ),
-        E::OpenPullRequests(prs) => AppError::conflict_because(
+        E::OpenPullRequests(_) => AppError::conflict_because(
             "OPEN_PULL_REQUESTS",
             false,
             "open pull requests still use this branch",
-            serde_json::json!({
-                "pull_requests": prs
-                    .iter()
-                    .map(|(repo_id, number)| serde_json::json!({ "repo_id": repo_id, "number": number }))
-                    .collect::<Vec<_>>(),
-            }),
+            serde_json::json!({}),
             "merge or close those pull requests, then delete the branch",
         ),
         E::RefAdvanced { current, expected } => AppError::conflict_because(
@@ -759,6 +758,12 @@ pub async fn delete_branch(
             Ok(r) => r,
             Err(e) => return e.into_response(),
         };
+    if params
+        .expected_repo_id
+        .is_some_and(|id| id != repo_model.id)
+    {
+        return AppError::conflict("repository identity changed; resolve it again").into_response();
+    }
     // The same branch limit as a file commit: a token limited to some branches
     // may only delete branches inside its limit.
     if let Some(claims) = extract_claims(&headers, &state.jwt_secret) {

@@ -142,6 +142,10 @@ pub struct RepoResponse {
     pub supports_release_latest: Option<bool>,
     /// Old issue URLs remain reserved and project links follow a transfer.
     pub supports_issue_transfer_identity: Option<bool>,
+    /// Branch deletion enforces expected SHA, protection and open PR checks.
+    pub supports_guarded_branch_delete: Option<bool>,
+    /// Branch deletion can be pinned to a stable repository ID.
+    pub supports_branch_delete_repo_id: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deleted_at: Option<chrono::DateTime<chrono::Utc>>,
 }
@@ -499,6 +503,8 @@ pub async fn get_repo(
             response["supports_issue_relation_writes"] = serde_json::json!(true);
             response["supports_release_latest"] = serde_json::json!(true);
             response["supports_issue_transfer_identity"] = serde_json::json!(true);
+            response["supports_guarded_branch_delete"] = serde_json::json!(true);
+            response["supports_branch_delete_repo_id"] = serde_json::json!(true);
             (
                 [(header::CACHE_CONTROL, "private, no-store")],
                 Json(response),
@@ -772,6 +778,9 @@ async fn update_repo_settings_inner(
         .map_err(|e| AppError::bad_request(e.to_string()))?;
     let path = state.repo_root.join(format!("{storage_owner}/{name}.git"));
     let _ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&path).await;
+    // Receive-pack already holds RefUpdateGuard before invoking branch delete.
+    // Take the safety lock in the same order to avoid a lock cycle.
+    let _guard = rg_core::repo::ref_safety::lock_repositories(&[repo.id]).await;
     // A retry is safe here: the lock statement has not changed a value or
     // performed any external action, and a failed transaction is rolled back.
     let txn = {

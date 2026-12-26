@@ -1175,6 +1175,7 @@ pub async fn delete_repo_with_retention(
     let repo = repo_ops::find_by_id(db, repo_id)
         .await?
         .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    let _ref_safety = super::ref_safety::lock_repositories(&[repo_id]).await;
     let namespace = repo_namespace(db, &repo).await?;
     let live = repo_root.join(format!("{namespace}/{}.git", repo.name));
     let tombstone = tombstone_path(repo_root, &namespace, &repo.name, repo.id);
@@ -1654,6 +1655,7 @@ pub async fn archive_repo(
     archived: bool,
 ) -> CoreResult<rg_db::entities::repository::Model> {
     let _lifecycle = lifecycle_lock().lock().await;
+    let _guard = super::ref_safety::lock_repositories(&[repo_id]).await;
     let current = repo_ops::find_by_id(db, repo_id)
         .await?
         .ok_or_else(|| CoreError::not_found("repository not found"))?;
@@ -1754,6 +1756,7 @@ pub async fn rename_repo(
     // Serialize with settings updates and pushes touching the old path; the
     // settings handler re-checks the route identity after taking this guard.
     let _ref_order = rg_git::ref_updates::RefUpdateGuard::acquire(&old_path).await;
+    let _ref_safety = super::ref_safety::lock_repositories(&[repo_id]).await;
 
     let txn = db.begin().await?;
     // Lock the row and re-read inside the transaction. Retry short SQLite
@@ -2103,6 +2106,7 @@ pub async fn transfer_repo(
     let repo = find_repo_by_owner_name(db, owner, repo_name)
         .await?
         .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    let _ref_safety = super::ref_safety::lock_repositories(&[repo.id]).await;
 
     // Who may move the repository out of where it is now.
     //

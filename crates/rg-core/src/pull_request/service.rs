@@ -132,6 +132,9 @@ pub async fn create_pr(
     is_draft: bool,
     milestone_id: Option<i64>,
 ) -> CoreResult<PullRequest> {
+    let guards =
+        crate::repo::ref_safety::lock_repositories(&[repo_id, head_repo_id.unwrap_or(repo_id)])
+            .await;
     let plan = plan_pr(
         db,
         repo_root,
@@ -143,6 +146,11 @@ pub async fn create_pr(
         milestone_id,
     )
     .await?;
+    if plan.head_sha.is_none() || plan.base_sha.is_none() {
+        return Err(CoreError::conflict(
+            "pull request head or base branch is unavailable; restore it and retry",
+        ));
+    }
     let number = plan.number;
     let head_sha = plan.head_sha;
     // The base branch tip when the pull request is opened: the point a replay or
@@ -232,6 +240,7 @@ pub async fn create_pr(
     txn.commit()
         .await
         .context("db: commit PR creation transaction")?;
+    drop(guards);
 
     // Delivery is outside the transaction, and failing to deliver it must not
     // fail the creation that already committed.
@@ -409,6 +418,49 @@ pub async fn update_pr(
     actor_id: i64,
 ) -> CoreResult<PullRequest> {
     let existing = get_pr(db, owner, repo_name, number).await?;
+    let _guards = if state.as_deref() == Some("open") || base_branch.is_some() {
+        crate::repo::ref_safety::lock_repositories(&[
+            existing.repo_id,
+            existing.head_repo_id.unwrap_or(existing.repo_id),
+        ])
+        .await
+    } else {
+        Vec::new()
+    };
+    let existing = get_pr(db, owner, repo_name, number).await?;
+    if state.as_deref() == Some("open") {
+        let root = repo_root
+            .ok_or_else(|| CoreError::conflict("cannot reopen without repository storage"))?;
+        let source =
+            rg_db::ops::repo_ops::find_by_id(db, existing.head_repo_id.unwrap_or(existing.repo_id))
+                .await?
+                .filter(|repo| repo.deleted_at.is_none())
+                .ok_or_else(|| {
+                    CoreError::conflict("pull request head or base branch is unavailable")
+                })?;
+        let target = rg_db::ops::repo_ops::find_by_id(db, existing.repo_id)
+            .await?
+            .filter(|repo| repo.deleted_at.is_none())
+            .ok_or_else(|| {
+                CoreError::conflict("pull request head or base branch is unavailable")
+            })?;
+        let source_namespace = repository_namespace(db, &source).await?;
+        let target_namespace = repository_namespace(db, &target).await?;
+        let source_path = root.join(format!("{source_namespace}/{}.git", source.name));
+        let target_path = root.join(format!("{target_namespace}/{}.git", target.name));
+        let head = existing.head_branch.clone();
+        let base = existing.base_branch.clone();
+        let valid = tokio::task::spawn_blocking(move || {
+            get_ref_sha(&source_path, &head).is_ok() && get_ref_sha(&target_path, &base).is_ok()
+        })
+        .await
+        .map_err(|error| CoreError::internal(format!("branch check task failed: {error}")))?;
+        if !valid {
+            return Err(CoreError::conflict(
+                "pull request head or base branch is unavailable; restore it and retry",
+            ));
+        }
+    }
     if title
         .as_deref()
         .is_some_and(|title| title.trim().is_empty())

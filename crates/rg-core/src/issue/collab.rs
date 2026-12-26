@@ -619,6 +619,11 @@ pub async fn patch_issue(
                 "issue was modified concurrently; reload and retry",
             ));
         }
+        if !was_open && desired.state == "open" {
+            rg_db::entities::issue_close_metadata::Entity::delete_by_id(desired.id)
+                .exec(&txn)
+                .await?;
+        }
         if labels_changed {
             if let Err(error) =
                 issue_label_ops::set_labels_in(&txn, desired.id, &new_label_ids).await

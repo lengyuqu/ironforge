@@ -272,6 +272,7 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/pull_request_template"),
     repo("/repos/{owner}/{name}/issues").open().idem(),
     repo("/repos/{owner}/{name}/issues/{number}").open().idem(),
+    other_repos("/repos/{owner}/{name}/issues/{number}/close").idem(),
     repo("/repos/{owner}/{name}/issues/{number}/relations")
         .open()
         .idem(),
@@ -338,6 +339,8 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/review-requests"),
     repo("/repos/{owner}/{name}/pulls/{number}/pipelines"),
     repo("/repos/{owner}/{name}/pulls/{number}").open().idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/close").idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/lock").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/assets").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/assets/{attachment_id}").idem(),
     repo("/repos/{owner}/{name}/pulls/comments/{comment_id}/assets").idem(),
