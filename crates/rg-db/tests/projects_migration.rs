@@ -247,10 +247,18 @@ async fn projects_migration_round_trip_and_delete_semantics() {
         .unwrap()
         .expect("project persisted across restart");
     assert_eq!(project.name, "migration-project");
-    // Re-running migrations upgrades to the current model and is idempotent.
-    rg_db::run_migrations(&db)
+    // Exercise the schema through the archive marker. Later cache and
+    // retention migrations are intentionally forward-only.
+    let archive_name = "m20261225_130000_project_item_archive";
+    let archive_index = Migrator::migrations()
+        .iter()
+        .position(|migration| migration.name() == archive_name)
+        .expect("archive migration registered");
+    let remaining = archive_index + 1 - applied.len();
+    Migrator::up(&db, Some(remaining as u32))
         .await
-        .expect("idempotent migrate");
+        .expect("upgrade through archive");
+    assert_eq!(applied_names(&db).await.last().unwrap(), archive_name);
     let items = project_ops::list_items_by_project(&db, project.id)
         .await
         .unwrap();
@@ -265,13 +273,7 @@ async fn projects_migration_round_trip_and_delete_semantics() {
             .unwrap();
     assert!(archived.archived);
     assert_eq!(archived.version, 2);
-    let archive_name = "m20261225_130000_project_item_archive";
-    let archive_index = Migrator::migrations()
-        .iter()
-        .position(|migration| migration.name() == archive_name)
-        .expect("archive migration registered");
-    let archive_steps = Migrator::migrations().len() - archive_index;
-    Migrator::down(&db, Some(archive_steps as u32))
+    Migrator::down(&db, Some(1))
         .await
         .expect("roll back archive migration marker");
     assert!(
@@ -282,7 +284,7 @@ async fn projects_migration_round_trip_and_delete_semantics() {
             .archived,
         "rollback must retain archive data"
     );
-    Migrator::up(&db, None)
+    Migrator::up(&db, Some(1))
         .await
         .expect("reapply archive migration");
     let retained = project_ops::find_item_by_id(&db, item_id)
@@ -292,10 +294,12 @@ async fn projects_migration_round_trip_and_delete_semantics() {
     assert!(retained.archived);
     assert_eq!(retained.version, 2);
 
-    // Re-running migrations is a no-op.
-    rg_db::run_migrations(&db)
+    // Replaying the schema operation must preserve the archived item.
+    use sea_orm_migration::{MigrationTrait, SchemaManager};
+    rg_db::migrations::m20261225_130000_project_item_archive::Migration
+        .up(&SchemaManager::new(&db))
         .await
-        .expect("idempotent migrate");
+        .unwrap();
 
     // The unique constraint rejects a duplicate source object.
     let duplicate = project_ops::create_item(
@@ -399,7 +403,7 @@ async fn projects_migration_round_trip_and_delete_semantics() {
 
     // 7. Explicit rollback of the target migration: compute how many rows to
     // roll back from its located index instead of assuming it is the latest.
-    let total = Migrator::migrations().len();
+    let total = applied_names(&db).await.len();
     let steps_to_target = total.saturating_sub(index + 1) + 1;
     Migrator::down(&db, Some(steps_to_target as u32))
         .await
@@ -413,6 +417,9 @@ async fn projects_migration_round_trip_and_delete_semantics() {
     assert!(!has_table(&db, "project_items").await);
     // Reapply after rollback.
     Migrator::up(&db, None).await.expect("reapply migrations");
+    rg_db::run_migrations(&db)
+        .await
+        .expect("idempotent migrate");
     assert!(has_table(&db, "projects").await);
     assert!(has_table(&db, "project_items").await);
 }
