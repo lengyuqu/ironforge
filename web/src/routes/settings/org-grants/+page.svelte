@@ -29,10 +29,29 @@
   let approval = $state<Review | null>(null);
   let busy = $state(false);
   let error = $state('');
+  let refresh = $state(0);
+
+  $effect(() => {
+    if (busy || approval?.state !== 'pending') return;
+    const remaining = Date.parse(approval.review_expires_at) - Date.now();
+    if (!Number.isFinite(remaining)) return;
+    // The server owns the decision. If the local clock is ahead, avoid
+    // repeatedly fetching a still-pending request with a zero delay.
+    const timer = setTimeout(() => { refresh += 1; }, remaining > 0 ? remaining + 50 : 15_000);
+    const onVisible = () => {
+      if (document.visibilityState === 'visible') refresh += 1;
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', onVisible);
+    };
+  });
 
   $effect(() => {
     const selected = path;
     const username = getUser()?.username;
+    void refresh;
     approval = null;
     error = '';
     if (!selected || !username) return;

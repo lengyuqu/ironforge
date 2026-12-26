@@ -7,7 +7,7 @@
 </script>
 
 <script lang="ts">
-  import { createT } from '$lib/i18n';
+  import { createT, locale } from '$lib/i18n';
 
   interface Props {
     organization: string;
@@ -22,6 +22,15 @@
 
   let { organization, subject, client, current, requested, requestExpiresAt, busy = false, onDecide }: Props = $props();
   const t = createT();
+
+  function localTime(value: string) {
+    const date = new Date(value);
+    if (!Number.isFinite(date.getTime())) return value;
+    return date.toLocaleString(locale.value, {
+      year: 'numeric', month: 'short', day: 'numeric',
+      hour: '2-digit', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+    });
+  }
 
   function permissionLabel(permission: GrantReviewBounds['permission']) {
     switch (permission) {
@@ -40,7 +49,7 @@
   <dt>{t('settings.org_grants.client')}</dt>
   <dd>{client}</dd>
   <dt>{t('settings.org_grants.review_deadline')}</dt>
-  <dd><time datetime={requestExpiresAt}>{requestExpiresAt}</time></dd>
+  <dd><time datetime={requestExpiresAt} title={requestExpiresAt}>{localTime(requestExpiresAt)}</time></dd>
 </dl>
 
 {#snippet bounds(scope: GrantReviewBounds)}
@@ -60,7 +69,7 @@
       {/if}
     </dd>
     <dt>{t('settings.org_grants.expires_at')}</dt>
-    <dd><time datetime={scope.expires_at}>{scope.expires_at}</time></dd>
+    <dd><time datetime={scope.expires_at} title={scope.expires_at}>{localTime(scope.expires_at)}</time></dd>
   </dl>
 {/snippet}
 
