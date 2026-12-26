@@ -11,7 +11,7 @@ pub async fn poll_job(
 ) -> Result<Option<PollJobResponse>> {
     let resp = client
         .get(format!(
-            "{}/api/v1/runners/{}/jobs/poll?timeout=30",
+            "{}/api/v1/runners/{}/jobs/poll?timeout=30&debug_v1=true",
             server, runner_id
         ))
         .header("Authorization", format!("Bearer {}", token))
@@ -50,6 +50,9 @@ pub struct PollJobResponse {
     pub steps: Option<Vec<StepPayload>>,
     pub image: Option<String>,
     pub variables: Option<serde_json::Value>,
+    /// Set only on a debug attempt assigned to a capable runner.
+    #[serde(default)]
+    pub debug: bool,
     pub cache_key: Option<String>,
     pub cache_paths: Option<Vec<String>>,
     #[serde(default = "default_job_timeout")]

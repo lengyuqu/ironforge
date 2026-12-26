@@ -76,6 +76,18 @@ impl rg_core::ci::CiTrigger for CiEngine {
         Box::pin(trigger_pipeline(params))
     }
 
+    fn supports_retry_debug(&self) -> bool {
+        true
+    }
+
+    fn trigger_retry<'a>(
+        &'a self,
+        params: TriggerPipelineParams<'a>,
+        retry: rg_core::ci::PipelineRetry<'a>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<i64>> + Send + 'a>> {
+        Box::pin(trigger_pipeline_recorded(params, None, Some(retry)))
+    }
+
     fn resume_pipeline<'a>(
         &'a self,
         params: rg_core::ci::ResumePipelineParams<'a>,
@@ -143,6 +155,14 @@ pub async fn trigger_pipeline_with_workflow(
     params: TriggerPipelineParams<'_>,
     workflow_id: Option<&str>,
 ) -> Result<i64> {
+    trigger_pipeline_recorded(params, workflow_id, None).await
+}
+
+async fn trigger_pipeline_recorded(
+    params: TriggerPipelineParams<'_>,
+    workflow_id: Option<&str>,
+    retry: Option<rg_core::ci::PipelineRetry<'_>>,
+) -> Result<i64> {
     let TriggerPipelineParams {
         db,
         repo_path,
@@ -173,6 +193,7 @@ pub async fn trigger_pipeline_with_workflow(
         external_url,
         None,
         workflow_id,
+        retry,
     )
     .await
 }
@@ -262,6 +283,7 @@ pub async fn dispatch_workflow(params: rg_core::ci::DispatchWorkflowParams<'_>) 
         external_url,
         Some(&selection),
         Some(workflow_id),
+        None,
     )
     .await
 }
@@ -282,6 +304,7 @@ async fn create_and_start_pipeline(
     external_url: Option<&str>,
     selection: Option<&WorkflowSelection>,
     recorded_workflow: Option<&str>,
+    retry: Option<rg_core::ci::PipelineRetry<'_>>,
 ) -> Result<i64> {
     // 1. Read CI config from repo
     //
@@ -373,7 +396,15 @@ async fn create_and_start_pipeline(
     .await?;
 
     let pipeline_id = pipeline.id;
-    if let Some(workflow) = recorded_workflow {
+    if let Some(retry) = retry.as_ref() {
+        rg_db::ops::pipeline_ops::set_pipeline_attempt_metadata(
+            &creation,
+            pipeline_id,
+            retry.attempt_history_json,
+            retry.attempt_source_json,
+        )
+        .await?;
+    } else if let Some(workflow) = recorded_workflow {
         let source = serde_json::json!({"kind": "initial", "selected_workflow": workflow});
         rg_db::ops::pipeline_ops::set_pipeline_attempt_metadata(
             &creation,
@@ -383,7 +414,10 @@ async fn create_and_start_pipeline(
         )
         .await?;
     }
-    let attribution = recorded_workflow.or(detected_workflow.as_deref());
+    let attribution = retry
+        .and_then(|retry| retry.workflow_id)
+        .or(recorded_workflow)
+        .or(detected_workflow.as_deref());
     if let Some(workflow_id) = attribution {
         rg_db::ops::pipeline_ops::set_pipeline_workflow_id(&creation, pipeline_id, workflow_id)
             .await?;

@@ -65,6 +65,7 @@ pub struct PollJobResponse {
     steps: Option<serde_json::Value>,
     image: Option<String>,
     variables: Option<serde_json::Value>,
+    debug: bool,
     cache_key: Option<String>,
     cache_paths: Option<Vec<String>>,
     timeout: i64,
@@ -73,6 +74,9 @@ pub struct PollJobResponse {
 #[derive(Deserialize, IntoParams)]
 pub struct PollJobQuery {
     pub timeout: Option<u64>, // seconds, default 30
+    /// The polling process can execute a diagnostic attempt.
+    #[serde(default)]
+    pub debug_v1: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -269,6 +273,7 @@ pub async fn deregister(
     params(
         ("id" = i64, Path, description = "Runner ID"),
         ("timeout" = Option<u64>, Query, description = "Poll timeout in seconds (default: 30, max: 300)"),
+        ("debug_v1" = Option<bool>, Query, description = "Polling runner can execute diagnostic attempts"),
     ),
     responses(
         (status = 200, description = "Job assigned", body = PollJobResponse),
@@ -293,14 +298,19 @@ pub async fn poll_job(
             };
 
         loop {
-            match rg_db::ops::pipeline_ops::find_pending_job_matching_labels(
+            match rg_db::ops::pipeline_ops::find_pending_runner_job(
                 &state.db,
                 &runner_labels,
+                query.debug_v1,
             )
             .await
             {
-                Ok(Some(job)) => {
-                    match rg_db::ops::pipeline_ops::assign_job(&state.db, job.id, runner_id).await {
+                Ok(Some((job, pipeline))) => {
+                    match rg_db::ops::pipeline_ops::assign_runner_job(
+                        &state.db, job.id, runner_id, &pipeline,
+                    )
+                    .await
+                    {
                         Ok(true) => {}
                         Ok(false) => continue,
                         Err(error) => {
@@ -309,18 +319,22 @@ pub async fn poll_job(
                         }
                     }
 
-                    // Fetch stage to get pipeline_id
-                    let mut pipeline_id = 0i64;
-                    let mut pipeline = None;
-                    if let Ok(Some(stage)) =
-                        rg_db::ops::pipeline_ops::get_stage_by_id(&state.db, job.stage_id).await
-                    {
-                        pipeline_id = stage.pipeline_id;
-                        pipeline = rg_db::ops::pipeline_ops::get_pipeline(&state.db, pipeline_id)
-                            .await
-                            .ok()
-                            .flatten();
-                    }
+                    let pipeline_id = pipeline.id;
+                    let attempt = rg_db::ops::pipeline_ops::selected_workflow_attempt(&pipeline)
+                        .map(|(attempt, _)| attempt);
+                    let ci_job_token = rg_core::auth::ci_token::generate_ci_execution_token(
+                        pipeline.repo_id,
+                        pipeline.id,
+                        job.id,
+                        "repo:read packages:read",
+                        &state.jwt_secret,
+                        job.timeout_seconds
+                            .unwrap_or(state.job_timeout_secs as i64)
+                            .clamp(60, 86_400)
+                            + 300,
+                        attempt,
+                    )
+                    .ok();
 
                     let mut variables = job
                         .variables
@@ -334,7 +348,8 @@ pub async fn poll_job(
                     let resolved = match prepare_scoped_configuration(
                         &state,
                         &job,
-                        pipeline.as_ref(),
+                        &pipeline,
+                        ci_job_token.as_deref(),
                     )
                     .await
                     {
@@ -357,57 +372,41 @@ pub async fn poll_job(
                     variables.insert("CI".into(), serde_json::json!("true"));
                     variables.insert("IRONFORGE".into(), serde_json::json!("true"));
                     variables.insert("CI_PIPELINE_ID".into(), serde_json::json!(pipeline_id));
-                    if let Some(pipeline) = &pipeline {
-                        variables.retain(|name, _| {
-                            !name.starts_with(rg_db::ops::pipeline_ops::OUTPUT_ENV_PREFIX)
-                        });
-                        match rg_db::ops::pipeline_ops::job_output_environment(
-                            &state.db,
-                            pipeline.id,
-                            &job,
-                        )
-                        .await
-                        {
-                            Ok(outputs) => variables.extend(
-                                outputs
-                                    .into_iter()
-                                    .map(|(name, value)| (name, serde_json::Value::String(value))),
-                            ),
-                            Err(error) => return Err(AppError::internal(error).into_response()),
-                        }
+                    variables.retain(|name, _| {
+                        !name.starts_with(rg_db::ops::pipeline_ops::OUTPUT_ENV_PREFIX)
+                    });
+                    match rg_db::ops::pipeline_ops::job_output_environment(
+                        &state.db,
+                        pipeline.id,
+                        &job,
+                    )
+                    .await
+                    {
+                        Ok(outputs) => variables.extend(
+                            outputs
+                                .into_iter()
+                                .map(|(name, value)| (name, serde_json::Value::String(value))),
+                        ),
+                        Err(error) => return Err(AppError::internal(error).into_response()),
+                    }
+                    variables.insert(
+                        "CI_COMMIT_SHA".into(),
+                        serde_json::json!(pipeline.commit_sha),
+                    );
+                    variables.insert("CI_SHA".into(), serde_json::json!(pipeline.commit_sha));
+                    variables.insert("CI_REF".into(), serde_json::json!(pipeline.ref_name));
+                    variables.insert("CI_EVENT".into(), serde_json::json!(pipeline.trigger_type));
+                    if let Some(token) = ci_job_token {
+                        variables.insert("CI_JOB_TOKEN".into(), serde_json::json!(token));
+                    }
+                    if let Some(url) = state.external_url.as_deref() {
                         variables.insert(
-                            "CI_COMMIT_SHA".into(),
-                            serde_json::json!(pipeline.commit_sha),
+                            "CI_OIDC_TOKEN_URL".into(),
+                            serde_json::json!(format!(
+                                "{}/api/v1/ci/oidc/token",
+                                url.trim_end_matches('/')
+                            )),
                         );
-                        variables.insert("CI_SHA".into(), serde_json::json!(pipeline.commit_sha));
-                        variables.insert("CI_REF".into(), serde_json::json!(pipeline.ref_name));
-                        variables
-                            .insert("CI_EVENT".into(), serde_json::json!(pipeline.trigger_type));
-                        let attempt = rg_db::ops::pipeline_ops::selected_workflow_attempt(pipeline)
-                            .map(|(attempt, _)| attempt);
-                        if let Ok(token) = rg_core::auth::ci_token::generate_ci_execution_token(
-                            pipeline.repo_id,
-                            pipeline.id,
-                            job.id,
-                            "repo:read packages:read",
-                            &state.jwt_secret,
-                            job.timeout_seconds
-                                .unwrap_or(state.job_timeout_secs as i64)
-                                .clamp(60, 86_400)
-                                + 300,
-                            attempt,
-                        ) {
-                            variables.insert("CI_JOB_TOKEN".into(), serde_json::json!(token));
-                        }
-                        if let Some(url) = state.external_url.as_deref() {
-                            variables.insert(
-                                "CI_OIDC_TOKEN_URL".into(),
-                                serde_json::json!(format!(
-                                    "{}/api/v1/ci/oidc/token",
-                                    url.trim_end_matches('/')
-                                )),
-                            );
-                        }
                     }
 
                     match rg_db::ops::pipeline_ops::get_job(&state.db, job.id).await {
@@ -427,6 +426,7 @@ pub async fn poll_job(
                         steps,
                         image: job.image,
                         variables: Some(serde_json::Value::Object(variables)),
+                        debug: rg_db::ops::pipeline_ops::pipeline_debug_enabled(&pipeline),
                         cache_key: job.cache_key,
                         cache_paths: job
                             .cache_paths
@@ -893,16 +893,17 @@ fn cache_key_header(headers: &HeaderMap) -> Result<&str, AppError> {
 async fn prepare_scoped_configuration(
     state: &AppState,
     job: &rg_db::entities::pipeline_job::Model,
-    pipeline: Option<&rg_db::entities::pipeline::Model>,
+    pipeline: &rg_db::entities::pipeline::Model,
+    ci_job_token: Option<&str>,
 ) -> anyhow::Result<std::collections::BTreeMap<String, String>> {
-    let pipeline = pipeline.ok_or_else(|| anyhow::anyhow!("CI pipeline unavailable"))?;
-    let resolved = rg_core::ci::scopes::resolve_for_job(
+    let mut resolved = rg_core::ci::scopes::resolve_for_job(
         &state.db,
         pipeline,
         Some(job),
         Some(&state.jwt_secret),
     )
     .await?;
+    resolved.masks.extend(ci_job_token.map(str::to_owned));
     let key = rg_core::auth::encryption::derive_key(&state.jwt_secret);
     let encrypted =
         rg_core::auth::encryption::encrypt(&serde_json::to_string(&resolved.masks)?, &key)?;

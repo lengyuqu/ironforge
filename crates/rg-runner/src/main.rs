@@ -513,22 +513,48 @@ async fn execute_job(
         }
     };
     let timeout = u64::try_from(job.timeout).unwrap_or(3600).clamp(1, 86_400);
+    use rg_ci_isolation::debug;
+    let diagnostic = job.debug.then(|| {
+        let executor = if container.is_some() {
+            debug::Executor::Docker
+        } else if allow_host_execution {
+            debug::Executor::Shell
+        } else {
+            debug::Executor::Disabled
+        };
+        debug::Execution::start(debug::Runner::External, executor, timeout)
+    });
     let outcome = tokio::select! {
         biased;
         _ = stop => None,
         result = tokio::time::timeout(std::time::Duration::from_secs(timeout), execution) => Some(result),
     };
-    match outcome {
-        Some(Ok(result)) => Ok(Some(result)),
+    let timed_out = matches!(&outcome, Some(Err(_)));
+    let result = match outcome {
+        Some(Ok(result)) => Some(result),
         stopped => {
             if let Some((_, name)) = container {
                 if !process::remove_container(&name).await && stopped.is_none() {
                     anyhow::bail!("could not confirm canceled container {name} stopped");
                 }
             }
-            Ok(stopped.map(|_| (-1, format!("Job timed out after {timeout} seconds"))))
+            stopped.map(|_| (-1, format!("Job timed out after {timeout} seconds")))
         }
-    }
+    };
+    Ok(result.map(|(exit_code, log)| {
+        if let Some(diagnostic) = diagnostic {
+            let outcome = if timed_out {
+                debug::Outcome::TimedOut
+            } else if exit_code == -1 {
+                debug::Outcome::FailedToExecute
+            } else {
+                debug::Outcome::Exited(exit_code)
+            };
+            (exit_code, diagnostic.log(outcome, &log))
+        } else {
+            (exit_code, log)
+        }
+    }))
 }
 
 fn docker_unavailable_message(image: &str) -> String {
@@ -587,6 +613,7 @@ mod tests {
             image: None,
             steps: None,
             variables: None,
+            debug: false,
             cache_key: None,
             cache_paths: None,
             timeout: 30,
@@ -764,6 +791,7 @@ mod tests {
             steps: None,
             image: None,
             variables: None,
+            debug: false,
             cache_key: Some("build-${CI_SHA}".into()),
             cache_paths: Some(vec!["target".into()]),
             timeout: 60,

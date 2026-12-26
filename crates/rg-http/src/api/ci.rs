@@ -786,64 +786,46 @@ pub async fn retry_pipeline(
             Ok(value) => value,
             Err(error) => return error.into_response(),
         };
+    let attempt_source = serde_json::json!({
+        "kind": "pipeline_retry",
+        "from_pipeline_id": id,
+        "from_attempt": frozen_attempt,
+    })
+    .to_string();
     match state
         .ci_engine
-        .trigger_pipeline(rg_core::ci::TriggerPipelineParams {
-            db: &state.db,
-            repo_path: &repo_path,
-            repo_id: pipeline.repo_id,
-            commit_sha: &pipeline.commit_sha,
-            ref_name: &pipeline.ref_name,
-            trigger_type: &pipeline.trigger_type,
-            triggered_by: Some(actor_id),
-            docker_enabled: state.docker_enabled,
-            external_runners: state.external_runners,
-            allow_host_execution: state.allow_host_execution,
-            jwt_secret: Some(&state.jwt_secret),
-            external_url: state.external_url.as_deref(),
-        })
+        .trigger_retry(
+            rg_core::ci::TriggerPipelineParams {
+                db: &state.db,
+                repo_path: &repo_path,
+                repo_id: pipeline.repo_id,
+                commit_sha: &pipeline.commit_sha,
+                ref_name: &pipeline.ref_name,
+                trigger_type: &pipeline.trigger_type,
+                triggered_by: Some(actor_id),
+                docker_enabled: state.docker_enabled,
+                external_runners: state.external_runners,
+                allow_host_execution: state.allow_host_execution,
+                jwt_secret: Some(&state.jwt_secret),
+                external_url: state.external_url.as_deref(),
+            },
+            rg_core::ci::PipelineRetry {
+                workflow_id: pipeline.workflow_id.as_deref(),
+                attempt_history_json: &attempt_history,
+                attempt_source_json: &attempt_source,
+            },
+        )
         .await
     {
-        Ok(new_id) => {
-            let attempt_source = serde_json::json!({
-                "kind": "pipeline_retry",
-                "from_pipeline_id": id,
-                "from_attempt": frozen_attempt,
-            })
-            .to_string();
-            if let Err(error) = rg_db::ops::pipeline_ops::set_pipeline_attempt_metadata(
-                &state.db,
-                new_id,
-                &attempt_history,
-                &attempt_source,
-            )
-            .await
-            {
-                tracing::error!(%error, new_id, "failed to record attempt history on retried pipeline");
-                return AppError::from(error).into_response();
-            }
-            if let Some(workflow_id) = pipeline.workflow_id.as_deref() {
-                if let Err(error) = rg_db::ops::pipeline_ops::set_pipeline_workflow_id(
-                    &state.db,
-                    new_id,
-                    workflow_id,
-                )
-                .await
-                {
-                    tracing::error!(%error, new_id, workflow_id, "failed to record workflow id on retried pipeline");
-                    return AppError::from(error).into_response();
-                }
-            }
-            (
-                StatusCode::CREATED,
-                Json(serde_json::json!({
-                    "id": new_id,
-                    "status": "pending",
-                    "original_pipeline_id": id,
-                })),
-            )
-                .into_response()
-        }
+        Ok(new_id) => (
+            StatusCode::CREATED,
+            Json(serde_json::json!({
+                "id": new_id,
+                "status": "pending",
+                "original_pipeline_id": id,
+            })),
+        )
+            .into_response(),
         Err(e) => engine_error(e).into_response(),
     }
 }

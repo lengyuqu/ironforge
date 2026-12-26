@@ -214,8 +214,7 @@ pub async fn set_pipeline_workflow_id<C: ConnectionTrait>(
 }
 
 /// Persist the attempt timeline metadata. Called after a whole-run retry
-/// creates a new pipeline row (seeded with the old attempt history) and by
-/// the single-job rerun path inside its transaction.
+/// creates a new pipeline row inside the job creation transaction.
 pub async fn set_pipeline_attempt_metadata<C: ConnectionTrait>(
     db: &C,
     id: i64,
@@ -236,6 +235,20 @@ pub async fn set_pipeline_attempt_metadata<C: ConnectionTrait>(
         .await
         .context("db: set pipeline attempt metadata")?;
     Ok(())
+}
+
+/// Debug mode is bound to the current attempt rather than inferred from
+/// repository-controlled variables or runner labels.
+pub fn pipeline_debug_enabled(pipeline: &pipeline::Model) -> bool {
+    attempt_debug_enabled(pipeline.attempt_source_json.as_deref())
+}
+
+fn attempt_debug_enabled(source: Option<&str>) -> bool {
+    source
+        .and_then(|source| serde_json::from_str::<serde_json::Value>(source).ok())
+        .is_some_and(|source| {
+            source.get("debug").and_then(serde_json::Value::as_bool) == Some(true)
+        })
 }
 
 /// Provenance only accepts a workflow selected at scheduling time. Full
@@ -1192,7 +1205,7 @@ pub async fn find_pending_job<C: ConnectionTrait>(db: &C) -> Result<Option<pipel
         .await
         .context("db: find pending job")?;
     for job in jobs {
-        if job_is_schedulable(db, &job).await? {
+        if schedulable_pipeline(db, &job).await?.is_some() {
             return Ok(Some(job));
         }
     }
@@ -1208,6 +1221,18 @@ pub async fn find_pending_job_matching_labels<C: ConnectionTrait>(
     db: &C,
     runner_labels: &[String],
 ) -> Result<Option<pipeline_job::Model>> {
+    Ok(find_pending_runner_job(db, runner_labels, false)
+        .await?
+        .map(|(job, _)| job))
+}
+
+/// Find work that the polling runner can execute. Legacy runners skip debug
+/// attempts and can still claim later ordinary jobs.
+pub async fn find_pending_runner_job<C: ConnectionTrait>(
+    db: &C,
+    runner_labels: &[String],
+    debug_v1: bool,
+) -> Result<Option<(pipeline_job::Model, pipeline::Model)>> {
     let all_pending: Vec<pipeline_job::Model> = job_query(db)
         .filter(pipeline_job::Column::Status.eq("pending"))
         .filter(pipeline_job::Column::RunnerId.is_null())
@@ -1219,11 +1244,14 @@ pub async fn find_pending_job_matching_labels<C: ConnectionTrait>(
     let labels_lower: Vec<String> = runner_labels.iter().map(|l| l.to_lowercase()).collect();
 
     for job in all_pending {
-        if !job_is_schedulable(db, &job).await? {
+        let Some(pipeline) = schedulable_pipeline(db, &job).await? else {
+            continue;
+        };
+        if !debug_v1 && pipeline_debug_enabled(&pipeline) {
             continue;
         }
         if runner_labels.is_empty() {
-            return Ok(Some(job));
+            return Ok(Some((job, pipeline)));
         }
         let job_tags: Vec<String> = job
             .tags
@@ -1232,14 +1260,14 @@ pub async fn find_pending_job_matching_labels<C: ConnectionTrait>(
             .unwrap_or_default();
 
         if job_tags.is_empty() {
-            return Ok(Some(job));
+            return Ok(Some((job, pipeline)));
         }
 
         if job_tags
             .iter()
             .any(|t| labels_lower.contains(&t.to_lowercase()))
         {
-            return Ok(Some(job));
+            return Ok(Some((job, pipeline)));
         }
     }
     Ok(None)
@@ -1402,27 +1430,32 @@ async fn job_condition_allows<C: ConnectionTrait>(
     condition::evaluate_with_status(expression, &context, success, failure)
 }
 
-async fn job_is_schedulable<C: ConnectionTrait>(db: &C, job: &pipeline_job::Model) -> Result<bool> {
+async fn schedulable_pipeline<C: ConnectionTrait>(
+    db: &C,
+    job: &pipeline_job::Model,
+) -> Result<Option<pipeline::Model>> {
     let Some(stage) = get_stage_by_id_on(db, job.stage_id).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     if !matches!(stage.status.as_str(), "pending" | "running") {
-        return Ok(false);
+        return Ok(None);
     }
     let Some(pipeline) = get_pipeline_on(db, stage.pipeline_id).await? else {
-        return Ok(false);
+        return Ok(None);
     };
     if !matches!(pipeline.status.as_str(), "pending" | "running") {
-        return Ok(false);
+        return Ok(None);
     }
     let earlier = earlier_stages(db, &stage).await?;
     if !earlier
         .iter()
         .all(|candidate| is_terminal_job_status(&candidate.status))
     {
-        return Ok(false);
+        return Ok(None);
     }
-    job_condition_allows(db, &pipeline, job, &earlier).await
+    Ok(job_condition_allows(db, &pipeline, job, &earlier)
+        .await?
+        .then_some(pipeline))
 }
 
 async fn earlier_stages<C: ConnectionTrait>(
@@ -1547,8 +1580,28 @@ pub async fn fail_runner_jobs(
 
 /// Claim a pending job without replacing another runner's claim or a cancel.
 pub async fn assign_job<C: ConnectionTrait>(db: &C, job_id: i64, runner_id: i64) -> Result<bool> {
+    assign_pending_job(db, job_id, runner_id, None).await
+}
+
+/// Claim only work with the source observed during matching. If cancel and
+/// rerun changed its mode, the next poll rechecks the runner's capability.
+pub async fn assign_runner_job<C: ConnectionTrait>(
+    db: &C,
+    job_id: i64,
+    runner_id: i64,
+    pipeline: &pipeline::Model,
+) -> Result<bool> {
+    assign_pending_job(db, job_id, runner_id, Some(pipeline)).await
+}
+
+async fn assign_pending_job<C: ConnectionTrait>(
+    db: &C,
+    job_id: i64,
+    runner_id: i64,
+    expected: Option<&pipeline::Model>,
+) -> Result<bool> {
     let now = chrono::Utc::now().naive_utc();
-    let updated = pipeline_job::Entity::update_many()
+    let mut update = pipeline_job::Entity::update_many()
         .filter(pipeline_job::Column::Id.eq(job_id))
         .filter(pipeline_job::Column::Status.eq("pending"))
         .filter(pipeline_job::Column::RunnerId.is_null())
@@ -1558,11 +1611,27 @@ pub async fn assign_job<C: ConnectionTrait>(db: &C, job_id: i64, runner_id: i64)
         .col_expr(
             pipeline_job::Column::UpdatedAt,
             Expr::value(job_updated_at_value(db, now)),
-        )
-        .exec(db)
-        .await
-        .context("db: assign job")?;
-    if updated.rows_affected == 0 && get_job(db, job_id).await?.is_none() {
+        );
+    if let Some(expected) = expected {
+        let active_pipeline = sea_orm::sea_query::Query::select()
+            .column(pipeline::Column::Id)
+            .from(pipeline::Entity)
+            .and_where(Expr::col(pipeline::Column::Id).eq(expected.id))
+            .and_where(Expr::col(pipeline::Column::Status).is_in(["pending", "running"]))
+            .and_where(match &expected.attempt_source_json {
+                Some(source) => Expr::col(pipeline::Column::AttemptSourceJson).eq(source.clone()),
+                None => Expr::col(pipeline::Column::AttemptSourceJson).is_null(),
+            })
+            .take();
+        let stages = sea_orm::sea_query::Query::select()
+            .column(pipeline_stage::Column::Id)
+            .from(pipeline_stage::Entity)
+            .and_where(Expr::col(pipeline_stage::Column::PipelineId).in_subquery(active_pipeline))
+            .take();
+        update = update.filter(pipeline_job::Column::StageId.in_subquery(stages));
+    }
+    let updated = update.exec(db).await.context("db: assign job")?;
+    if expected.is_none() && updated.rows_affected == 0 && get_job(db, job_id).await?.is_none() {
         anyhow::bail!("job {} not found", job_id);
     }
     Ok(updated.rows_affected == 1)
@@ -1883,6 +1952,17 @@ pub async fn rerun_failed_job_recorded(
             );
         }
         if let Some(source) = attempt_source_json {
+            let pipeline = get_pipeline_on(&txn, pipeline_id)
+                .await?
+                .context("db: find pipeline for rerun")?;
+            if pipeline_debug_enabled(&pipeline) != attempt_debug_enabled(Some(source)) {
+                if !is_terminal_job_status(&pipeline.status) {
+                    return Err(RerunRefused(
+                        "the current attempt is still active; wait for it or cancel before changing debug mode".into(),
+                    ).into());
+                }
+                update = update.filter(pipeline::Column::Status.eq(pipeline.status));
+            }
             update = update.col_expr(
                 pipeline::Column::AttemptSourceJson,
                 Expr::value(Some(source.to_string())),
