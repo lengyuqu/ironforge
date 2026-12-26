@@ -63,6 +63,31 @@ pub async fn submit_review(
     body: Option<String>,
     commit_id: Option<String>,
 ) -> CoreResult<PrReview> {
+    Ok(submit_review_with_receipt(
+        db,
+        repo_id,
+        pr_number,
+        reviewer_id,
+        action,
+        body,
+        commit_id,
+        None,
+    )
+    .await?
+    .0)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn submit_review_with_receipt(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    pr_number: i64,
+    reviewer_id: i64,
+    action: ReviewAction,
+    body: Option<String>,
+    commit_id: Option<String>,
+    receipt: Option<&crate::write_receipt::Key>,
+) -> CoreResult<(PrReview, bool)> {
     // Validate PR exists
     let pr = pull_request_ops::find_by_repo_and_number(db, repo_id, pr_number)
         .await?
@@ -74,6 +99,19 @@ pub async fn submit_review(
         .await?
         .ok_or_else(|| CoreError::not_found("pull request not found"))?;
 
+    if let Some(receipt) = receipt {
+        if let Some(previous) = receipt.existing(&txn).await? {
+            let review = pr_review::Entity::find_by_id(previous.object_id)
+                .one(&txn)
+                .await?
+                .filter(|review| review.pr_id == pr.id && review.repo_id == repo_id)
+                .ok_or_else(|| {
+                    CoreError::conflict("the review recorded for this recovery ID no longer exists")
+                })?;
+            txn.commit().await?;
+            return Ok((review, false));
+        }
+    }
     if pr.state != "open" {
         return Err(CoreError::conflict(format!(
             "cannot review a PR that is not open (current: {})",
@@ -108,6 +146,9 @@ pub async fn submit_review(
     };
 
     let review = pr_review_ops::create(&txn, model).await?;
+    if let Some(receipt) = receipt {
+        receipt.record(&txn, review.id, pr_number).await?;
+    }
     rg_db::ops::pr_event_ops::record(
         &txn,
         repo_id,
@@ -127,7 +168,7 @@ pub async fn submit_review(
     {
         tracing::warn!(%error, "failed to deliver pull request review event");
     }
-    Ok(review)
+    Ok((review, true))
 }
 
 /// List all reviews for a PR.
@@ -268,6 +309,44 @@ pub async fn create_review_comment_with_optional_review(
     commit_id: Option<String>,
     reply_to_id: Option<i64>,
 ) -> CoreResult<ReviewComment> {
+    create_review_comment_with_receipt(
+        db,
+        repo_id,
+        pr_number,
+        review_id,
+        author_id,
+        path,
+        line,
+        start_line,
+        side,
+        start_side,
+        body,
+        suggestion,
+        commit_id,
+        reply_to_id,
+        None,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn create_review_comment_with_receipt(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    pr_number: i64,
+    review_id: Option<i64>,
+    author_id: i64,
+    path: String,
+    line: Option<i64>,
+    start_line: Option<i64>,
+    side: Option<String>,
+    start_side: Option<String>,
+    body: String,
+    suggestion: Option<String>,
+    commit_id: Option<String>,
+    reply_to_id: Option<i64>,
+    receipt: Option<&crate::write_receipt::Key>,
+) -> CoreResult<ReviewComment> {
     // Validate PR
     let pr = pull_request_ops::find_by_repo_and_number(db, repo_id, pr_number)
         .await?
@@ -276,6 +355,21 @@ pub async fn create_review_comment_with_optional_review(
     let txn =
         crate::pull_request::discussion::begin_discussion_write(db, repo_id, pr.id, author_id)
             .await?;
+    if let Some(receipt) = receipt {
+        if let Some(previous) = receipt.existing(&txn).await? {
+            let row = review_comment::Entity::find_by_id(previous.object_id)
+                .one(&txn)
+                .await?
+                .filter(|comment| comment.pr_id == pr.id)
+                .ok_or_else(|| {
+                    CoreError::conflict(
+                        "the inline comment recorded for this recovery ID no longer exists",
+                    )
+                })?;
+            txn.commit().await?;
+            return Ok(row);
+        }
+    }
     let review = match review_id {
         Some(id) => {
             let review = pr_review::Entity::find_by_id(id)
@@ -376,6 +470,9 @@ pub async fn create_review_comment_with_optional_review(
     };
 
     let comment = review_comment_ops::create(&txn, model).await?;
+    if let Some(receipt) = receipt {
+        receipt.record(&txn, comment.id, pr_number).await?;
+    }
     let event_type = if comment.reply_to_id.is_some() {
         "review_reply"
     } else if comment.suggestion.is_some() {

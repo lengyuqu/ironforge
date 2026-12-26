@@ -143,3 +143,4 @@ pub mod webhook_delivery;
 pub mod webhook_delivery_payload;
 pub mod wiki_page;
 pub mod wiki_revision;
+pub mod write_receipt;

@@ -15,7 +15,7 @@ use crate::AppState;
 
 // ── Request / Response types ──────────────────────────────────────────
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub struct SubmitReviewRequest {
     /// comment / approve / request_changes / dismiss
     pub action: String,
@@ -25,7 +25,7 @@ pub struct SubmitReviewRequest {
     pub commit_id: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 pub struct CreateReviewCommentRequest {
     #[serde(default)]
     pub review_id: Option<i64>,
@@ -331,6 +331,7 @@ pub async fn submit_review(
     State(state): State<AppState>,
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: axum::http::HeaderMap,
+    axum::extract::Query(expected): axum::extract::Query<super::write_recovery::ExpectedParent>,
     Json(req): Json<SubmitReviewRequest>,
 ) -> impl IntoResponse {
     let (repo_model, user_id) =
@@ -394,7 +395,18 @@ pub async fn submit_review(
         }
     }
 
-    match rg_core::review::service::submit_review(
+    let recovery = match expected.key(
+        &headers,
+        repo_model.id,
+        user_id,
+        pr.id,
+        rg_core::write_receipt::Operation::PrReview,
+        &req,
+    ) {
+        Ok(key) => key,
+        Err(error) => return error.into_response(),
+    };
+    match rg_core::review::service::submit_review_with_receipt(
         &state.db,
         repo_model.id,
         number,
@@ -402,10 +414,12 @@ pub async fn submit_review(
         action,
         req.body,
         req.commit_id,
+        recovery.as_ref(),
     )
     .await
     {
-        Ok(review) => {
+        Ok((review, false)) => (StatusCode::CREATED, Json(review)).into_response(),
+        Ok((review, true)) => {
             crate::api::audit::record_write(
                 &state.db,
                 user_id,
@@ -946,6 +960,7 @@ pub async fn create_review_comment(
     State(state): State<AppState>,
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: axum::http::HeaderMap,
+    axum::extract::Query(expected): axum::extract::Query<super::write_recovery::ExpectedParent>,
     Json(req): Json<CreateReviewCommentRequest>,
 ) -> impl IntoResponse {
     let (repo_model, user_id) =
@@ -953,7 +968,28 @@ pub async fn create_review_comment(
             Ok(access) => access,
             Err(e) => return e.into_response(),
         };
-    match rg_core::review::service::create_review_comment_with_optional_review(
+    let recovery = if expected.expected_object_id.is_some()
+        || headers.contains_key(super::write_recovery::HEADER)
+    {
+        let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
+            Ok(pr) => pr,
+            Err(error) => return AppError::from(error).into_response(),
+        };
+        match expected.key(
+            &headers,
+            repo_model.id,
+            user_id,
+            pr.id,
+            rg_core::write_receipt::Operation::InlineReviewComment,
+            &req,
+        ) {
+            Ok(key) => key,
+            Err(error) => return error.into_response(),
+        }
+    } else {
+        None
+    };
+    match rg_core::review::service::create_review_comment_with_receipt(
         &state.db,
         repo_model.id,
         number,
@@ -968,6 +1004,7 @@ pub async fn create_review_comment(
         req.suggestion,
         req.commit_id,
         req.reply_to_id,
+        recovery.as_ref(),
     )
     .await
     {
@@ -1243,7 +1280,16 @@ pub async fn delete_pr_comment(
     )
     .await
     {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Ok(keys) => {
+            for key in keys {
+                if let Ok(key) = rg_core::blob_storage::BlobKey::new(key) {
+                    if let Err(error) = state.blob_storage.delete(&key).await {
+                        tracing::warn!(%error, %key, "could not remove a deleted PR comment attachment blob");
+                    }
+                }
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
         Err(error) => AppError::from(error).into_response(),
     }
 }

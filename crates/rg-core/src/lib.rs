@@ -16,6 +16,7 @@
 pub mod agent;
 pub mod attachment;
 pub mod auth;
+pub mod discussion;
 pub mod org;
 pub mod user;
 
@@ -36,6 +37,7 @@ pub mod review;
 pub mod time_tracking;
 pub mod webhook;
 pub mod wiki;
+pub mod write_receipt;
 
 // ── Delivery & CI ───────────────────────────────────
 pub mod ci;

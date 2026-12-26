@@ -32,6 +32,7 @@ pub struct Model {
     pub is_pinned: bool,
     /// Locked conversations only accept comments from users with write access.
     pub is_locked: bool,
+    pub lock_reason: Option<String>,
     /// Repository the issue was transferred from (first origin).
     pub original_repo_id: Option<i64>,
     /// Issue number in the original repository.

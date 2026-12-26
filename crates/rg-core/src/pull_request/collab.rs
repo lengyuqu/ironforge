@@ -421,16 +421,40 @@ pub async fn delete_general_comment(
     number: i64,
     review_id: i64,
     actor_id: i64,
-) -> CoreResult<()> {
+) -> CoreResult<Vec<String>> {
     let (pr, review) = resolve_general_comment(db, owner, repo_name, number, review_id).await?;
     if review.reviewer_id != actor_id {
         return Err(CoreError::forbidden(
             "only the comment author can delete this comment",
         ));
     }
-    pr_review_ops::delete_by_id(db, review.id).await?;
+    let (txn, _) = super::discussion::lock_pr(db, pr.repo_id, pr.id).await?;
+    crate::repo::service::discussion_access(&txn, pr.repo_id, actor_id).await?;
+    let review = pr_review::Entity::find_by_id(review.id)
+        .one(&txn)
+        .await?
+        .filter(|row| {
+            row.pr_id == pr.id && row.reviewer_id == actor_id && is_general_comment_candidate(row)
+        })
+        .ok_or_else(|| CoreError::not_found("comment not found"))?;
+    if !rg_db::ops::review_comment_ops::list_by_review(&txn, review.id)
+        .await?
+        .is_empty()
+    {
+        return Err(CoreError::conflict(
+            "this review carries inline review comments",
+        ));
+    }
+    let keys = rg_db::ops::attachment_ops::list_by_pr_review(&txn, pr.repo_id, review.id)
+        .await?
+        .into_iter()
+        .map(|row| row.blob_key)
+        .collect();
+    pr_review::Entity::delete_by_id(review.id)
+        .exec(&txn)
+        .await?;
     rg_db::ops::pr_event_ops::record(
-        db,
+        &txn,
         pr.repo_id,
         pr.id,
         Some(actor_id),
@@ -439,5 +463,6 @@ pub async fn delete_general_comment(
         serde_json::json!({ "review_id": review.id }),
     )
     .await?;
-    Ok(())
+    txn.commit().await?;
+    Ok(keys)
 }

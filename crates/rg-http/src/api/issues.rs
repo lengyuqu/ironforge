@@ -52,7 +52,7 @@ where
     }
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, serde::Serialize, utoipa::ToSchema)]
 pub struct CreateIssueRequest {
     pub title: String,
     #[serde(default)]
@@ -80,7 +80,7 @@ pub struct CreateIssueRequest {
     issue_form: Option<IssueFormSubmission>,
 }
 
-#[derive(Deserialize, utoipa::ToSchema)]
+#[derive(Deserialize, serde::Serialize, utoipa::ToSchema)]
 struct IssueFormSubmission {
     file_name: String,
     version: String,
@@ -727,6 +727,16 @@ pub async fn create_issue(
         Ok(t) => t,
         Err(e) => return e.into_response(),
     };
+    let recovery = match super::write_recovery::key(
+        &headers,
+        repo_model.id,
+        user_id,
+        rg_core::write_receipt::Operation::IssueCreate,
+        &req,
+    ) {
+        Ok(key) => key,
+        Err(error) => return error.into_response(),
+    };
     let body = if let Some(form) = req.issue_form {
         if req.body.is_some() {
             return AppError::bad_request("submit either an issue body or issue form answers")
@@ -760,7 +770,7 @@ pub async fn create_issue(
         return e.into_response();
     }
 
-    match rg_core::issue::create_issue_with_relations(
+    match rg_core::issue::create_issue_with_receipt(
         &state.db,
         repo_model.id,
         user_id,
@@ -770,6 +780,7 @@ pub async fn create_issue(
         req.milestone_id,
         req.assignees.filter(|l| !l.is_empty()),
         relation_input,
+        recovery.as_ref(),
     )
     .await
     {
@@ -1643,8 +1654,18 @@ pub async fn lock_issue(
     State(state): State<AppState>,
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: HeaderMap,
+    request: Option<Json<super::write_recovery::LockRequest>>,
 ) -> impl IntoResponse {
-    set_issue_flag(&state, &headers, &owner, &repo, number, IssueFlag::Locked).await
+    set_issue_lock(
+        &state,
+        &headers,
+        &owner,
+        &repo,
+        number,
+        true,
+        request.and_then(|Json(req)| req.reason),
+    )
+    .await
 }
 
 #[utoipa::path(
@@ -1668,14 +1689,27 @@ pub async fn unlock_issue(
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    set_issue_flag(&state, &headers, &owner, &repo, number, IssueFlag::Unlocked).await
+    set_issue_lock(&state, &headers, &owner, &repo, number, false, None).await
+}
+
+async fn set_issue_lock(
+    state: &AppState,
+    headers: &HeaderMap,
+    owner: &str,
+    repo: &str,
+    number: i64,
+    locked: bool,
+    reason: Option<rg_core::discussion::LockReason>,
+) -> Result<Json<IssueResponse>, AppError> {
+    let (repo, actor) = repo_access::require_write(state, headers, owner, repo).await?;
+    let issue =
+        rg_core::issue::set_issue_locked(&state.db, repo.id, number, actor, locked, reason).await?;
+    Ok(Json(issue_with_author(&state.db, issue).await))
 }
 
 enum IssueFlag {
     Pinned,
     Unpinned,
-    Locked,
-    Unlocked,
 }
 
 async fn set_issue_flag(
@@ -1697,12 +1731,6 @@ async fn set_issue_flag(
         }
         IssueFlag::Unpinned => {
             rg_core::issue::set_issue_pinned(&state.db, owner, repo, number, false).await
-        }
-        IssueFlag::Locked => {
-            rg_core::issue::set_issue_locked(&state.db, owner, repo, number, true).await
-        }
-        IssueFlag::Unlocked => {
-            rg_core::issue::set_issue_locked(&state.db, owner, repo, number, false).await
         }
     };
     match result {
@@ -2507,6 +2535,8 @@ async fn issue_close_detail(
     let mut result = serde_json::to_value(issue_with_author(&state.db, issue.clone()).await)
         .map_err(AppError::internal)?;
     result["supports_issue_close_metadata"] = serde_json::json!(true);
+    result["supports_reopen_with_comment"] = serde_json::json!(true);
+    result["supports_lock_reason"] = serde_json::json!(true);
     if let Some(metadata) = metadata.filter(|_| issue.state == "closed") {
         result["close_reason"] = serde_json::json!(metadata.reason);
         if let Some(target_id) = metadata.duplicate_issue_id {
@@ -2660,4 +2690,38 @@ pub async fn close_issue_with_metadata(
         }
         Err(error) => AppError::from(error).into_response(),
     }
+}
+
+#[utoipa::path(post, path = "/repos/{owner}/{name}/issues/{number}/reopen", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    request_body = super::write_recovery::ReopenRequest,
+    responses((status = 200, description = "Issue reopened atomically", body = serde_json::Value), (status = 409, description = "Version or state conflict")))]
+pub async fn reopen_with_comment(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+    Json(req): Json<super::write_recovery::ReopenRequest>,
+) -> Result<Json<Value>, AppError> {
+    let (repo, actor) =
+        repo_access::require_authenticated_read(&state, &headers, &owner, &repo).await?;
+    let comment = super::validation::require_valid_text(
+        &req.comment,
+        super::validation::MAX_BODY_LEN,
+        "comment body",
+    )?;
+    let (issue, changed) = rg_core::issue::reopen::reopen(
+        &state.db,
+        repo.id,
+        number,
+        actor,
+        req.expected_object_id,
+        req.expected_updated_at,
+        &req.expected_snapshot,
+        &comment,
+    )
+    .await?;
+    let mut value = serde_json::to_value(issue_with_author(&state.db, issue).await)
+        .map_err(AppError::internal)?;
+    value["reopened"] = serde_json::json!(changed);
+    Ok(Json(value))
 }

@@ -15,7 +15,7 @@ use crate::AppState;
 
 // ── Request / Response types ────────────────────────────────────────────
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 pub struct CreatePrRequest {
     pub title: String,
     #[serde(default)]
@@ -495,10 +495,13 @@ pub async fn get_pr(
                 .one(&state.db)
                 .await
             {
-                Ok(value) => value.is_some(),
+                Ok(value) => value,
                 Err(error) => return AppError::from(error).into_response(),
             };
-            body["discussion_locked"] = serde_json::json!(locked);
+            body["discussion_locked"] = serde_json::json!(locked.is_some());
+            body["lock_reason"] = serde_json::json!(locked.and_then(|row| row.lock_reason));
+            body["supports_lock_reason"] = serde_json::json!(true);
+            body["supports_reopen_with_comment"] = serde_json::json!(true);
             body["supports_discussion_lock"] = serde_json::json!(true);
             body["supports_close_with_comment"] = serde_json::json!(true);
             if let Some(head_repo_id) = pr.head_repo_id {
@@ -576,6 +579,16 @@ pub async fn create_pr(
         return e.into_response();
     }
 
+    let recovery = match super::write_recovery::key(
+        &headers,
+        repo_id,
+        user_id,
+        rg_core::write_receipt::Operation::PrCreate,
+        &req,
+    ) {
+        Ok(key) => key,
+        Err(error) => return error.into_response(),
+    };
     match rg_core::pull_request::resolve_head_ref(&state.db, repo_id, &req.head).await {
         Ok((head_branch, head_repo_id)) => {
             if crate::api::repo_content::dry_run_requested(&headers, req.dry_run) {
@@ -616,7 +629,7 @@ pub async fn create_pr(
                     Err(e) => AppError::from(e).into_response(),
                 };
             }
-            match rg_core::pull_request::create_pr(
+            match rg_core::pull_request::create_pr_with_receipt(
                 &state.db,
                 &state.repo_root,
                 repo_id,
@@ -628,10 +641,12 @@ pub async fn create_pr(
                 head_repo_id,
                 req.draft,
                 req.milestone_id,
+                recovery.as_ref(),
             )
             .await
             {
-                Ok(pr) => {
+                Ok((pr, false)) => (StatusCode::CREATED, Json(pr)).into_response(),
+                Ok((pr, true)) => {
                     crate::api::audit::record_write(
                         &state.db,
                         user_id,
@@ -1266,8 +1281,18 @@ pub async fn lock_discussion(
     State(state): State<AppState>,
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: axum::http::HeaderMap,
+    request: Option<Json<super::write_recovery::LockRequest>>,
 ) -> impl IntoResponse {
-    set_discussion_lock(state, owner, repo, number, headers, true).await
+    set_discussion_lock(
+        state,
+        owner,
+        repo,
+        number,
+        headers,
+        true,
+        request.and_then(|Json(req)| req.reason),
+    )
+    .await
 }
 
 #[utoipa::path(delete, path = "/repos/{owner}/{name}/pulls/{number}/lock", tag = "Pull Requests",
@@ -1278,7 +1303,7 @@ pub async fn unlock_discussion(
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
-    set_discussion_lock(state, owner, repo, number, headers, false).await
+    set_discussion_lock(state, owner, repo, number, headers, false, None).await
 }
 
 async fn set_discussion_lock(
@@ -1288,6 +1313,7 @@ async fn set_discussion_lock(
     number: i64,
     headers: axum::http::HeaderMap,
     locked: bool,
+    reason: Option<rg_core::discussion::LockReason>,
 ) -> axum::response::Response {
     let (repository, actor_id) = match require_write(&state, &headers, &owner, &repo).await {
         Ok(value) => value,
@@ -1297,16 +1323,17 @@ async fn set_discussion_lock(
         Ok(value) => value,
         Err(error) => return AppError::from(error).into_response(),
     };
-    match rg_core::pull_request::discussion::set_discussion_locked(
+    match rg_core::pull_request::discussion::set_discussion_lock_reason(
         &state.db,
         repository.id,
         pr.id,
         actor_id,
         locked,
+        reason,
     )
     .await
     {
-        Ok(changed) => {
+        Ok((changed, reason)) => {
             if changed {
                 crate::api::audit::record_write(
                     &state.db,
@@ -1320,13 +1347,13 @@ async fn set_discussion_lock(
                     Some(pr.id),
                     &format!("{owner}/{repo}#{number}"),
                     &headers,
-                    serde_json::json!({"locked": locked}),
+                    serde_json::json!({"locked": locked, "lock_reason": reason}),
                 )
                 .await;
             }
             (
                 StatusCode::OK,
-                Json(serde_json::json!({"discussion_locked": locked, "changed": changed})),
+                Json(serde_json::json!({"discussion_locked": locked, "changed": changed, "lock_reason": reason})),
             )
                 .into_response()
         }
@@ -1408,4 +1435,38 @@ pub async fn close_with_comment(
         }
         Err(error) => AppError::from(error).into_response(),
     }
+}
+
+#[utoipa::path(post, path = "/repos/{owner}/{name}/pulls/{number}/reopen", tag = "Pull Requests",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path)),
+    request_body = super::write_recovery::ReopenRequest,
+    responses((status = 200, description = "Pull request reopened atomically", body = serde_json::Value), (status = 409, description = "Version or state conflict")))]
+pub async fn reopen_with_comment(
+    State(state): State<AppState>,
+    Path((owner, repo, number)): Path<(String, String, i64)>,
+    headers: axum::http::HeaderMap,
+    Json(req): Json<super::write_recovery::ReopenRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let (repo, actor) = require_authenticated_read(&state, &headers, &owner, &repo).await?;
+    let comment = super::validation::require_valid_text(
+        &req.comment,
+        super::validation::MAX_BODY_LEN,
+        "comment body",
+    )?;
+    let (pr, changed) = rg_core::pull_request::reopen::reopen(
+        &state.db,
+        &state.repo_root,
+        repo.id,
+        number,
+        actor,
+        req.expected_object_id,
+        req.expected_updated_at,
+        &req.expected_snapshot,
+        &comment,
+    )
+    .await?;
+    let mut result =
+        serde_json::to_value(UpdatedPrResponse::from(pr)).map_err(AppError::internal)?;
+    result["reopened"] = serde_json::json!(changed);
+    Ok(Json(result))
 }

@@ -507,6 +507,10 @@ pub async fn get_repo(
             response["viewer_can_write"] =
                 serde_json::json!(can_write && grant.is_none_or(|g| g.can_write));
             response["supports_org_fork"] = serde_json::json!(true);
+            response["supports_write_recovery"] = serde_json::json!(true);
+            response["supports_recoverable_attachments"] = serde_json::json!(true);
+            response["supports_pr_review_attachments"] = serde_json::json!(true);
+            response["recovery_actor_id"] = serde_json::json!(actor);
             response["supports_issue_relation_writes"] = serde_json::json!(true);
             response["supports_release_latest"] = serde_json::json!(true);
             response["supports_issue_transfer_identity"] = serde_json::json!(true);
