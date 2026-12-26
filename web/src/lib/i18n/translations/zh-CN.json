@@ -1428,6 +1428,33 @@
     "edit_title": "编辑发布"
   },
   "settings": {
+    "org_grants": {
+      "title": "审核组织授权",
+      "invalid_link": "请使用组织授权申请返回的审批链接。",
+      "load_failed": "无法加载组织授权申请。",
+      "decision_failed": "无法核实审批结果。请重新加载申请，查看当前状态。",
+      "unavailable": "仅账号本人或 Agent 所有者可在查看完整申请后审批。",
+      "approved": "组织授权已批准。",
+      "denied": "组织授权申请已拒绝。",
+      "expired": "已超过审核截止时间。请重新提交申请。",
+      "superseded": "提交申请后，授权已变更。请重新提交申请。",
+      "organization": "组织",
+      "account": "账号",
+      "client": "客户端",
+      "permission": "权限",
+      "repositories": "仓库",
+      "expires_at": "授权到期时间",
+      "review_deadline": "审核截止时间",
+      "current": "当前授权",
+      "requested": "申请授权",
+      "no_current": "没有生效的授权。",
+      "no_repositories": "无仓库",
+      "no_access": "不可访问",
+      "read": "只读",
+      "write": "读写",
+      "approve": "批准授权",
+      "deny": "拒绝申请"
+    },
     "device": {
       "title": "授权 ifg 登录",
       "warning": "只输入你本人终端生成的验证码。请勿使用他人发来的验证码。",
