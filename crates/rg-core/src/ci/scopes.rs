@@ -176,12 +176,12 @@ pub async fn describe(
     Ok(sources)
 }
 
-async fn approved(
+pub async fn current_approval_count(
     db: &DatabaseConnection,
     repo: &repository::Model,
     job_id: i64,
     environment: &ci_environment::Model,
-) -> Result<bool> {
+) -> Result<u64> {
     let allowed: Vec<i64> = environment
         .allowed_approver_ids
         .as_deref()
@@ -201,7 +201,7 @@ async fn approved(
             count += 1;
         }
     }
-    Ok(environment.required_approvals > 0 && count >= environment.required_approvals)
+    Ok(count)
 }
 
 pub async fn resolve_for_job(
@@ -219,23 +219,30 @@ pub async fn resolve_for_job(
     let repo = repo_ops::find_by_id(db, pipeline.repo_id)
         .await?
         .context("CI job repository no longer exists")?;
-    let mut environment_name = job.and_then(|job| job.environment_name.as_deref());
-    let mut environment_id = None;
+    let environment_name = job.and_then(|job| job.environment_name.as_deref());
     if let Some(job) = job {
         if let Some(id) = job.environment_id {
             let env = ci_environment_ops::find_by_id(db, id)
                 .await?
                 .filter(|env| env.repo_id == repo.id)
                 .context("CI job environment no longer exists in this repository")?;
-            if env.protected && !approved(db, &repo, job.id, &env).await? {
+            if env.protected
+                && (env.required_approvals <= 0
+                    || current_approval_count(db, &repo, job.id, &env).await?
+                        < env.required_approvals as u64)
+            {
                 anyhow::bail!("protected CI environment approvals are no longer valid");
             }
-            // A rename keeps the identity but disables the old name as a
-            // source for legacy variables until the workflow is updated.
-            if environment_name != Some(env.name.as_str()) {
-                environment_name = None;
-            }
-            environment_id = Some(id);
+            return resolve_entries(
+                db,
+                pipeline,
+                Some(job),
+                &repo,
+                Some(&env.name),
+                Some(id),
+                key,
+            )
+            .await;
         } else if let Some(name) = environment_name {
             if ci_environment_ops::find_by_name(db, repo.id, name)
                 .await?
@@ -245,6 +252,18 @@ pub async fn resolve_for_job(
             }
         }
     }
+    resolve_entries(db, pipeline, job, &repo, environment_name, None, key).await
+}
+
+async fn resolve_entries(
+    db: &DatabaseConnection,
+    pipeline: &pipeline::Model,
+    job: Option<&pipeline_job::Model>,
+    repo: &repository::Model,
+    environment_name: Option<&str>,
+    environment_id: Option<i64>,
+    key: Option<&str>,
+) -> Result<ResolvedConfiguration> {
     let draft = crate::repo::draft::find_namespace(db, repo.id, &pipeline.ref_name)
         .await?
         .is_some();
@@ -252,14 +271,14 @@ pub async fn resolve_for_job(
         || pipeline.trigger_type.starts_with("pull_request")
         || pipeline.ref_name.starts_with("refs/pull/");
     let actor_allowed = match pipeline.triggered_by {
-        Some(actor) => crate::repo::service::ci_dispatch_access(db, &repo, actor, true).await?,
+        Some(actor) => crate::repo::service::ci_dispatch_access(db, repo, actor, true).await?,
         None => true,
     };
     let trusted = !untrusted && actor_allowed;
     let key = key.map(derive_key);
     let entries = candidates(
         db,
-        &repo,
+        repo,
         environment_name.filter(|_| trusted),
         environment_id.filter(|_| trusted),
         trusted,

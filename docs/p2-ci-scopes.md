@@ -10,7 +10,7 @@ Within each type, environment, repository and organization are evaluated in that
 
 ## Storage and recovery
 
-Migration `m20261226_130001_create_ci_scopes` adds `ci_org_configs`, `ci_org_config_repositories`, `ci_environment_secrets`, and `ci_job_secret_masks`. Organization and environment deletion cascade to their scoped configuration. A deleted environment's same-name legacy Variables are cleared. Environment deletion with pipeline history still returns a conflict.
+Migration `m20261226_130001_create_ci_scopes` adds `ci_org_configs`, `ci_org_config_repositories`, `ci_environment_secrets`, and `ci_job_secret_masks`. Organization and environment deletion cascade to their scoped configuration. Legacy environment Variables follow a rename and are cleared on environment deletion. Environment deletion with pipeline history still returns a conflict.
 
 Scoped Secrets share the repository Secret encryption envelope and key. The external Runner uses an encrypted per-job snapshot for redaction, so replacing or deleting a configuration value during an assignment does not affect that assignment's masking. Cleanly drain outstanding external assignments before upgrading. Restore the database together with its matching encryption configuration. This migration is forward-only. For full rollback, restore a pre-upgrade database backup with the corresponding server and encryption configuration. Updating an individual Secret is supported with `set`. Changing the instance encryption key requires re-entering affected Secret values under the new key, as with existing repository Secrets.
 

@@ -304,10 +304,13 @@ pub async fn approve(
         Ok(false) => return AppError::conflict("user already approved this job").into_response(),
         Err(error) => return AppError::internal(error).into_response(),
     }
-    let approvals = match rg_db::ops::ci_environment_ops::count_approvals(&state.db, job_id).await {
-        Ok(count) => count,
-        Err(error) => return AppError::internal(error).into_response(),
-    };
+    let approvals =
+        match rg_core::ci::scopes::current_approval_count(&state.db, &repo, job_id, &environment)
+            .await
+        {
+            Ok(count) => count,
+            Err(error) => return AppError::internal(error).into_response(),
+        };
     let mut released = false;
     if approvals >= environment.required_approvals as u64 {
         released =

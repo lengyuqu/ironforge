@@ -44,8 +44,33 @@ pub async fn update(
     db: &DatabaseConnection,
     model: ci_environment::ActiveModel,
 ) -> Result<ci_environment::Model> {
-    model.update(db).await.context("db: update CI environment")
+    let id = *model.id.as_ref();
+    let txn = db.begin().await?;
+    lock_environment(&txn, id).await?;
+    let old = ci_environment::Entity::find_by_id(id)
+        .one(&txn)
+        .await?
+        .context("CI environment no longer exists")?;
+    let updated = model
+        .update(&txn)
+        .await
+        .context("db: update CI environment")?;
+    if old.name != updated.name {
+        ci_variable::Entity::update_many()
+            .filter(ci_variable::Column::RepoId.eq(old.repo_id))
+            .filter(ci_variable::Column::Environment.eq(old.name))
+            .col_expr(
+                ci_variable::Column::Environment,
+                Expr::value(updated.name.clone()),
+            )
+            .exec(&txn)
+            .await
+            .context("db: move variables with renamed CI environment")?;
+    }
+    txn.commit().await?;
+    Ok(updated)
 }
+
 #[derive(Debug, thiserror::Error)]
 #[error("environment is referenced by pipeline history")]
 pub struct InUse;

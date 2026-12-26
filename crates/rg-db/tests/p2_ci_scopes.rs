@@ -225,13 +225,28 @@ async fn upgrades_old_ci_data_and_keeps_scope_writes_and_cleanup_consistent() {
         ci_scope_ops::repository_ids(&db, config.id).await.unwrap(),
         picked
     );
+    let mut rename: ci_environment::ActiveModel = env.clone().into();
+    rename.name = Set("renamed-environment".into());
+    ci_environment_ops::update(&db, rename).await.unwrap();
+    assert!(
+        ci_variable_ops::find(&db, private.id, "LEGACY_VARIABLE", "staging")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        ci_variable_ops::find(&db, private.id, "LEGACY_VARIABLE", "renamed-environment")
+            .await
+            .unwrap()
+            .is_some()
+    );
     ci_environment_ops::delete(&db, env.id).await.unwrap();
     assert!(ci_scope_ops::env_list(&db, env.id)
         .await
         .unwrap()
         .is_empty());
     assert!(
-        ci_variable_ops::find(&db, private.id, "LEGACY_VARIABLE", "staging")
+        ci_variable_ops::find(&db, private.id, "LEGACY_VARIABLE", "renamed-environment")
             .await
             .unwrap()
             .is_none()
@@ -290,12 +305,13 @@ async fn upgrades_old_ci_data_and_keeps_scope_writes_and_cleanup_consistent() {
     ci_scope_ops::org_set(&db, write("restore-probe".into(), "all", &[]))
         .await
         .unwrap();
-    assert!(
-        pipeline_ops::delete_pipeline_cascade(&db, run.id)
-            .await
-            .unwrap()
-            > 0
-    );
+    pipeline_ops::delete_pipeline_cascade(&db, run.id)
+        .await
+        .unwrap();
+    assert!(pipeline_ops::get_pipeline(&db, run.id)
+        .await
+        .unwrap()
+        .is_none());
     assert!(ci_scope_ops::load_mask(&db, job.id)
         .await
         .unwrap()
