@@ -52,14 +52,23 @@ async fn historical_ownership_and_project_conflicts_survive_upgrade() {
         updated_at: Set(now),
         ..Default::default()
     };
-    let moved = model(b, 2).insert(&db).await.unwrap();
-    let other = model(a, 1).insert(&db).await.unwrap();
-    for (number, id) in [(1, moved.id), (3, moved.id), (7, moved.id), (7, other.id)] {
+    // Only return IDs here. The legacy issues table predates lock_reason.
+    let moved_id = issue::Entity::insert(model(b, 2))
+        .exec(&db)
+        .await
+        .unwrap()
+        .last_insert_id;
+    let other_id = issue::Entity::insert(model(a, 1))
+        .exec(&db)
+        .await
+        .unwrap()
+        .last_insert_id;
+    for (number, id) in [(1, moved_id), (3, moved_id), (7, moved_id), (7, other_id)] {
         issue_transfer::ActiveModel {
             from_repo_id: Set(a),
             from_number: Set(number),
             to_repo_id: Set(b),
-            to_number: Set(if id == moved.id { 2 } else { 9 }),
+            to_number: Set(if id == moved_id { 2 } else { 9 }),
             issue_id: Set(id),
             created_at: Set(now),
             ..Default::default()
@@ -84,7 +93,7 @@ async fn historical_ownership_and_project_conflicts_survive_upgrade() {
     let link = |repo, kind: &str, note: &str| project_item::ActiveModel {
         project_id: Set(project_id),
         source_repo_id: Set(repo),
-        object_id: Set(moved.id),
+        object_id: Set(moved_id),
         object_type: Set(kind.into()),
         note: Set(Some(note.into())),
         status: Set("done".into()),
@@ -120,7 +129,7 @@ async fn historical_ownership_and_project_conflicts_survive_upgrade() {
     assert!(issue_ops::number_owner(&db, a, 7).await.is_err());
     assert_eq!(
         issue_ops::number_owner(&db, a, 3).await.unwrap(),
-        Some(moved.id)
+        Some(moved_id)
     );
     assert_eq!(issue_ops::next_number(&db, a).await.unwrap(), 8);
     assert_eq!(issue_ops::next_number(&db, b).await.unwrap(), 10);
