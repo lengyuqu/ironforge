@@ -76,6 +76,9 @@ pub struct Refinements {
     pub locked: Option<bool>,
     pub commenter: Option<String>,
     pub comments: Option<StarRange>,
+    pub interactions: Option<StarRange>,
+    pub reactions: Option<StarRange>,
+    pub team_mentions: Option<super::filters::RepoSelector>,
     pub closed: Option<Days>,
     pub match_fields: Option<Vec<MatchField>>,
     pub license: Option<String>,
@@ -128,6 +131,26 @@ impl Refinements {
                 StarRange::parse_named(value, &key)?,
                 &key,
             )?,
+            "team-mentions" | "team-mention" if item => {
+                let name = value.strip_prefix('@').unwrap_or(value);
+                let mut team = super::filters::RepoSelector::parse(name)?;
+                team.owner.make_ascii_lowercase();
+                team.name.make_ascii_lowercase();
+                set_once(&mut self.team_mentions, team, "team-mentions")?;
+            }
+            "interactions" | "reactions" if kind == Kind::Issues => {
+                let range = StarRange::parse_named(value, &key)?;
+                if key == "interactions" {
+                    set_once(&mut self.interactions, range, &key)?;
+                } else {
+                    set_once(&mut self.reactions, range, &key)?;
+                }
+            }
+            "interactions" | "reactions" if kind == Kind::Pulls => {
+                return Err(invalid(format!(
+                    "{key} requires issue reaction data; pull request reactions are unavailable"
+                )));
+            }
             "closed" if item => set_once(&mut self.closed, Days::parse(value)?, &key)?,
             "match" if item => {
                 let mut fields = value
@@ -169,8 +192,9 @@ impl Refinements {
             }
             "merge" if commit => set_once(&mut self.merge, parse_bool(value, &key)?, &key)?,
             "project" | "no-project" | "locked" | "commenter" | "comments" | "closed" | "match"
-            | "license" | "forks" | "topics" | "size" | "author-email" | "committer"
-            | "author-date" | "committer-date" | "parent" | "merge" => {
+            | "team-mentions" | "team-mention" | "interactions" | "reactions" | "license"
+            | "forks" | "topics" | "size" | "author-email" | "committer" | "author-date"
+            | "committer-date" | "parent" | "merge" => {
                 return Err(invalid(format!(
                     "{key} does not filter {} search",
                     kind.result_type()
@@ -194,6 +218,9 @@ impl Refinements {
             ("locked", self.locked.is_some()),
             ("commenter", self.commenter.is_some()),
             ("comments", self.comments.is_some()),
+            ("interactions", self.interactions.is_some()),
+            ("reactions", self.reactions.is_some()),
+            ("team_mentions", self.team_mentions.is_some()),
             ("closed", self.closed.is_some()),
             ("match", self.match_fields.is_some()),
             ("license", self.license.is_some()),

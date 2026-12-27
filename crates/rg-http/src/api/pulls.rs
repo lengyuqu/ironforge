@@ -230,6 +230,8 @@ pub struct MergeQueueEntryResponse {
 
 #[derive(Deserialize)]
 pub struct ListQuery {
+    /// Explicit advanced search query.
+    pub query: Option<String>,
     pub state: Option<String>,
     /// Author username (or `@me`).
     #[serde(default)]
@@ -315,6 +317,7 @@ async fn filter_user_id(state: &AppState, headers: &axum::http::HeaderMap, raw: 
     params(
         ("owner" = String, Path, description = "owner"),
         ("name" = String, Path, description = "name"),
+        ("query" = Option<String>, Query, description = "Repository-scoped advanced search query. Cannot be combined with q or search"),
     ),
     responses(
         (status = 200, description = "Success", body = serde_json::Value),
@@ -349,6 +352,23 @@ pub async fn list_prs(
         .unwrap_or_default();
     let state_filter = params.state.as_deref();
     let pagination = params.pagination.clamp();
+    if params.query.is_some() {
+        let scope = super::list_query::Scope {
+            state: &state,
+            headers: &headers,
+            owner: &owner,
+            name: &repo,
+            grant: None,
+        };
+        return super::list_query::within_budget(query_pulls(
+            &scope,
+            &params,
+            &labels,
+            &pagination,
+        ))
+        .await
+        .into_response();
+    }
     let mut filter = rg_db::ops::pull_request_ops::PullListFilter::default();
     let mut applied: Vec<&'static str> = Vec::new();
     if let Some(author) = params.author.as_deref() {
@@ -431,32 +451,10 @@ pub async fn list_prs(
     .await
     {
         Ok((data, total)) => {
-            // T26: one batch lookup for the whole page; `author_id` is unchanged.
-            let data =
-                super::actor_ref::annotate(&state, data, "author_ref", |pr| pr.author_id).await;
-            let mut items = Vec::with_capacity(data.len());
-            for row in data {
-                let head_repo_id = row.row.head_repo_id;
-                let mut value = match serde_json::to_value(&row) {
-                    Ok(value) => value,
-                    Err(error) => {
-                        return AppError::internal(format!(
-                            "could not encode pull request: {error}"
-                        ))
-                        .into_response()
-                    }
-                };
-                if let Some(head_repo_id) = head_repo_id {
-                    if let Ok(Some((head_owner, head_name))) =
-                        rg_core::repo::service::repo_owner_and_name_by_id(&state.db, head_repo_id)
-                            .await
-                    {
-                        value["head_repo_owner"] = serde_json::json!(head_owner);
-                        value["head_repo_name"] = serde_json::json!(head_name);
-                    }
-                }
-                items.push(value);
-            }
+            let items = match list_items(&state, data).await {
+                Ok(items) => items,
+                Err(error) => return error.into_response(),
+            };
             let mut body =
                 serde_json::to_value(PaginatedResponse::new(items, &pagination, total as u64))
                     .unwrap_or_else(|_| serde_json::json!({"data": [], "pagination": {}}));
@@ -470,6 +468,75 @@ pub async fn list_prs(
         }
         Err(e) => AppError::from(e).into_response(),
     }
+}
+
+async fn query_pulls(
+    scope: &super::list_query::Scope<'_>,
+    params: &ListQuery,
+    labels: &[String],
+    pagination: &PaginationParams,
+) -> Result<Json<serde_json::Value>, AppError> {
+    use rg_core::search::filters::Kind;
+    use rg_db::entities::pull_request;
+    use sea_orm::{ColumnTrait, QueryFilter};
+
+    if params.q.is_some() || params.search.is_some() {
+        return Err(AppError::bad_request(
+            "advanced pull request queries conflict with q and search",
+        ));
+    }
+    let filters = super::list_query::filters(
+        params.query.as_deref(),
+        Kind::Pulls,
+        [
+            (
+                "state",
+                params.state.as_deref().filter(|state| *state != "all"),
+            ),
+            ("author", params.author.as_deref()),
+            ("assignee", params.assignee.as_deref()),
+            ("base", params.base.as_deref()),
+            ("head", params.head.as_deref()),
+            ("draft", params.draft.as_deref()),
+        ],
+        labels.iter().map(String::as_str),
+    )?;
+    let page = scope.search(Kind::Pulls, filters, pagination).await?;
+    let rows = if page.ids.is_empty() {
+        Vec::new()
+    } else {
+        pull_request::Entity::find()
+            .filter(pull_request::Column::RepoId.eq(page.repository_id))
+            .filter(pull_request::Column::Id.is_in(page.ids.iter().copied()))
+            .all(&scope.state.db)
+            .await?
+    };
+    let rows = super::list_query::in_search_order(rows, |pr| pr.id, &page)?;
+    let items = list_items(scope.state, rows).await?;
+    scope.respond(page, items, pagination).await
+}
+
+async fn list_items(
+    state: &AppState,
+    data: Vec<rg_db::entities::pull_request::Model>,
+) -> Result<Vec<serde_json::Value>, AppError> {
+    // One batch lookup for the whole page; `author_id` is unchanged.
+    let data = super::actor_ref::annotate(state, data, "author_ref", |pr| pr.author_id).await;
+    let mut items = Vec::with_capacity(data.len());
+    for row in data {
+        let head_repo_id = row.row.head_repo_id;
+        let mut value = serde_json::to_value(&row).map_err(AppError::internal)?;
+        if let Some(head_repo_id) = head_repo_id {
+            if let Ok(Some((head_owner, head_name))) =
+                rg_core::repo::service::repo_owner_and_name_by_id(&state.db, head_repo_id).await
+            {
+                value["head_repo_owner"] = serde_json::json!(head_owner);
+                value["head_repo_name"] = serde_json::json!(head_name);
+            }
+        }
+        items.push(value);
+    }
+    Ok(items)
 }
 
 #[utoipa::path(

@@ -180,6 +180,10 @@ pub struct ReactionSummary {
 
 #[derive(Deserialize)]
 pub struct ListQuery {
+    /// Explicit advanced search query.
+    pub query: Option<String>,
+    /// A user mentioned in the title, body or discussion.
+    pub mention: Option<String>,
     /// bug, feature, task, or none (untyped).
     pub issue_type: Option<String>,
     pub state: Option<String>,
@@ -199,7 +203,7 @@ pub struct ListQuery {
     /// Case-insensitive substring of the issue title or body.
     pub q: Option<String>,
     #[serde(default)]
-    pub sort: IssueSort,
+    pub sort: Option<IssueSort>,
     #[serde(flatten)]
     pub pagination: PaginationParams,
 }
@@ -412,6 +416,8 @@ pub struct CommentResponse {
         ("author" = Option<String>, Query, description = "Author username, or @me for the authenticated caller"),
         ("milestone" = Option<String>, Query, description = "Milestone id, none or *"),
         ("q" = Option<String>, Query, description = "Search issue titles and bodies"),
+        ("query" = Option<String>, Query, description = "Repository-scoped advanced search query. Cannot be combined with q"),
+        ("mention" = Option<String>, Query, description = "Filter issues that mention this username or @me"),
         ("sort" = Option<String>, Query, description = "newest (default), oldest, recently_updated, least_recently_updated"),
     ),
     responses(
@@ -441,6 +447,18 @@ pub async fn list_issues(
         }
     }
     let pagination = params.pagination.clamp();
+    if params.query.is_some() || params.mention.is_some() {
+        let scope = super::list_query::Scope {
+            state: &state,
+            headers: &headers,
+            owner: &owner,
+            name: &repo,
+            grant: grant.as_deref(),
+        };
+        return super::list_query::within_budget(query_issues(&scope, &params, &pagination))
+            .await
+            .into_response();
+    }
     let limit = pagination.limit();
     let keyword = params.q.as_deref().map(str::trim).filter(|q| !q.is_empty());
     if keyword.is_some_and(|q| q.chars().count() > 200) {
@@ -537,7 +555,7 @@ pub async fn list_issues(
         assignee_id: assignee,
         author_id: author,
         keyword,
-        sort: params.sort,
+        sort: params.sort.unwrap_or_default(),
     };
     match list_by_repo_filtered(
         &state.db,
@@ -554,6 +572,56 @@ pub async fn list_issues(
         }
         Err(e) => AppError::from(e).into_response(),
     }
+}
+
+async fn query_issues(
+    scope: &super::list_query::Scope<'_>,
+    params: &ListQuery,
+    pagination: &PaginationParams,
+) -> Result<Json<Value>, AppError> {
+    use rg_core::search::filters::Kind;
+    use rg_db::entities::issue;
+    use sea_orm::{ColumnTrait, EntityTrait, QueryFilter};
+
+    if params.q.is_some() || params.label_id.is_some() || params.sort.is_some() {
+        return Err(AppError::bad_request(
+            "advanced issue queries conflict with q, label_id and sort parameters; use query qualifiers for labels and sorting",
+        ));
+    }
+    let mut filters = super::list_query::filters(
+        params.query.as_deref(),
+        Kind::Issues,
+        [
+            (
+                "state",
+                params.state.as_deref().filter(|state| *state != "all"),
+            ),
+            ("author", params.author.as_deref()),
+            ("assignee", params.assignee.as_deref()),
+            ("milestone", params.milestone.as_deref()),
+            ("mentions", params.mention.as_deref()),
+        ],
+        params
+            .labels
+            .as_deref()
+            .into_iter()
+            .flat_map(|labels| labels.split(',')),
+    )?;
+    filters.issue_type.clone_from(&params.issue_type);
+    let page = scope.search(Kind::Issues, filters, pagination).await?;
+    let rows = if page.ids.is_empty() {
+        Vec::new()
+    } else {
+        issue::Entity::find()
+            .filter(issue::Column::RepoId.eq(page.repository_id))
+            .filter(issue::Column::DeletedAt.is_null())
+            .filter(issue::Column::Id.is_in(page.ids.iter().copied()))
+            .all(&scope.state.db)
+            .await?
+    };
+    let rows = super::list_query::in_search_order(rows, |issue| issue.id, &page)?;
+    let data = issues_with_authors(&scope.state.db, rows).await;
+    scope.respond(page, data, pagination).await
 }
 
 #[utoipa::path(
