@@ -602,7 +602,12 @@ pub async fn copy_structure(
     let tx = access::begin(db).await?;
     let project =
         service::create_in_transaction(&tx, dest, options.name, options.description).await?;
-    access::lock(&tx, source, source_project_id, Role::Viewer).await?;
+    let source_row = access::lock(&tx, source, source_project_id, Role::Viewer).await?;
+    if options.drafts && !access::has_explicit_role(&tx, source, &source_row).await? {
+        return Err(ProjectError::Forbidden(
+            "copying project drafts requires an explicit project role".into(),
+        ));
+    }
     let mut field_keys = HashMap::new();
     for row in fields_in(&tx, source_project_id).await? {
         let copied = field::ActiveModel {

@@ -5,7 +5,7 @@
 //!   POST   /projects                       — create project
 //!   GET    /projects                       — list own projects (paginated)
 //!   GET    /projects/{id}                  — view project with visible totals
-//!   PATCH  /projects/{id}                  — edit name/description (versioned)
+//!   PATCH  /projects/{id}                  — edit project details (versioned)
 //!   POST   /projects/{id}/close            — close project (versioned)
 //!   POST   /projects/{id}/reopen           — reopen project (versioned)
 //!
@@ -35,6 +35,9 @@ use crate::api::auth::extract_claims;
 use crate::error::AppError;
 use crate::pagination::{PaginationMeta, PaginationParams};
 use crate::AppState;
+
+#[path = "project_item_query.rs"]
+mod item_query;
 
 // ── Request DTOs ─────────────────────────────────────────────────────────
 
@@ -70,6 +73,16 @@ pub struct UpdateProjectRequest {
         deserialize_with = "deserialize_nullable_string"
     )]
     pub description: Option<Option<String>>,
+    /// Markdown text. Omit to leave unchanged, or send null to clear.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_nullable_string"
+    )]
+    pub readme: Option<Option<String>>,
+    /// `private` or `organization`. Personal projects are always private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visibility: Option<String>,
     pub expected_version: i64,
 }
 
@@ -129,6 +142,7 @@ pub struct ListProjectsQuery {
 #[derive(Debug, Deserialize)]
 pub struct ListProjectItemsQuery {
     pub organization_id: Option<i64>,
+    pub query: Option<String>,
     pub search: Option<String>,
     /// `todo`, `in_progress` or `done`
     #[serde(default)]
@@ -179,6 +193,9 @@ pub struct ProjectResponse {
     pub can_edit_items: Option<bool>,
     pub name: String,
     pub description: Option<String>,
+    pub readme: Option<String>,
+    /// `private` or `organization`.
+    pub visibility: String,
     /// `open` or `closed`
     pub state: String,
     #[serde(default)]
@@ -240,9 +257,9 @@ pub struct ProjectListResponse {
 pub struct ProjectItemsResponse {
     pub data: Vec<ProjectItemResponse>,
     pub pagination: PaginationMeta,
-    /// Visible items in the project (independent of list filters).
+    /// Matching visible items for a query or advanced filter. Otherwise all visible project items.
     pub item_count: u64,
-    /// Status counts over every visible item in the project.
+    /// Per-status counts over the same visible items as item_count.
     pub status_counts: StatusCountsDto,
 }
 
@@ -333,6 +350,14 @@ pub(super) fn project_response(
             .and(role.map(|role| project.deleted_at.is_none() && role >= Role::Editor)),
         name: project.name,
         description: project.description,
+        readme: project.readme,
+        visibility: if project.organization_id.is_some()
+            && project.visibility == rg_core::project::VISIBILITY_ORGANIZATION
+        {
+            project.visibility
+        } else {
+            rg_core::project::VISIBILITY_PRIVATE.into()
+        },
         state: project.state,
         is_template: project.is_template,
         deleted_at: project.deleted_at.map(rfc3339),
@@ -397,7 +422,7 @@ async fn item_response(
     Ok(item_with_planning(entry, metadata))
 }
 
-fn search_term(raw: Option<&str>) -> Result<Option<&str>, AppError> {
+pub(super) fn search_term(raw: Option<&str>) -> Result<Option<&str>, AppError> {
     let term = raw.map(str::trim);
     if term.is_some_and(|term| term.is_empty() || term.chars().count() > 200) {
         return Err(AppError::bad_request(
@@ -566,8 +591,12 @@ pub async fn update_project(
         &state.db,
         caller.actor(query.organization_id),
         project_id,
-        body.name.as_deref(),
-        body.description.as_ref().map(|value| value.as_deref()),
+        rg_core::project::service::EditProject {
+            name: body.name.as_deref(),
+            description: body.description.as_ref().map(|value| value.as_deref()),
+            readme: body.readme.as_ref().map(|value| value.as_deref()),
+            visibility: body.visibility.as_deref(),
+        },
         body.expected_version,
     )
     .await?;
@@ -656,6 +685,7 @@ pub async fn reopen_project(
     tag = "Projects",
     params(
         ("search" = Option<String>, Query, description = "Match titles, notes and field values of visible items"),
+        ("query" = Option<String>, Query, description = "Combine item filters with AND and quoted values. Negation and OR are rejected. Counts reflect matches."),
         ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("id" = i64, Path, description = "Project id"),
         ("status" = Option<String>, Query, description = "todo, in_progress or done"),
@@ -684,7 +714,7 @@ pub async fn list_project_items(
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
     let pagination = query.pagination.clamp();
-    let filter = rg_core::project::ItemFilter {
+    let mut filter = rg_core::project::ItemFilter {
         search: search_term(query.search.as_deref())?.map(str::to_owned),
         status: match query.status.as_deref() {
             None | Some("") | Some("all") => None,
@@ -720,7 +750,11 @@ pub async fn list_project_items(
             }
         },
         archived: query.archived,
+        ..Default::default()
     };
+    if let Some(query) = query.query {
+        item_query::apply(&mut filter, &query)?;
+    }
     let page = rg_core::project::service::list_items(
         &state.db,
         caller.actor(query.organization_id),

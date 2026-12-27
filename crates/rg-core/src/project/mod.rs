@@ -24,6 +24,9 @@ pub const OBJECT_TYPES: [&str; 2] = ["issue", "pr"];
 pub const PROJECT_OPEN: &str = "open";
 pub const PROJECT_CLOSED: &str = "closed";
 
+pub const VISIBILITY_PRIVATE: &str = "private";
+pub const VISIBILITY_ORGANIZATION: &str = "organization";
+
 /// Errors raised by the project service, carrying the stable codes the API
 /// exposes to clients.
 #[derive(Debug, thiserror::Error)]
@@ -117,8 +120,7 @@ pub struct VisibleItem {
     pub object_state: String,
 }
 
-/// Filters for [`service::list_items`]. `status_counts` is always computed
-/// over every visible item, independent of these filters.
+/// Filters for [`service::list_items`].
 #[derive(Debug, Clone, Default)]
 pub struct ItemFilter {
     pub search: Option<String>,
@@ -130,6 +132,8 @@ pub struct ItemFilter {
     pub label: Option<String>,
     pub object_state: Option<String>,
     pub archived: Option<bool>,
+    /// Count matches even when only legacy basic predicates were supplied.
+    pub matching_counts: bool,
 }
 
 /// One page of visible items plus the visible totals.

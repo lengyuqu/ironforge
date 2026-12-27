@@ -10,7 +10,7 @@ use sea_orm::{
 };
 use serde::Serialize;
 
-use super::{ProjectError, ProjectResult};
+use super::{ProjectError, ProjectResult, VISIBILITY_ORGANIZATION};
 
 #[derive(Clone, Copy)]
 pub struct Actor<'a> {
@@ -103,6 +103,7 @@ async fn member_role<C: ConnectionTrait>(
     org: &organization::Model,
     project_id: i64,
     user: i64,
+    organization_viewer: bool,
 ) -> ProjectResult<Option<Role>> {
     let Some(member) = org_member(db, org, user).await? else {
         return Ok(None);
@@ -113,7 +114,9 @@ async fn member_role<C: ConnectionTrait>(
     let grant = project_member_role::Entity::find_by_id((project_id, member.id))
         .one(db)
         .await?;
-    Ok(grant.and_then(|row| Role::parse(&row.role)))
+    Ok(grant
+        .and_then(|row| Role::parse(&row.role))
+        .or_else(|| organization_viewer.then_some(Role::Viewer)))
 }
 
 pub(super) async fn effective_org<C: ConnectionTrait>(
@@ -153,6 +156,24 @@ pub async fn role_for<C: ConnectionTrait>(
     actor: Actor<'_>,
     row: &project::Model,
 ) -> ProjectResult<Option<Role>> {
+    role_with_visibility(db, actor, row, true).await
+}
+
+/// Drafts have no source repository to authorize until conversion.
+pub(super) async fn has_explicit_role<C: ConnectionTrait>(
+    db: &C,
+    actor: Actor<'_>,
+    row: &project::Model,
+) -> ProjectResult<bool> {
+    Ok(role_with_visibility(db, actor, row, false).await?.is_some())
+}
+
+async fn role_with_visibility<C: ConnectionTrait>(
+    db: &C,
+    actor: Actor<'_>,
+    row: &project::Model,
+    include_organization_viewer: bool,
+) -> ProjectResult<Option<Role>> {
     if row.organization_id != actor.organization_id {
         return Ok(None);
     }
@@ -165,12 +186,17 @@ pub async fn role_for<C: ConnectionTrait>(
     else {
         return Ok(None);
     };
-    let role = member_role(db, &org, row.id, actor.id).await?;
+    let organization_viewer = include_organization_viewer
+        && actor.allow_repos.is_none()
+        && row.visibility == VISIBILITY_ORGANIZATION;
+    let role = member_role(db, &org, row.id, actor.id, organization_viewer).await?;
     let role = match (role, crate::agent::owner_cap(db, actor.id).await?) {
         (role, crate::agent::OwnerCap::None) => role,
-        (Some(role), crate::agent::OwnerCap::Owner(owner)) => member_role(db, &org, row.id, owner)
-            .await?
-            .map(|owner_role| role.min(owner_role).min(Role::Editor)),
+        (Some(role), crate::agent::OwnerCap::Owner(owner)) => {
+            member_role(db, &org, row.id, owner, organization_viewer)
+                .await?
+                .map(|owner_role| role.min(owner_role).min(Role::Editor))
+        }
         _ => None,
     };
     Ok(role)
@@ -308,7 +334,7 @@ pub async fn roles(
     let mut roles = Vec::new();
     for member in org_ops::list_org_members(db, org.id).await? {
         let inherited = inherited_manager(&org, &member);
-        if let Some(role) = member_role(db, &org, project_id, member.user_id).await? {
+        if let Some(role) = member_role(db, &org, project_id, member.user_id, false).await? {
             if let Some(user) = user_ops::find_by_id(db, member.user_id).await? {
                 roles.push(MemberRole {
                     username: user.username,
@@ -418,9 +444,7 @@ pub(super) async fn touch_project(
         tx,
         project.id,
         project.version,
-        None,
-        None,
-        None,
+        project_ops::ProjectChanges::default(),
         Utc::now(),
     )
     .await?
