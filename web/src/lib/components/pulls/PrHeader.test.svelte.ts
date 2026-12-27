@@ -3,7 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/svelte';
 
 vi.mock('$lib/i18n', () => ({
   createT: () => (key: string, fallbackOrParams?: string | Record<string, unknown>) =>
-    typeof fallbackOrParams === 'string' ? fallbackOrParams : key,
+    typeof fallbackOrParams === 'string' ? fallbackOrParams : [key, fallbackOrParams?.author, fallbackOrParams?.date].filter(Boolean).join(' '),
   formatDate: (iso: string) => `fmt(${iso})`,
 }));
 
@@ -34,8 +34,7 @@ describe('PrHeader.svelte', () => {
     expect(screen.getByText('pulls.state.open')).toBeInTheDocument();
     expect(screen.getByText('feat')).toBeInTheDocument();
     expect(screen.getByText('main')).toBeInTheDocument();
-    expect(screen.getByText(/opened fmt\(2026-01-02T00:00:00Z\) by/)).toBeInTheDocument();
-    expect(screen.getByText('alice')).toBeInTheDocument();
+    expect(screen.getByText('issues.opened_by alice fmt(2026-01-02T00:00:00Z)')).toBeInTheDocument();
   });
 
   it('shows the draft badge and the mark-ready button for a draft PR', () => {
@@ -65,5 +64,12 @@ describe('PrHeader.svelte', () => {
     render(PrHeader, { pr: makePr({ state: 'closed' }), updatingDraft: false, onToggleDraft: () => {} });
     expect(screen.queryByText('pulls.convert_draft')).toBeNull();
     expect(screen.queryByText('pulls.mark_ready')).toBeNull();
+  });
+
+  it('renders the opening account from author_ref in localized metadata and body', () => {
+    const pr = makePr({ author: undefined, author_ref: { id: 5, username: 'builder', kind: 'agent' }, body: 'Hi' });
+    render(PrHeader, { pr, updatingDraft: false, onToggleDraft: () => {} });
+    expect(screen.getByText(/issues.opened_by builder/)).toBeInTheDocument();
+    expect(screen.getByText(/issues.commented builder/)).toBeInTheDocument();
   });
 });

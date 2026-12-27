@@ -82,6 +82,8 @@ export interface PullRequest {
   author_id: number;
   /** Display username — present only when an endpoint enriches it; render with fallback */
   author?: string | null;
+  /** Current PR list and detail responses identify the opening account here. */
+  author_ref?: { id: number; username: string; kind: 'human' | 'agent' } | null;
   head_branch: string;
   base_branch: string;
   head_sha?: string | null;
@@ -121,7 +123,20 @@ export interface TreeEntry {
 
 // ── Repo overview (tree / log / repo info) ──────────────────────────
 
+export type MergeMethod = 'merge' | 'squash' | 'rebase';
+
+export interface RepoMergePolicy {
+  version: number;
+  default_merge_method: MergeMethod;
+  allow_merge: boolean;
+  allow_squash: boolean;
+  allow_rebase: boolean;
+  delete_branch_on_merge: boolean;
+}
+
 export interface RepoInfo {
+  /** Older servers do not expose repository merge settings. */
+  merge_policy?: RepoMergePolicy;
   id: number;
   name: string;
   description: string | null;

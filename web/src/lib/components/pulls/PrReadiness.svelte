@@ -5,9 +5,13 @@
   import { pulls, type MergeReadiness } from '$lib/api/pulls';
   import { createT } from '$lib/i18n';
   import { toast } from '$lib/components/toast.svelte';
+  import { createLatest } from '$lib/utils/latest';
   import { toErrorMessage } from '$lib/utils/error';
+  import type { MergeMethod } from '$lib/types/entities';
 
   interface Props {
+    methods?: MergeMethod[];
+    strategy?: MergeMethod;
     owner: string;
     repo: string;
     prNumber: number;
@@ -15,30 +19,39 @@
     onChanged?: () => void | Promise<void>;
   }
 
-  let { owner, repo, prNumber, onChanged }: Props = $props();
+  let {
+    strategy = $bindable<MergeMethod>('merge'),
+    methods = ['merge', 'squash', 'rebase'],
+    owner, repo, prNumber, onChanged,
+  }: Props = $props();
 
   const t = createT();
 
-  let strategy = $state('merge');
   let readiness = $state<MergeReadiness | null>(null);
   let loading = $state(true);
   let error = $state('');
   let updating = $state(false);
 
+  const latest = createLatest();
   $effect(() => {
     void load(strategy);
+    return latest.invalidate;
   });
 
   async function load(current: string) {
+    const isCurrent = latest.begin();
     try {
       loading = true;
       error = '';
-      readiness = await pulls.mergeReadiness(owner, repo, prNumber, current);
+      readiness = null;
+      const result = await pulls.mergeReadiness(owner, repo, prNumber, current);
+      if (isCurrent()) readiness = result;
     } catch (e) {
+      if (!isCurrent()) return;
       error = toErrorMessage(e, t('pulls.readiness.load_failed'));
       readiness = null;
     } finally {
-      loading = false;
+      if (isCurrent()) loading = false;
     }
   }
 
@@ -71,10 +84,11 @@
 <section class="readiness-box" aria-live="polite">
   <header class="readiness-head">
     <h3>{t('pulls.readiness.title')}</h3>
-    <select bind:value={strategy} aria-label={t('pulls.readiness.strategy')} onchange={() => load(strategy)}>
-      <option value="merge">{t('pulls.merge.strategy.merge')}</option>
-      <option value="squash">{t('pulls.merge.strategy.squash')}</option>
-      <option value="rebase">{t('pulls.merge.strategy.rebase')}</option>
+    <select aria-label={t('pulls.readiness.strategy')} value={strategy}
+      onchange={(event) => strategy = event.currentTarget.value as MergeMethod}>
+      {#each methods as method}
+        <option value={method}>{t(`pulls.merge.strategy.${method}`)}</option>
+      {/each}
     </select>
   </header>
 

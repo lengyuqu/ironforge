@@ -13,6 +13,8 @@
     updatingDraft: boolean;
     onToggleDraft: () => void;
   } = $props();
+  const author = $derived(pr.author_ref?.username || pr.author || t('common.unknown'));
+  const date = $derived(formatDate(pr.created_at || ''));
 </script>
 
 <div class="pr-header">
@@ -23,7 +25,7 @@
     </span>
     {#if pr.is_draft}<span class="draft-badge">{t('pulls.draft')}</span>{/if}
     <span class="text-secondary">
-      opened {formatDate(pr.created_at || '')} by <strong>{pr.author || t('common.unknown')}</strong>
+      {t('issues.opened_by', { date, author })}
     </span>
     <span class="branch-pair">
       <span class="branch-label">{pr.head_branch}</span>
@@ -41,7 +43,7 @@
 {#if pr.body}
   <div class="pr-body">
     <div class="comment-header">
-      <strong>{pr.author || t('common.unknown')}</strong> commented
+      {t('issues.commented', { date, author })}
     </div>
     <div class="comment-body">{pr.body}</div>
   </div>
@@ -81,10 +83,13 @@
   .branch-pair {
     display: flex;
     align-items: center;
+    min-width: 0;
     gap: 6px;
   }
 
   .branch-label {
+    overflow-wrap: anywhere;
+    min-width: 0;
     padding: 2px 8px;
     border: 1px solid var(--border);
     border-radius: 4px;

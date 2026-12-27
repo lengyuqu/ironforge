@@ -20,6 +20,7 @@
   let watchersVersion = $state(0);
   let loadedScope = '';
   let loadVersion = 0;
+  let repoInfoFailed = $state(false);
 
   // Derive the active tab and whether the page uses the full-bleed file editor.
   let subpath = $derived.by(() => {
@@ -53,17 +54,21 @@
   async function refresh() {
     const scope = `${owner}/${repo}`;
     const ticket = ++loadVersion;
+    repoInfoFailed = false;
     try {
       const info = await repos.get(owner, repo);
       if (ticket === loadVersion && scope === `${owner}/${repo}`) {
         repoInfo = info;
       }
     } catch {
-      // Child pages render dedicated error/not-found states when repo access fails.
+      if (ticket === loadVersion) repoInfoFailed = true;
     }
   }
 
   setRepoContext({
+    get repoInfoFailed() {
+      return repoInfoFailed;
+    },
     get repoInfo() {
       return repoInfo;
     },
