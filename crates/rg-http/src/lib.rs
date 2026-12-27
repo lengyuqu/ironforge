@@ -2721,6 +2721,7 @@ async fn health(State(state): State<AppState>) -> impl IntoResponse {
             "status": overall,
             "version": env!("CARGO_PKG_VERSION"),
             "phase": 22,
+            "supports_repo_homepage": true,
             "checks": checks,
         })),
     )
