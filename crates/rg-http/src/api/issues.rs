@@ -2152,7 +2152,7 @@ async fn comments_with_authors(
     responses
 }
 
-async fn resolve_and_check_read_access(
+pub(super) async fn resolve_and_check_read_access(
     state: &AppState,
     headers: &HeaderMap,
     owner: &str,

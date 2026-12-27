@@ -162,6 +162,13 @@ pub async fn idempotency_middleware(
         .strip_prefix("/api/v1")
         .unwrap_or(req.uri().path())
         .to_string();
+    // Transactional handlers authorize the current object before replaying.
+    use rg_core::auth::route_meta::{self, Idempotency};
+    if route_meta::lookup(&path)
+        .is_some_and(|route| route.idempotency == Idempotency::Transactional)
+    {
+        return next.run(req).await;
+    }
     if !idempotency_supported(&path) {
         return AppError::coded(
             StatusCode::BAD_REQUEST,

@@ -258,6 +258,9 @@ mod legacy {
                 // Lifecycle writes recheck current repository privileges,
                 // identity and version on every request.
                 | ["repos", _, _, "issues", "deleted"]
+                // Artifact replay requires a currently authorized issue and a durable version.
+                | ["repos", _, _, "issues", _, "artifacts"]
+                | ["repos", _, _, "issues", _, "artifacts", _]
                 | ["repos", _, _, "issues", _, "lifecycle"]
                 // The binding itself is idempotent. Its reply reflects the
                 // live tag rather than an HTTP idempotency cache.

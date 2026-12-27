@@ -109,6 +109,8 @@ pub enum Idempotency {
     Unsupported,
     /// The response is stored and replayed, so it must carry no token or secret.
     Replayable,
+    /// The handler checks credentials and stores a receipt in the domain transaction.
+    Transactional,
 }
 
 /// One route's declaration. `path` is as registered in the router, relative to
@@ -172,6 +174,14 @@ impl RouteMeta {
     pub const fn checked(self) -> Self {
         Self {
             branch_limit: BranchLimit::HandlerChecked,
+            ..self
+        }
+    }
+
+    /// The handler is responsible for replays and authorization.
+    pub const fn transactional_idem(self) -> Self {
+        Self {
+            idempotency: Idempotency::Transactional,
             ..self
         }
     }
@@ -355,6 +365,12 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/issues/comments/{comment_id}/reactions")
         .open()
         .idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/artifacts")
+        .open()
+        .transactional_idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}")
+        .open()
+        .transactional_idem(),
     repo("/repos/{owner}/{name}/issues/{number}/assets")
         .open()
         .idem(),
@@ -934,8 +950,7 @@ pub fn branch_limited_write_allowed(path: &str) -> bool {
     lookup(path).is_some_and(|m| m.branch_limit != BranchLimit::Refused)
 }
 
-/// Whether an `Idempotency-Key` may be used on the route. A path that is not a
-/// declared route is refused.
+/// Whether the middleware may replay a cached response for the route.
 pub fn idempotency_replayable(path: &str) -> bool {
     lookup(path).is_some_and(|m| m.idempotency == Idempotency::Replayable)
 }
