@@ -341,6 +341,8 @@ pub const ROUTES: &[RouteMeta] = &[
         .open()
         .idem(),
     other_repos("/repos/{owner}/{name}/issues/{number}/transfer").open(),
+    // These issue routes admit a source-scoped token and explicitly check
+    // every secondary repository's grant and token scope in the handler.
     repo("/repos/{owner}/{name}/issues/{number}/develop")
         .checked()
         .idem(),

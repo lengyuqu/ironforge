@@ -25,7 +25,7 @@
 //! than silently ignored, so a client never retries believing it is protected.
 
 use axum::body::Body;
-use axum::extract::{Request, State};
+use axum::extract::{FromRequestParts, MatchedPath, Path, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
@@ -198,7 +198,7 @@ pub async fn idempotency_middleware(
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string);
-    let (parts, body) = req.into_parts();
+    let (mut parts, body) = req.into_parts();
     let body_bytes = match axum::body::to_bytes(body, MAX_REQUEST_BYTES).await {
         Ok(bytes) => bytes,
         Err(_) => {
@@ -210,12 +210,46 @@ pub async fn idempotency_middleware(
             .into_response()
         }
     };
-    let target = parts
+    let mut target = parts
         .uri
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or("")
         .to_string();
+    let explicit_develop = parts.method == Method::POST
+        && parts.extensions.get::<MatchedPath>().is_some_and(|route| {
+            crate::normalized_api_path(route.as_str())
+                == "/repos/{owner}/{name}/issues/{number}/develop"
+        });
+    let mut develop_identity = None;
+    if explicit_develop {
+        let Path((owner, repo, number)) =
+            match Path::<(String, String, i64)>::from_request_parts(&mut parts, &state).await {
+                Ok(path) => path,
+                Err(error) => return error.into_response(),
+            };
+        match crate::api::issues::develop_idempotency_identity(
+            &state,
+            &parts.headers,
+            (&owner, &repo, number),
+            &body_bytes,
+        )
+        .await
+        {
+            Ok(Some(identity)) => {
+                // Paths can be reused after a rename. Bind the key and the
+                // handler to the same stable repository and issue IDs.
+                target.push_str(&format!(
+                    "\n{}/{}/{}",
+                    identity.source_repo_id, identity.issue_id, identity.branch_repo_id
+                ));
+                parts.extensions.insert(identity);
+                develop_identity = Some((owner, repo, number, identity));
+            }
+            Ok(None) => {}
+            Err(error) => return error.into_response(),
+        }
+    }
     let dry_run = parts
         .headers
         .get("x-dry-run")
@@ -230,7 +264,31 @@ pub async fn idempotency_middleware(
 
     let claimed = match claim_with_recovery(&state, user_id, token_id, &key, &print).await {
         Ok(Claimed::Own(id)) => id,
-        Ok(Claimed::Answer(response)) => return response,
+        Ok(Claimed::Answer(mut response)) => {
+            if let Some((owner, repo, number, identity)) = develop_identity {
+                match crate::api::issues::develop_idempotency_identity(
+                    &state,
+                    &parts.headers,
+                    (&owner, &repo, number),
+                    &body_bytes,
+                )
+                .await
+                {
+                    Ok(Some(current)) if current == identity => {}
+                    Ok(_) => {
+                        return AppError::conflict("repository or issue identity changed")
+                            .into_response();
+                    }
+                    Err(error) => return error.into_response(),
+                }
+                response.headers_mut().insert(
+                    header::CACHE_CONTROL,
+                    HeaderValue::from_static("private, no-store"),
+                );
+            }
+            return response;
+        }
+
         Err(error) => return error.into_response(),
     };
 
