@@ -1823,6 +1823,28 @@ pub async fn ensure_repo_writable(db: &DatabaseConnection, repo_id: i64) -> Core
     Ok(())
 }
 
+/// Validate a supplied homepage without fetching it or rewriting user input.
+pub fn normalize_homepage(raw: String) -> Result<Option<String>, CoreError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if raw.len() > 2048 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(CoreError::invalid_input("invalid homepage URL"));
+    }
+    let url =
+        reqwest::Url::parse(&raw).map_err(|_| CoreError::invalid_input("invalid homepage URL"))?;
+    if !(raw.starts_with("http://") || raw.starts_with("https://"))
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(CoreError::invalid_input(
+            "homepage must be an absolute HTTP(S) URL without credentials",
+        ));
+    }
+    Ok(Some(raw))
+}
+
 /// Representation-based token for repository settings, also used to guard
 /// renames against stale reads. Includes the name and archive state so any
 /// settings/lifecycle change invalidates an earlier token.

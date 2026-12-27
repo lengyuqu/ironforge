@@ -249,9 +249,13 @@ pub async fn create_repo(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| username.clone());
 
-    let site = match body.site.map(normalize_homepage).transpose() {
+    let site = match body
+        .site
+        .map(rg_core::repo::service::normalize_homepage)
+        .transpose()
+    {
         Ok(site) => site.flatten(),
-        Err(error) => return error.into_response(),
+        Err(error) => return AppError::from(error).into_response(),
     };
     let opts = rg_core::repo::service::CreateRepoOptions {
         template_repo_id: body.template_repo_id,
@@ -598,7 +602,7 @@ pub async fn get_repo(
             };
             let mut response = repo_with_merge_policy(&repo, policy);
             response["viewer_can_write"] =
-                serde_json::json!(can_write && grant.is_none_or(|g| g.can_write));
+                serde_json::json!(can_write && grant.as_deref().is_none_or(|g| g.can_write));
             response["supports_org_fork"] = serde_json::json!(true);
             response["supports_fork_options"] = serde_json::json!(true);
             if query.include_upstream {
@@ -875,27 +879,6 @@ fn normalize_topics(input: &[String]) -> Result<String, AppError> {
         .map_err(|error| AppError::internal(format!("failed to encode topics: {error}")))
 }
 
-fn normalize_homepage(raw: String) -> Result<Option<String>, AppError> {
-    if raw.is_empty() {
-        return Ok(None);
-    }
-    if raw.len() > 2048 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return Err(AppError::bad_request("invalid homepage URL"));
-    }
-    let url =
-        reqwest::Url::parse(&raw).map_err(|_| AppError::bad_request("invalid homepage URL"))?;
-    if !(raw.starts_with("http://") || raw.starts_with("https://"))
-        || url.host_str().is_none()
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
-        return Err(AppError::bad_request(
-            "homepage must be an absolute HTTP(S) URL without credentials",
-        ));
-    }
-    Ok(Some(raw))
-}
-
 async fn update_repo_settings_inner(
     state: &AppState,
     headers: &HeaderMap,
@@ -940,7 +923,11 @@ async fn update_repo_settings_inner(
     let topics = body.topics.as_deref().map(normalize_topics).transpose()?;
     let site = body
         .site
-        .map(|value| value.map(normalize_homepage).transpose())
+        .map(|value| {
+            value
+                .map(rg_core::repo::service::normalize_homepage)
+                .transpose()
+        })
         .transpose()?;
     let storage_owner = super::ci::resolve_repo_storage_owner(state, &repo, owner).await?;
     rg_core::platform::validate_repo_path(&storage_owner)
