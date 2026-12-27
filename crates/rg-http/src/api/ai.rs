@@ -94,6 +94,7 @@ pub struct SearchCodeQuery {
     pub source: Option<String>,
     #[serde(default)]
     pub scoped: Option<bool>,
+    pub allow_empty: Option<bool>,
     pub path: Option<String>,
     pub filename: Option<String>,
     pub extension: Option<String>,
@@ -810,6 +811,7 @@ pub struct CodeSearchResult {
         ("ref" = Option<String>, Query, description = "Indexed default branch, or a Git ref with source=git"),
         ("source" = Option<String>, Query, description = "index (default) or git for bounded literal search at a ref"),
         ("scoped" = Option<bool>, Query, description = "Guard repository identity and recheck read access for cross-repository Git search"),
+        ("allow_empty" = Option<bool>, Query, description = "With scoped=true and no explicit ref, return zero hits from an unborn repository without refs"),
         ("path" = Option<String>, Query, description = "Exact file or directory prefix"),
         ("filename" = Option<String>, Query, description = "Exact file name"),
         ("extension" = Option<String>, Query, description = "Final file extension for bounded Git search"),
@@ -821,7 +823,7 @@ pub struct CodeSearchResult {
         ("offset" = Option<i64>, Query, description = "Results to skip (default 0); total in the x-total-count header"),
     ),
     responses(
-        (status = 200, description = "Code search results; Git source returns commit and repository identity headers; scoped requests acknowledge lifecycle protection", body = Vec<CodeSearchResult>),
+        (status = 200, description = "Code search results; Git source returns searched commit and repository identity headers; scoped requests acknowledge lifecycle protection; an accepted unborn repository returns x-code-search-empty: true in place of a commit", body = Vec<CodeSearchResult>),
         (status = 400, description = "Repository not indexed, or ref is not the indexed branch"),
         (status = 404, description = "Repository not found"),
     ),
@@ -833,6 +835,11 @@ pub async fn ai_search_code(
     headers: HeaderMap,
     Query(params): Query<SearchCodeQuery>,
 ) -> Result<axum::response::Response, AppError> {
+    if params.allow_empty == Some(true) && (params.scoped != Some(true) || params.r#ref.is_some()) {
+        return Err(AppError::bad_request(
+            "allow_empty requires scoped Git search without an explicit ref",
+        ));
+    }
     let scoped = params.scoped == Some(true)
         || params.extension.is_some()
         || params.size.is_some()
@@ -933,8 +940,13 @@ async fn ai_search_code_inner(
             let git_ref = params.r#ref.unwrap_or(repo.default_branch);
             let repo_id = repo.id;
             let result = crate::api::repo_content::run_blocking(move || {
-                rg_core::search::code_indexer::search_git_tree(
+                let result = rg_core::search::code_indexer::search_git_tree(
                     &root, repo_id, &git_ref, &params.q, &filters, limit, offset,
+                );
+                crate::api::repo_content::allow_empty_search(
+                    result,
+                    &root,
+                    params.allow_empty == Some(true),
                 )
             })
             .await;
@@ -945,17 +957,31 @@ async fn ai_search_code_inner(
                     return Err(AppError::not_found("repository no longer available"));
                 }
             }
-            let (results, total, commit_sha) = result?;
+            let (results, total, commit_sha) = match result? {
+                Some((results, total, sha)) => (results, total, Some(sha)),
+                None => (Vec::new(), 0, None),
+            };
             let mut response = (
                 [
                     ("x-total-count", total.to_string()),
                     ("x-code-search-source", "git".to_owned()),
-                    ("x-code-search-commit", commit_sha),
                     ("x-code-search-repo-id", repo_id.to_string()),
                 ],
                 Json(results),
             )
                 .into_response();
+            if let Some(sha) = commit_sha {
+                response.headers_mut().insert(
+                    "x-code-search-commit",
+                    axum::http::HeaderValue::from_str(&sha)
+                        .map_err(|error| AppError::internal(error.to_string()))?,
+                );
+            } else {
+                response.headers_mut().insert(
+                    "x-code-search-empty",
+                    axum::http::HeaderValue::from_static("true"),
+                );
+            }
             if !applied.is_empty() {
                 response.headers_mut().insert(
                     "x-code-search-filters",

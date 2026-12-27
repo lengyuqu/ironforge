@@ -387,6 +387,35 @@ pub(crate) fn is_empty_repo(repo_path: &std::path::Path) -> bool {
     }
 }
 
+/// Default-branch search may accept an unborn repository only when no
+/// other ref exists. Preserve repository/ref errors when emptiness is unknown.
+pub(crate) fn allow_empty_search<T>(
+    result: CoreResult<T>,
+    repo_path: &std::path::Path,
+    allow_empty: bool,
+) -> CoreResult<Option<T>> {
+    if !allow_empty || !matches!(&result, Err(CoreError::NotFound(_))) {
+        return result.map(Some);
+    }
+    let repo = open_repo(repo_path)?;
+    let head = repo.head().map_err(CoreError::internal)?;
+    if head.id().is_some() {
+        return result.map(Some);
+    }
+    let refs = repo.references().map_err(CoreError::internal)?;
+    if refs
+        .all()
+        .map_err(CoreError::internal)?
+        .next()
+        .transpose()
+        .map_err(CoreError::internal)?
+        .is_some()
+    {
+        return result.map(Some);
+    }
+    Ok(None)
+}
+
 /// Get blob (file) content.
 /// GET /api/v1/repos/:owner/:name/blob/:path
 #[utoipa::path(

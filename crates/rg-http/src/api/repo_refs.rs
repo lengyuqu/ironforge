@@ -99,7 +99,7 @@ async fn write_context(
     Ok((repo, user.id, path))
 }
 
-async fn check_branch_destination(
+pub(super) async fn check_branch_destination(
     state: &AppState,
     repo_id: i64,
     actor: i64,
@@ -124,7 +124,7 @@ async fn check_branch_destination(
     check_draft_reference(state, repo_id, branch).await
 }
 
-async fn check_draft_reference(
+pub(super) async fn check_draft_reference(
     state: &AppState,
     repo_id: i64,
     branch: &str,
@@ -354,6 +354,42 @@ async fn create_reference(
     let git_path = path.clone();
     let id =
         run_blocking(move || Ok(create_at(&git_path, target, &target_path, &source))).await??;
+    announce_creation(
+        &mut order,
+        state,
+        headers,
+        (owner, name),
+        repository.id,
+        actor,
+        path,
+        kind,
+        &request.name,
+        id,
+    )
+    .await;
+    Ok((
+        StatusCode::CREATED,
+        Json(ReferenceChange {
+            name: request.name,
+            sha: id.to_string(),
+            dry_run: false,
+        }),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn announce_creation(
+    order: &mut RefUpdateGuard,
+    state: &AppState,
+    headers: &HeaderMap,
+    (owner, name): (&str, &str),
+    repo_id: i64,
+    actor: i64,
+    path: PathBuf,
+    kind: Kind,
+    reference_name: &str,
+    id: ObjectId,
+) {
     let event = match kind {
         Kind::Branch => "repo.branch_create",
         Kind::Tag => "repo.tag_create",
@@ -363,15 +399,15 @@ async fn create_reference(
         actor,
         event,
         "repo",
-        Some(repository.id),
+        Some(repo_id),
         &format!("{owner}/{name}"),
         headers,
-        json!({ "name": request.name, "sha": id.to_string() }),
+        json!({ "name": reference_name, "sha": id.to_string() }),
     )
     .await;
-    let update = reference_update(kind, &request.name, id, true);
+    let update = reference_update(kind, reference_name, id, true);
     crate::spawn_post_push_hooks(
-        &mut order,
+        order,
         state,
         (owner, name),
         path,
@@ -379,14 +415,6 @@ async fn create_reference(
         Some(actor),
         Vec::new(),
     );
-    Ok((
-        StatusCode::CREATED,
-        Json(ReferenceChange {
-            name: request.name,
-            sha: id.to_string(),
-            dry_run: false,
-        }),
-    ))
 }
 
 fn create_at(
@@ -433,60 +461,36 @@ pub async fn create_tag(
     create_reference(&state, &headers, &owner, &name, Kind::Tag, request).await
 }
 
-/// Create a branch for `issue develop` using the same permission, protection,
-/// draft-namespace and audit path as `POST /refs/branches`.
-pub(crate) async fn create_branch_for_issue(
-    state: &AppState,
-    headers: &HeaderMap,
-    owner: &str,
-    name: &str,
+/// Write the Git ref once the caller holds the ref guard and checked the
+/// existing branch policy. The issue API queues side effects after linking.
+pub(super) async fn create_issue_branch_ref(
+    path: &std::path::Path,
     branch: &str,
     base: &str,
-) -> Result<ReferenceChange, AppError> {
-    let (_, Json(change)) = create_reference(
-        state,
-        headers,
-        owner,
-        name,
-        Kind::Branch,
-        CreateReferenceRequest {
-            name: branch.to_string(),
-            source: format!("refs/heads/{base}"),
-        },
-    )
-    .await?;
-    Ok(change)
+) -> Result<ObjectId, AppError> {
+    let path = path.to_owned();
+    let target = Kind::Branch.full_name(branch)?;
+    let target_path = format!("refs/heads/{branch}");
+    let source = format!("refs/heads/{base}");
+    run_blocking(move || Ok(create_at(&path, target, &target_path, &source))).await?
 }
 
-/// Remove a branch that was created for an issue link which then failed to
-/// persist. Best-effort: the caller reports the persistence error.
-pub(crate) async fn remove_branch_after_failed_issue_link(
-    state: &AppState,
-    owner: &str,
-    name: &str,
-    branch: &str,
-) {
-    let Ok(path) = existing_repo_path(state, owner, name) else {
-        return;
-    };
-    let branch = branch.to_string();
-    let result = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
-        let repo = open_repo(&path).map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        let full = Kind::Branch
-            .full_name(&branch)
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        let Some(id) =
-            read_target(&repo, &full).map_err(|error| anyhow::anyhow!(error.to_string()))?
-        else {
-            return Ok(());
-        };
-        repo.edit_reference(delete_reference(full, id))
-            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
-        Ok(())
-    })
+/// A failed link may only undo the ref this request wrote, at that exact SHA.
+pub(super) async fn rollback_issue_branch(path: PathBuf, branch: &str, created: ObjectId) {
+    let result = async {
+        let full = Kind::Branch.full_name(branch)?;
+        run_blocking(move || {
+            let repo = open_repo(&path)?;
+            repo.edit_reference(delete_reference(full, created))
+                .map_err(|error| rg_core::error::CoreError::internal(error.to_string()))?;
+            Ok(())
+        })
+        .await?;
+        Ok::<(), AppError>(())
+    }
     .await;
     if let Err(error) = result {
-        tracing::warn!(%error, "failed to remove branch after issue link failure");
+        tracing::warn!(%error, "could not undo unlinked issue branch at its original SHA");
     }
 }
 

@@ -1,5 +1,7 @@
 //! REST API handlers for Issues and Issue Comments.
 
+mod develop;
+
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::IntoResponse;
@@ -1658,10 +1660,13 @@ pub struct TransferIssueRequest {
 
 #[derive(Deserialize, utoipa::ToSchema)]
 pub struct DevelopIssueRequest {
+    /// Branch repository as OWNER/REPO on this instance. Defaults to the issue repository.
+    #[serde(default)]
+    branch_repo: Option<String>,
     /// Branch name; defaults to `issue-<number>-<slug>`.
     #[serde(default)]
     pub name: Option<String>,
-    /// Base branch; defaults to the repository default branch.
+    /// Base branch. Defaults to the branch repository's default branch.
     #[serde(default)]
     pub base: Option<String>,
 }
@@ -1669,9 +1674,23 @@ pub struct DevelopIssueRequest {
 #[derive(Serialize, utoipa::ToSchema)]
 pub struct DevelopIssueResponse {
     pub issue_number: i64,
+    /// Current OWNER/REPO of the new branch.
+    pub branch_repo: String,
     pub name: String,
     pub base: String,
     pub sha: String,
+}
+
+#[derive(Serialize, utoipa::ToSchema)]
+pub struct DevelopIssueBranchesResponse {
+    branches: Vec<develop::LinkedBranch>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct DevelopIdentity {
+    pub(crate) source_repo_id: i64,
+    pub(crate) issue_id: i64,
+    pub(crate) branch_repo_id: i64,
 }
 
 #[utoipa::path(
@@ -1921,7 +1940,7 @@ pub async fn transfer_issue(
         ("number" = i64, Path, description = "number"),
     ),
     responses(
-        (status = 200, description = "Linked development branches", body = serde_json::Value),
+        (status = 200, description = "Linked branches visible to the caller", body = DevelopIssueBranchesResponse),
         (status = 404, description = "Issue not found", body = serde_json::Value),
     ),
 )]
@@ -1930,16 +1949,13 @@ pub async fn list_issue_develop(
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: HeaderMap,
 ) -> impl IntoResponse {
-    if let Err(error) = repo_access::require_read(&state, &headers, &owner, &repo).await {
-        return error.into_response();
-    }
-    match rg_core::issue::list_issue_branches(&state.db, &owner, &repo, number).await {
+    match develop::list(&state, &headers, (&owner, &repo, number)).await {
         Ok(branches) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "branches": branches })),
+            [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+            Json(DevelopIssueBranchesResponse { branches }),
         )
             .into_response(),
-        Err(error) => AppError::from(error).into_response(),
+        Err(error) => error.into_response(),
     }
 }
 
@@ -1957,78 +1973,151 @@ pub async fn list_issue_develop(
         (status = 201, description = "Branch created and linked", body = DevelopIssueResponse),
         (status = 400, description = "Invalid branch name", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
-        (status = 403, description = "Write access required", body = serde_json::Value),
-        (status = 404, description = "Issue or base branch not found", body = serde_json::Value),
-        (status = 409, description = "Branch already exists", body = serde_json::Value),
+        (status = 403, description = "Write access required on both repositories and the branch", body = serde_json::Value),
+        (status = 404, description = "Issue, branch repository or base branch not found", body = serde_json::Value),
+        (status = 409, description = "Branch name is occupied or already linked to the issue", body = serde_json::Value),
     ),
 )]
 pub async fn develop_issue(
     State(state): State<AppState>,
     Path((owner, repo_name, number)): Path<(String, String, i64)>,
     headers: HeaderMap,
+    identity: Option<Extension<DevelopIdentity>>,
     Json(body): Json<DevelopIssueRequest>,
 ) -> impl IntoResponse {
-    let (repo_model, user_id) =
-        match repo_access::require_write(&state, &headers, &owner, &repo_name).await {
-            Ok(pair) => pair,
-            Err(error) => return error.into_response(),
+    use super::{auth, repo_content, repo_refs};
+    use rg_core::{issue, repo::service};
+    use rg_git::ref_updates::RefUpdateGuard;
+
+    // Finish the Git/database operation if the client goes away before the
+    // response. A caller can inspect the link or retry with its existing key.
+    let result = tokio::spawn(async move {
+        let _lifecycle = service::lock_repository_lifecycle().await;
+        let source = (owner.as_str(), repo_name.as_str());
+        let repositories = develop::authorize(&state, &headers, source, &body).await?;
+        let path = repo_content::existing_repo_path(
+            &state,
+            &repositories.target_owner,
+            &repositories.target.name,
+        )?;
+        let mut ref_order = RefUpdateGuard::acquire(&path).await;
+        let repositories = develop::authorize(&state, &headers, source, &body).await?;
+        let issue = develop::current_issue(&state, repositories.source.id, number).await?;
+        let current = DevelopIdentity {
+            source_repo_id: repositories.source.id,
+            issue_id: issue.id,
+            branch_repo_id: repositories.target.id,
         };
-    let issue = match rg_core::issue::get_issue(&state.db, &owner, &repo_name, number).await {
-        Ok(issue) => issue,
-        Err(error) => return AppError::from(error).into_response(),
-    };
-    let branch = match body.name.as_deref().map(str::trim) {
-        Some(name) if !name.is_empty() => name.to_string(),
-        Some(_) => {
-            return AppError::bad_request("branch name cannot be empty").into_response();
+        if identity.is_some_and(|Extension(expected)| expected != current) {
+            return Err(AppError::conflict("repository or issue identity changed"));
         }
-        None => rg_core::issue::default_develop_branch_name(issue.number, &issue.title),
-    };
-    if let Err(error) = rg_core::issue::validate_develop_branch_name(&branch) {
-        return AppError::from(error).into_response();
-    }
-    let base = body
-        .base
-        .as_deref()
-        .map(str::trim)
-        .filter(|base| !base.is_empty())
-        .unwrap_or(&repo_model.default_branch)
-        .to_string();
-    if let Some(claims) = super::auth::extract_claims(&headers, &state.jwt_secret) {
-        if let Err(error) =
-            super::auth::ensure_token_may_write_branch(&state.db, &claims, &branch).await
+        let branch = match body.name.as_deref().map(str::trim) {
+            Some("") => return Err(AppError::bad_request("branch name cannot be empty")),
+            Some(name) => name.to_owned(),
+            None => issue::default_develop_branch_name(issue.number, &issue.title),
+        };
+        issue::validate_develop_branch_name(&branch)?;
+        let base = body
+            .base
+            .as_deref()
+            .map(str::trim)
+            .filter(|base| !base.is_empty())
+            .unwrap_or(&repositories.target.default_branch);
+        for claims in [
+            auth::extract_claims(&headers, &state.jwt_secret),
+            auth::extract_bearer_claims(&headers, &state.jwt_secret),
+        ]
+        .into_iter()
+        .flatten()
         {
-            return error.into_response();
+            auth::ensure_token_may_write_branch(&state.db, &claims, &branch).await?;
         }
-    }
-    let change = match super::repo_refs::create_branch_for_issue(
-        &state, &headers, &owner, &repo_name, &branch, &base,
-    )
-    .await
-    {
-        Ok(change) => change,
-        Err(error) => return error.into_response(),
-    };
-    if let Err(error) =
-        rg_core::issue::link_issue_branch(&state.db, issue.id, repo_model.id, &branch).await
-    {
-        super::repo_refs::remove_branch_after_failed_issue_link(
-            &state, &owner, &repo_name, &branch,
+        let target_id = repositories.target.id;
+        repo_refs::check_branch_destination(&state, target_id, repositories.actor, &branch).await?;
+        repo_refs::check_draft_reference(&state, target_id, base).await?;
+
+        let txn = issue::begin_issue_branch_write(&state.db, &issue).await?;
+        // Check again inside the transaction, bypassing the permission cache.
+        for repo_id in [repositories.source.id, target_id] {
+            let current = rg_db::ops::repo_ops::find_by_id(&txn, repo_id)
+                .await?
+                .ok_or_else(|| AppError::not_found("repository not found"))?;
+            service::require_current_write(&txn, &current, repositories.actor).await?;
+        }
+        issue::link_issue_branch(&txn, issue.id, target_id, &branch).await?;
+        let sha = repo_refs::create_issue_branch_ref(&path, &branch, base).await?;
+        if let Err(error) = txn.commit().await {
+            match issue::issue_branch_link_exists(&state.db, issue.id, target_id, &branch).await {
+                Ok(true) => {}
+                Ok(false) => {
+                    repo_refs::rollback_issue_branch(path, &branch, sha).await;
+                    return Err(error.into());
+                }
+                Err(check) => {
+                    tracing::warn!(%check, issue_id = issue.id, target_id, "could not verify the outcome of the issue branch link");
+                    return Err(error.into());
+                }
+            }
+        }
+        let target = (repositories.target_owner.as_str(), repositories.target.name.as_str());
+        repo_refs::announce_creation(
+            &mut ref_order,
+            &state,
+            &headers,
+            target,
+            target_id,
+            repositories.actor,
+            path,
+            repo_refs::Kind::Branch,
+            &branch,
+            sha,
         )
         .await;
-        return AppError::from(error).into_response();
-    }
-    let _ = user_id;
-    (
-        StatusCode::CREATED,
-        Json(DevelopIssueResponse {
+        Ok::<_, AppError>(DevelopIssueResponse {
             issue_number: issue.number,
+            branch_repo: format!("{}/{}", target.0, target.1),
             name: branch,
-            base,
-            sha: change.sha,
-        }),
-    )
-        .into_response()
+            base: base.to_owned(),
+            sha: sha.to_string(),
+        })
+    })
+    .await;
+    match result {
+        Ok(Ok(value)) => (
+            StatusCode::CREATED,
+            [(axum::http::header::CACHE_CONTROL, "private, no-store")],
+            Json(value),
+        )
+            .into_response(),
+        Ok(Err(error)) => error.into_response(),
+        Err(error) => {
+            AppError::internal(format!("issue development task failed: {error}")).into_response()
+        }
+    }
+}
+
+/// Bind keyed cross-repository requests to current repository and issue
+/// identity. Permission changes are checked before cached data is served.
+pub(crate) async fn develop_idempotency_identity(
+    state: &AppState,
+    headers: &HeaderMap,
+    (owner, repo, number): (&str, &str, i64),
+    bytes: &[u8],
+) -> Result<Option<DevelopIdentity>, AppError> {
+    let Ok(request) = serde_json::from_slice::<DevelopIssueRequest>(bytes) else {
+        return Ok(None); // Let the handler return its normal JSON error.
+    };
+    if request.branch_repo.is_none() {
+        return Ok(None);
+    }
+    let _lifecycle = rg_core::repo::service::lock_repository_lifecycle().await;
+    let repos = develop::authorize(state, headers, (owner, repo), &request).await?;
+    let issue = develop::current_issue(state, repos.source.id, number).await?;
+    Ok(Some(DevelopIdentity {
+        source_repo_id: repos.source.id,
+        issue_id: issue.id,
+        branch_repo_id: repos.target.id,
+    }))
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────
@@ -2152,7 +2241,7 @@ async fn comments_with_authors(
     responses
 }
 
-async fn resolve_and_check_read_access(
+pub(super) async fn resolve_and_check_read_access(
     state: &AppState,
     headers: &HeaderMap,
     owner: &str,

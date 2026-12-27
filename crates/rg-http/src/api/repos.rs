@@ -164,7 +164,10 @@ pub struct RepoResponse {
     pub supports_release_ref_changes: Option<bool>,
     /// Old issue URLs remain reserved and project links follow a transfer.
     pub supports_issue_transfer_identity: Option<bool>,
+    pub supports_issue_artifacts: Option<bool>,
     pub supports_issue_type: Option<bool>,
+    /// Issue development branches may have a separate branch repository.
+    pub supports_issue_branch_repo: Option<bool>,
     /// Scoped CI configuration and effective source discovery are available.
     pub supports_ci_scopes: Option<bool>,
     /// Branch deletion enforces expected SHA, protection and open PR checks.
@@ -622,7 +625,9 @@ pub async fn get_repo(
             response["supports_release_latest"] = serde_json::json!(true);
             response["supports_release_ref_changes"] = serde_json::json!(true);
             response["supports_issue_transfer_identity"] = serde_json::json!(true);
+            response["supports_issue_artifacts"] = serde_json::json!(true);
             response["supports_issue_type"] = serde_json::json!(true);
+            response["supports_issue_branch_repo"] = serde_json::json!(true);
             response["supports_ci_scopes"] = serde_json::json!(true);
             response["supports_guarded_branch_delete"] = serde_json::json!(true);
             response["supports_branch_delete_repo_id"] = serde_json::json!(true);

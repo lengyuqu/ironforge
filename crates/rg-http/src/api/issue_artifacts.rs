@@ -1,0 +1,270 @@
+//! REST routes for versioned issue documents and links.
+
+use axum::{
+    extract::{rejection::JsonRejection, Path, Query, State},
+    http::{header, HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use chrono::{DateTime, Utc};
+use rg_core::issue::artifact::{self, Actor, Change, Snapshot};
+use serde::{Deserialize, Serialize};
+use utoipa::ToSchema;
+
+use crate::error::AppError;
+use crate::idempotency::IDEMPOTENCY_KEY_HEADER;
+use crate::pagination::{PaginatedResponse, PaginationParams};
+use crate::AppState;
+
+use super::{audit::ACCESS_TOKEN_ID_HEADER, repo_access};
+
+#[derive(Serialize, ToSchema)]
+pub struct ArtifactMetadata {
+    id: i64,
+    issue_id: i64,
+    kind: String,
+    title: String,
+    version: i64,
+    created_by: Option<i64>,
+    updated_by: Option<i64>,
+    created_at: DateTime<Utc>,
+    updated_at: DateTime<Utc>,
+}
+
+impl From<rg_db::entities::issue_artifact::Model> for ArtifactMetadata {
+    fn from(row: rg_db::entities::issue_artifact::Model) -> Self {
+        Self {
+            id: row.id,
+            issue_id: row.issue_id,
+            kind: row.kind,
+            title: row.title,
+            version: row.version,
+            created_by: row.created_by,
+            updated_by: row.updated_by,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ArtifactVersion {
+    #[serde(flatten)]
+    metadata: ArtifactMetadata,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    body: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    url: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CreateArtifact {
+    /// text, markdown or link
+    kind: String,
+    title: String,
+    body: Option<String>,
+    url: Option<String>,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EditArtifact {
+    expected_version: i64,
+    title: Option<String>,
+    body: Option<String>,
+    url: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct VersionQuery {
+    version: Option<i64>,
+}
+
+#[utoipa::path(
+    get, path = "/repos/{owner}/{name}/issues/{number}/artifacts", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path),
+           ("page" = Option<u64>, Query), ("per_page" = Option<u64>, Query)),
+    responses((status = 200, body = PaginatedResponse<ArtifactMetadata>),
+              (status = 403), (status = 404)),
+)]
+pub async fn list(
+    State(state): State<AppState>,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+    Query(pagination): Query<PaginationParams>,
+) -> Result<impl IntoResponse, AppError> {
+    let repo =
+        super::issues::resolve_and_check_read_access(&state, &headers, &owner, &name).await?;
+    let pagination = pagination.clamp();
+    let offset = (pagination.page - 1).saturating_mul(pagination.per_page);
+    let (items, total) =
+        artifact::list(&state.db, repo.id, number, offset, pagination.limit()).await?;
+    let items = items.into_iter().map(ArtifactMetadata::from).collect();
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(PaginatedResponse::new(items, &pagination, total)),
+    ))
+}
+
+#[utoipa::path(
+    get, path = "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path),
+           ("artifact_id" = i64, Path), ("version" = Option<i64>, Query)),
+    responses((status = 200, body = ArtifactVersion), (status = 403), (status = 404)),
+)]
+pub async fn view(
+    State(state): State<AppState>,
+    Path((owner, name, number, id)): Path<(String, String, i64, i64)>,
+    headers: HeaderMap,
+    Query(query): Query<VersionQuery>,
+) -> Result<Response, AppError> {
+    let repo =
+        super::issues::resolve_and_check_read_access(&state, &headers, &owner, &name).await?;
+    if query.version.is_some_and(|version| version <= 0) {
+        return Err(AppError::bad_request("version must be positive"));
+    }
+    let snapshot = artifact::get(&state.db, repo.id, number, id, query.version).await?;
+    Ok(snapshot_response(StatusCode::OK, snapshot))
+}
+
+#[utoipa::path(
+    post, path = "/repos/{owner}/{name}/issues/{number}/artifacts", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path),
+           ("Idempotency-Key" = Option<String>, Header)),
+    request_body = CreateArtifact,
+    responses((status = 201, body = ArtifactVersion), (status = 400),
+              (status = 401), (status = 403), (status = 404), (status = 422)),
+)]
+pub async fn create(
+    State(state): State<AppState>,
+    Path((owner, name, number)): Path<(String, String, i64)>,
+    headers: HeaderMap,
+    request: Result<Json<CreateArtifact>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let (repo, actor) =
+        repo_access::require_authenticated_read(&state, &headers, &owner, &name).await?;
+    let Json(request) = request.map_err(|_| AppError::bad_request("invalid artifact request"))?;
+    let change = Change::Create {
+        kind: request.kind,
+        title: request.title,
+        body: request.body,
+        url: request.url,
+    };
+    write(
+        &state,
+        &headers,
+        repo.id,
+        number,
+        actor,
+        StatusCode::CREATED,
+        change,
+    )
+    .await
+}
+
+#[utoipa::path(
+    patch, path = "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path),
+           ("artifact_id" = i64, Path), ("Idempotency-Key" = Option<String>, Header)),
+    request_body = EditArtifact,
+    responses((status = 200, body = ArtifactVersion), (status = 400),
+              (status = 401), (status = 403), (status = 404), (status = 409), (status = 422)),
+)]
+pub async fn edit(
+    State(state): State<AppState>,
+    Path((owner, name, number, id)): Path<(String, String, i64, i64)>,
+    headers: HeaderMap,
+    request: Result<Json<EditArtifact>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let (repo, actor) =
+        repo_access::require_authenticated_read(&state, &headers, &owner, &name).await?;
+    let Json(request) = request.map_err(|_| AppError::bad_request("invalid artifact request"))?;
+    let change = Change::Edit {
+        id,
+        expected_version: request.expected_version,
+        title: request.title,
+        body: request.body,
+        url: request.url,
+    };
+    write(
+        &state,
+        &headers,
+        repo.id,
+        number,
+        actor,
+        StatusCode::OK,
+        change,
+    )
+    .await
+}
+
+async fn write(
+    state: &AppState,
+    headers: &HeaderMap,
+    repo: i64,
+    number: i64,
+    user_id: i64,
+    status: StatusCode,
+    change: Change,
+) -> Result<Response, AppError> {
+    let token_id = headers
+        .get(ACCESS_TOKEN_ID_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse().ok());
+    // The route's admission middleware already validated the key format.
+    let key = headers
+        .get(IDEMPOTENCY_KEY_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .map(str::trim);
+    match artifact::write(
+        &state.db,
+        repo,
+        number,
+        Actor { user_id, token_id },
+        key,
+        change,
+    )
+    .await
+    {
+        Ok(snapshot) => Ok(snapshot_response(status, snapshot)),
+        Err(rg_core::error::CoreError::Coded {
+            code: "IDEMPOTENCY_KEY_REUSED",
+            message,
+            ..
+        }) => Err(
+            AppError::coded(StatusCode::UNPROCESSABLE_ENTITY, "UNPROCESSABLE", message)
+                .with_reason(
+                    "IDEMPOTENCY_KEY_REUSED",
+                    false,
+                    "resend the original request unchanged or use a new key",
+                ),
+        ),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn snapshot_response(status: StatusCode, snapshot: Snapshot) -> Response {
+    let mut metadata = ArtifactMetadata::from(snapshot.artifact);
+    metadata.version = snapshot.version.version;
+    metadata.title = snapshot.version.title;
+    metadata.updated_at = snapshot.version.updated_at;
+    metadata.updated_by = snapshot.version.updated_by;
+    let body = ArtifactVersion {
+        metadata,
+        body: snapshot.version.body,
+        url: snapshot.version.url,
+    };
+    let mut response = (
+        status,
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(body),
+    )
+        .into_response();
+    if snapshot.replay {
+        response
+            .headers_mut()
+            .insert("idempotent-replay", "true".parse().expect("static header"));
+    }
+    response
+}

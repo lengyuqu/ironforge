@@ -1089,6 +1089,14 @@ fn build_routes(
                 .delete(api::issues::remove_comment_reaction),
         )
         .route(
+            "/repos/{owner}/{name}/issues/{number}/artifacts",
+            get(api::issue_artifacts::list).post(api::issue_artifacts::create),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}",
+            get(api::issue_artifacts::view).patch(api::issue_artifacts::edit),
+        )
+        .route(
             "/repos/{owner}/{name}/issues/{number}/assets",
             get(api::attachments::list_issue_attachments)
                 .post(api::attachments::create_issue_attachment)
