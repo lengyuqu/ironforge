@@ -550,13 +550,15 @@ pub async fn dismiss_review(
         Ok(pr) => pr,
         Err(e) => return AppError::from(e).into_response(),
     };
-    let review = match rg_core::review::service::get_review(&state.db, id).await {
-        Ok(review) if review.repo_id == repo_model.id && review.pr_id == pr.id => review,
-        Ok(_) => return AppError::not_found("review not found").into_response(),
-        Err(e) => return AppError::from(e).into_response(),
-    };
-
-    match rg_core::review::service::dismiss_review(&state.db, review.id, user_id, req.message).await
+    match rg_core::review::service::dismiss_review_for_pr(
+        &state.db,
+        repo_model.id,
+        pr.id,
+        id,
+        user_id,
+        req.message,
+    )
+    .await
     {
         Ok(review) => (StatusCode::OK, Json(review)).into_response(),
         Err(e) => AppError::from(e).into_response(),

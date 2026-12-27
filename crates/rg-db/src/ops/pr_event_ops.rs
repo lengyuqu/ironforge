@@ -43,6 +43,24 @@ pub async fn list_by_pr<C: ConnectionTrait>(db: &C, pr_id: i64) -> Result<Vec<Pr
         .context("db: list pull-request events")
 }
 
+pub async fn list_review_dismissals<C: ConnectionTrait>(
+    db: &C,
+    pr_id: i64,
+) -> Result<Vec<PrEvent>> {
+    PrEventEntity::find()
+        .filter(pr_event::Column::PrId.eq(pr_id))
+        .filter(pr_event::Column::EventType.eq("review_dismiss"))
+        .all(db)
+        .await
+        .context("db: list pull-request review dismissals")
+}
+
+/// Historical dismiss entries either have no target or point at the dismiss
+/// entry itself. Neither can match an approval's ID.
+pub fn dismissed_review_id(event: &PrEvent) -> Option<i64> {
+    serde_json::from_str::<serde_json::Value>(&event.metadata).ok()?["review_id"].as_i64()
+}
+
 /// Read the target branch tip recorded when the pull request was opened.
 pub async fn opening_base_sha<C: ConnectionTrait>(db: &C, pr_id: i64) -> Result<Option<String>> {
     let opened = PrEventEntity::find()

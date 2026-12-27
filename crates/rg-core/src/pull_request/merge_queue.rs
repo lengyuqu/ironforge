@@ -467,6 +467,15 @@ async fn process_repository_inner(
                     Some("the head branch moved after the entry was evaluated".into());
                 break;
             }
+            Err(service::MergeError::Core(CoreError::Coded {
+                code: crate::branch_protection::merge_gates::REQUIRED_APPROVALS_MISSING,
+                message,
+                ..
+            })) => {
+                merge_queue_ops::release(db, entry.id).await?;
+                result.waiting_reason = Some(message);
+                break;
+            }
             Err(service::MergeError::Core(error)) => {
                 // The reason is persisted and shown on the PR timeline, so it
                 // must never carry internal detail (paths, driver text).
