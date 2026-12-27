@@ -5,7 +5,7 @@
 //! are guarded by the row's `version`, which is what makes two concurrent
 //! updates detectable instead of last-writer-wins.
 
-use sea_orm::sea_query::{Expr, OnConflict};
+use sea_orm::sea_query::Expr;
 use sea_orm::*;
 
 use crate::entities::ci_workflow_state::{ActiveModel, Column, Entity, Model};
@@ -135,18 +135,27 @@ pub async fn set_enabled(
                 updated_at: Set(now),
                 ..Default::default()
             })
-            .on_conflict(
-                OnConflict::columns([Column::RepoId, Column::WorkflowId])
-                    .do_nothing()
-                    .to_owned(),
-            )
             .exec(db)
             .await;
             match insert {
                 Ok(_) => find(db, repo_id, workflow_id)
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("workflow state missing after insert")),
-                Err(error) => Err(anyhow::Error::new(error)),
+                // A plain insert works on all backends. A competing first
+                // write must surface as a version conflict, not a no-op.
+                Err(error)
+                    if matches!(error.sql_err(), Some(SqlErr::UniqueConstraintViolation(_))) =>
+                {
+                    let Some(current) = find(db, repo_id, workflow_id).await? else {
+                        return Err(error.into());
+                    };
+                    Err(VersionConflict {
+                        current_version: current.version,
+                        current_enabled: current.enabled,
+                    }
+                    .into())
+                }
+                Err(error) => Err(error.into()),
             }
         }
     }

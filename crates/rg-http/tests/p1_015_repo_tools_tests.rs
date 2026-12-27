@@ -139,3 +139,39 @@ async fn language_and_archive_filters_count_visible_matches_before_paginating() 
     assert_eq!(public["pagination"]["total"], 1);
     assert_eq!(public["data"][0]["name"], "c-public");
 }
+
+#[tokio::test]
+async fn first_workflow_toggle_inserts_once_and_reports_version_conflicts() {
+    use rg_db::ops::ci_workflow_state_ops::{list_by_repo, set_enabled, VersionConflict};
+    let (base, db, _) = spawn_test_app_on_env_db_with_root().await;
+    let (token, _) = register_full(&base, "toggle-owner", "toggle-owner@invalid.test").await;
+    let repo = request(
+        Client::new()
+            .post(format!("{base}/api/v1/repos"))
+            .bearer_auth(&token)
+            .json(&json!({"name":"toggle"})),
+        StatusCode::CREATED,
+    )
+    .await;
+    let id = repo["id"].as_i64().unwrap();
+    let path = ".gitea/workflows/alpha.yml";
+    let disable = || set_enabled(&db, id, path, false, Some(0), None);
+    let (a, b) = tokio::join!(disable(), disable());
+    let (winner, loser) = match (a, b) {
+        (Ok(row), Err(error)) | (Err(error), Ok(row)) => (row, error),
+        other => panic!("expected one initial write and one conflict, got {other:?}"),
+    };
+    assert_eq!((winner.enabled, winner.version), (false, 1));
+    assert_eq!(
+        loser.downcast_ref::<VersionConflict>(),
+        Some(&VersionConflict {
+            current_enabled: false,
+            current_version: 1,
+        })
+    );
+    assert_eq!(list_by_repo(&db, id).await.unwrap(), vec![winner]);
+    let enabled = set_enabled(&db, id, path, true, Some(1), None)
+        .await
+        .unwrap();
+    assert_eq!((enabled.enabled, enabled.version), (true, 2));
+}
