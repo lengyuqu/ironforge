@@ -117,8 +117,7 @@ pub struct VisibleItem {
     pub object_state: String,
 }
 
-/// Filters for [`service::list_items`]. `status_counts` is always computed
-/// over every visible item, independent of these filters.
+/// Filters for [`service::list_items`].
 #[derive(Debug, Clone, Default)]
 pub struct ItemFilter {
     pub search: Option<String>,
@@ -133,6 +132,8 @@ pub struct ItemFilter {
 }
 
 /// One page of visible items plus the visible totals.
+    /// Count matches even when only legacy basic predicates were supplied.
+    pub matching_counts: bool,
 #[derive(Debug, Clone)]
 pub struct ItemPage {
     pub items: Vec<VisibleItem>,

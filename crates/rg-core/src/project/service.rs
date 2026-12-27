@@ -531,7 +531,8 @@ pub async fn list_items(
             Some((owner, name)) => entry.repo.owner == *owner && entry.repo.name == *name,
         })
         .collect();
-    let advanced = filter.assignee.is_some()
+    let advanced = filter.matching_counts
+        || filter.assignee.is_some()
         || filter.label.is_some()
         || filter.object_state.is_some()
         || filter.archived.is_some()

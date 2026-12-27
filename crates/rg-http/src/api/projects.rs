@@ -36,6 +36,9 @@ use crate::error::AppError;
 use crate::pagination::{PaginationMeta, PaginationParams};
 use crate::AppState;
 
+#[path = "project_item_query.rs"]
+mod item_query;
+
 // ── Request DTOs ─────────────────────────────────────────────────────────
 
 #[derive(Debug, Default, Deserialize)]
@@ -139,6 +142,7 @@ pub struct ListProjectItemsQuery {
     /// Current `owner/name` of a source repository
     #[serde(default)]
     pub repo: Option<String>,
+    pub query: Option<String>,
     #[serde(default)]
     pub assignee: Option<String>,
     #[serde(default)]
@@ -240,9 +244,9 @@ pub struct ProjectListResponse {
 pub struct ProjectItemsResponse {
     pub data: Vec<ProjectItemResponse>,
     pub pagination: PaginationMeta,
-    /// Visible items in the project (independent of list filters).
+    /// Matching visible items for a query or advanced filter. Otherwise all visible project items.
     pub item_count: u64,
-    /// Status counts over every visible item in the project.
+    /// Per-status counts over the same visible items as item_count.
     pub status_counts: StatusCountsDto,
 }
 
@@ -397,7 +401,7 @@ async fn item_response(
     Ok(item_with_planning(entry, metadata))
 }
 
-fn search_term(raw: Option<&str>) -> Result<Option<&str>, AppError> {
+pub(super) fn search_term(raw: Option<&str>) -> Result<Option<&str>, AppError> {
     let term = raw.map(str::trim);
     if term.is_some_and(|term| term.is_empty() || term.chars().count() > 200) {
         return Err(AppError::bad_request(
@@ -681,10 +685,11 @@ pub async fn list_project_items(
     headers: HeaderMap,
     Path(project_id): Path<i64>,
     Query(query): Query<ListProjectItemsQuery>,
+        ("query" = Option<String>, Query, description = "Combine item filters with AND and quoted values. Negation and OR are rejected. Counts reflect matches."),
 ) -> Result<impl IntoResponse, AppError> {
     let caller = caller(&state, &headers).await?;
     let pagination = query.pagination.clamp();
-    let filter = rg_core::project::ItemFilter {
+    let mut filter = rg_core::project::ItemFilter {
         search: search_term(query.search.as_deref())?.map(str::to_owned),
         status: match query.status.as_deref() {
             None | Some("") | Some("all") => None,
@@ -745,7 +750,11 @@ pub async fn list_project_items(
         item_count: page.status_counts.total(),
         status_counts: counts_dto(page.status_counts),
     }))
+        ..Default::default()
 }
+    if let Some(query) = query.query {
+        item_query::apply(&mut filter, &query)?;
+    }
 
 #[utoipa::path(
     post,
