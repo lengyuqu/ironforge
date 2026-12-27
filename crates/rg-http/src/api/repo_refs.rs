@@ -539,11 +539,26 @@ pub async fn rename_branch(
     headers: HeaderMap,
     Json(request): Json<RenameBranchRequest>,
 ) -> Result<Json<ReferenceChange>, AppError> {
+    // A blocking Git edit can outlive a cancelled HTTP request. Keep the
+    // ref guard and the link transaction alive until both steps complete.
+    tokio::spawn(async move { rename_branch_inner(state, owner, name, headers, request).await })
+        .await
+        .map_err(anyhow::Error::from)?
+}
+
+async fn rename_branch_inner(
+    state: AppState,
+    owner: String,
+    name: String,
+    headers: HeaderMap,
+    request: RenameBranchRequest,
+) -> Result<Json<ReferenceChange>, AppError> {
     let (repository, actor, path) = write_context(&state, &headers, &owner, &name).await?;
     let old = Kind::Branch.full_name(&request.name)?;
     let new = Kind::Branch.full_name(&request.new_name)?;
     let dry_run = dry_run_requested(&headers, request.dry_run);
     let mut order = RefUpdateGuard::acquire(&path).await;
+    let _safety = repo::ref_safety::lock_repositories(&[repository.id]).await;
     // Repository settings use this same lock when changing the default branch.
     let current = rg_db::ops::repo_ops::find_by_id(&state.db, repository.id)
         .await?
@@ -554,12 +569,19 @@ pub async fn rename_branch(
         })
         .ok_or_else(|| AppError::not_found("repository not found"))?;
     // The deletion preflight covers the old name, protection, and open PRs.
-    repo::branch::delete_branch(&state.db, &current, &path, &request.name, None, true)
+    repo::branch::delete_branch_locked(&state.db, &current, &path, &request.name, None, true)
         .await
         .map_err(delete_branch_error)?;
     check_draft_reference(&state, current.id, &request.name).await?;
     check_branch_destination(&state, current.id, actor, &request.new_name).await?;
     let full_destination = format!("refs/heads/{}", request.new_name);
+    let links = rg_core::issue::stage_branch_links(
+        &state.db,
+        current.id,
+        &request.name,
+        Some(&request.new_name),
+    )
+    .await?;
     let previous_name = request.name.clone();
     let new_name = request.new_name.clone();
     let git_path = path.clone();
@@ -574,6 +596,13 @@ pub async fn rename_branch(
         ))
     })
     .await??;
+    if let Some(tx) = links {
+        if dry_run {
+            tx.rollback().await?;
+        } else {
+            tx.commit().await?;
+        }
+    }
     if !dry_run {
         super::audit::record_write(
             &state.db,

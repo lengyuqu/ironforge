@@ -111,6 +111,23 @@ pub async fn begin_issue_branch_write(
     Ok(txn)
 }
 
+// A deleted target is no longer listed. Discard its reservations only as
+// part of a successful write on this issue. A live but unreadable repository
+// must still reserve its names, including after a collaborator is removed.
+async fn release_retired_links(tx: &sea_orm::DatabaseTransaction, issue_id: i64) -> CoreResult<()> {
+    use sea_orm::{QuerySelect, QueryTrait};
+    let retired = repository::Entity::find()
+        .select_only()
+        .column(repository::Column::Id)
+        .filter(repository::Column::DeletedAt.is_not_null());
+    issue_branch::Entity::delete_many()
+        .filter(issue_branch::Column::IssueId.eq(issue_id))
+        .filter(issue_branch::Column::RepoId.in_subquery(retired.into_query()))
+        .exec(tx)
+        .await?;
+    Ok(())
+}
+
 /// Reserve the issue-local branch name before creating the Git ref. The
 /// existing unique index enforces this even when the target differs.
 pub async fn link_issue_branch(
@@ -119,6 +136,7 @@ pub async fn link_issue_branch(
     repo_id: i64,
     branch: &str,
 ) -> CoreResult<()> {
+    release_retired_links(txn, issue_id).await?;
     issue_branch::ActiveModel {
         id: sea_orm::NotSet,
         issue_id: sea_orm::Set(issue_id),
@@ -154,8 +172,61 @@ pub async fn issue_branch_link_exists(
         .is_some())
 }
 
+/// Stage link changes under the target repository's ref safety lock. Git
+/// names are case-sensitive, even on databases using a case-insensitive
+/// collation. Only change exact matches for this repository and branch.
+/// Commit after the Git operation succeeds, otherwise leave the links intact.
+pub async fn stage_branch_links(
+    db: &sea_orm::DatabaseConnection,
+    repo_id: i64,
+    branch: &str,
+    destination: Option<&str>,
+) -> CoreResult<Option<sea_orm::DatabaseTransaction>> {
+    use sea_orm::sea_query::Expr;
+    let ids: Vec<_> = issue_branch::Entity::find()
+        .filter(issue_branch::Column::RepoId.eq(repo_id))
+        .filter(issue_branch::Column::BranchName.eq(branch))
+        .all(db)
+        .await?
+        .into_iter()
+        .filter(|row| row.branch_name == branch)
+        .map(|row| row.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let tx = super::relations::begin_graph_write(db, repo_id).await?;
+    let matches = issue_branch::Column::Id.is_in(ids);
+    if let Some(name) = destination {
+        validate_develop_branch_name(name)?;
+        issue_branch::Entity::update_many()
+            .filter(matches)
+            .col_expr(issue_branch::Column::BranchName, Expr::value(name))
+            .exec(&tx)
+            .await
+            .map_err(|err| match err.sql_err() {
+                Some(sea_orm::SqlErr::UniqueConstraintViolation(_)) => {
+                    CoreError::conflict("the destination name is already linked to the same issue")
+                }
+                _ => err.into(),
+            })?;
+    } else {
+        issue_branch::Entity::delete_many()
+            .filter(matches)
+            .exec(&tx)
+            .await?;
+    }
+    Ok(Some(tx))
+}
+
 /// Validate a branch name for `issue develop`.
 pub fn validate_develop_branch_name(name: &str) -> CoreResult<()> {
+    // issue_branches.branch_name is VARCHAR(255) on PostgreSQL and MySQL.
+    if name.chars().count() > 255 {
+        return Err(CoreError::invalid_input(
+            "development branch names cannot exceed 255 characters",
+        ));
+    }
     if name.is_empty()
         || name.len() > 1024
         || name.starts_with('-')
@@ -284,6 +355,7 @@ pub async fn transfer_issue(
             "a collaboration task in the source repository references this issue; update or remove that link before transferring",
         ));
     }
+    release_retired_links(&txn, existing.id).await?;
     if issue_branch::Entity::find()
         .filter(issue_branch::Column::IssueId.eq(existing.id))
         .one(&txn)
@@ -292,7 +364,7 @@ pub async fn transfer_issue(
         .is_some()
     {
         return Err(blocked(
-            "the issue has a linked development branch in the source repository; branches cannot be transferred",
+            "the issue has a linked development branch; remove the branch before transferring the issue",
         ));
     }
 
