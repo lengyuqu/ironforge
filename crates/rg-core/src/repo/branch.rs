@@ -111,8 +111,9 @@ pub async fn delete_branch(
     delete_branch_locked(db, repo, repo_path, branch, expected_sha, dry_run).await
 }
 
-/// Caller holds the repository safety lock.
-pub(crate) async fn delete_branch_locked(
+/// Caller holds the repository safety lock. Use this for a rename preflight
+/// when the caller must keep that lock until the rename is complete.
+pub async fn delete_branch_locked(
     db: &DatabaseConnection,
     repo: &rg_db::entities::repository::Model,
     repo_path: &std::path::Path,
@@ -167,6 +168,9 @@ pub(crate) async fn delete_branch_locked(
         }
     }
     if !dry_run {
+        let links = crate::issue::stage_branch_links(db, repo.id, branch, None)
+            .await
+            .map_err(|err| DeleteBranchError::Other(err.into()))?;
         // Delete only if the branch is still where it was when it was checked.
         if let Err(error) = rg_git::ops::delete_ref_if(repo_path, &refname, &current) {
             let now = rg_git::ops::try_rev_parse(repo_path, &refname)
@@ -180,6 +184,11 @@ pub(crate) async fn delete_branch_locked(
                 None => DeleteBranchError::NotFound,
                 Some(_) => DeleteBranchError::Other(error),
             });
+        }
+        if let Some(tx) = links {
+            tx.commit()
+                .await
+                .map_err(|err| DeleteBranchError::Other(err.into()))?;
         }
     }
     Ok(DeleteBranchReport {

@@ -2036,6 +2036,7 @@ pub async fn develop_issue(
         repo_refs::check_branch_destination(&state, target_id, repositories.actor, &branch).await?;
         repo_refs::check_draft_reference(&state, target_id, base).await?;
 
+        let _safety = rg_core::repo::ref_safety::lock_repositories(&[target_id]).await;
         let txn = issue::begin_issue_branch_write(&state.db, &issue).await?;
         // Check again inside the transaction, bypassing the permission cache.
         for repo_id in [repositories.source.id, target_id] {
