@@ -67,6 +67,8 @@ pub struct CreateRepoRequest {
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Absolute HTTP(S) project homepage.
+    pub site: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub is_private: Option<bool>,
     /// Organization name — if provided, create repo under this org
@@ -136,6 +138,8 @@ pub struct RepoResponse {
     pub viewer_can_write: Option<bool>,
     /// Set on repository detail responses that support targeted organization forks.
     pub supports_org_fork: Option<bool>,
+    /// Repository settings accept a versioned homepage update.
+    pub supports_repo_homepage: Option<bool>,
     /// Issue creation and updates accept relationship changes atomically.
     pub supports_issue_relation_writes: Option<bool>,
     /// A create may carry an operation ID and a durable receipt.
@@ -240,13 +244,17 @@ pub async fn create_repo(
         .filter(|name| !name.trim().is_empty())
         .unwrap_or_else(|| username.clone());
 
+    let site = match body.site.map(normalize_homepage).transpose() {
+        Ok(site) => site.flatten(),
+        Err(error) => return error.into_response(),
+    };
     let opts = rg_core::repo::service::CreateRepoOptions {
         template_repo_id: body.template_repo_id,
         owner_id,
         name: body.name.clone(),
         description: body.description.clone(),
         topics: None,
-        site: None,
+        site,
         is_private: body.is_private.unwrap_or(false),
         org_id,
         default_branch: body.default_branch.clone(),
@@ -558,6 +566,7 @@ fn settings_version(repo: &rg_db::entities::repository::Model) -> String {
 fn repo_with_settings_version(repo: &rg_db::entities::repository::Model) -> serde_json::Value {
     let mut value = serde_json::json!(repo);
     value["settings_version"] = serde_json::json!(settings_version(repo));
+    value["supports_repo_homepage"] = serde_json::json!(true);
     value
 }
 
@@ -579,6 +588,9 @@ pub struct UpdateRepoSettingsRequest {
     /// Omit to leave unchanged, null to clear.
     #[serde(default, deserialize_with = "super::issues::de_clearable_str")]
     pub description: Option<Option<String>>,
+    /// Omit to leave unchanged, null or an empty string to clear.
+    #[serde(default, deserialize_with = "super::issues::de_clearable_str")]
+    pub site: Option<Option<String>>,
     pub is_private: Option<bool>,
     /// Existing Git branch to use as the default.
     pub default_branch: Option<String>,
@@ -791,6 +803,27 @@ fn normalize_topics(input: &[String]) -> Result<String, AppError> {
         .map_err(|error| AppError::internal(format!("failed to encode topics: {error}")))
 }
 
+fn normalize_homepage(raw: String) -> Result<Option<String>, AppError> {
+    if raw.is_empty() {
+        return Ok(None);
+    }
+    if raw.len() > 2048 || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err(AppError::bad_request("invalid homepage URL"));
+    }
+    let url =
+        reqwest::Url::parse(&raw).map_err(|_| AppError::bad_request("invalid homepage URL"))?;
+    if !(raw.starts_with("http://") || raw.starts_with("https://"))
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(AppError::bad_request(
+            "homepage must be an absolute HTTP(S) URL without credentials",
+        ));
+    }
+    Ok(Some(raw))
+}
+
 async fn update_repo_settings_inner(
     state: &AppState,
     headers: &HeaderMap,
@@ -833,6 +866,10 @@ async fn update_repo_settings_inner(
         }
     }
     let topics = body.topics.as_deref().map(normalize_topics).transpose()?;
+    let site = body
+        .site
+        .map(|value| value.map(normalize_homepage).transpose())
+        .transpose()?;
     let storage_owner = super::ci::resolve_repo_storage_owner(state, &repo, owner).await?;
     rg_core::platform::validate_repo_path(&storage_owner)
         .map_err(|e| AppError::bad_request(e.to_string()))?;
@@ -921,6 +958,9 @@ async fn update_repo_settings_inner(
     }
     if let Some(topics) = topics {
         active.topics = sea_orm::Set(Some(topics));
+    }
+    if let Some(site) = site {
+        active.site = sea_orm::Set(site.flatten());
     }
     active.default_branch = sea_orm::Set(new_branch.clone());
     active.updated_at = sea_orm::Set(chrono::Utc::now());

@@ -1765,7 +1765,8 @@ pub fn settings_version(repo: &rg_db::entities::repository::Model) -> String {
         repo.is_private,
         repo.default_branch,
         repo.archived,
-        repo.topics
+        repo.topics,
+        repo.site
     ]);
     hex::encode(Sha256::digest(value.to_string().as_bytes()))
 }
