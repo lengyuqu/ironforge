@@ -82,6 +82,7 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
 
     // A path filter walks history with git's simplification rules; the whole
     // walk stays in gix so it matches `git log -- <path>`.
+    let guarded = query.max_examined.is_some();
     let (candidates, path_truncated): (Vec<gix::ObjectId>, bool) = match &query.path {
         Some(path) if !path.is_empty() => {
             if let Some(max_examined) = query.max_examined {
@@ -106,12 +107,13 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
                 .rev_walk([tip])
                 .all()
                 .map_err(|error| CoreError::internal(format!("failed to walk history: {error}")))?;
-            (
-                walk.take(MAX_WALK)
-                    .filter_map(|info| info.ok().map(|info| info.id))
-                    .collect(),
-                false,
-            )
+            let mut candidates = Vec::new();
+            for entry in walk.take(MAX_WALK) {
+                if let Some(info) = read_history_value(entry, guarded)? {
+                    candidates.push(info.id);
+                }
+            }
+            (candidates, false)
         }
     };
     let truncated = path_truncated || candidates.len() >= MAX_WALK;
@@ -119,19 +121,18 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
     let needle = query.text.trim().to_lowercase();
     let mut matches: Vec<(i64, CommitHit)> = Vec::new();
     for id in candidates {
-        let Ok(object) = repo.find_object(id) else {
+        let Some(commit) = read_history_value(repo.find_commit(id), guarded)? else {
             continue;
         };
-        let Ok(commit) = object.try_into_commit() else {
-            continue;
-        };
-        let message = commit.message_raw().unwrap_or_default().to_string();
+        let message = read_history_value(commit.message_raw(), guarded)?
+            .unwrap_or_default()
+            .to_string();
         let subject = message.lines().next().unwrap_or_default().to_string();
         if !needle.is_empty() && !subject.to_lowercase().contains(&needle) {
             continue;
         }
 
-        let author = commit.author().ok();
+        let author = read_history_value(commit.author(), guarded)?;
         let author_name = author
             .as_ref()
             .map(|s| String::from_utf8_lossy(s.name).into_owned())
@@ -141,6 +142,9 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
             .map(|s| String::from_utf8_lossy(s.email).into_owned())
             .unwrap_or_default();
         let author_time = author.and_then(|s| parse_time(s.time));
+        if guarded && author_time.is_none() {
+            return Err(incomplete_history());
+        }
         let timestamp = author_time.map_or(0, |time| time.timestamp());
         let date = author_time
             .map(|time| time.to_rfc3339())
@@ -156,7 +160,7 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
         {
             continue;
         }
-        let committer = commit.committer().ok();
+        let committer = read_history_value(commit.committer(), guarded)?;
         let committer_name = committer
             .as_ref()
             .map(|s| String::from_utf8_lossy(s.name).into_owned());
@@ -164,6 +168,9 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
             .as_ref()
             .map(|s| String::from_utf8_lossy(s.email).into_owned());
         let committer_time = committer.and_then(|s| parse_time(s.time));
+        if guarded && committer_time.is_none() {
+            return Err(incomplete_history());
+        }
         if let Some(wanted) = &extra.committer {
             let wanted = wanted.to_lowercase();
             if !committer_name
@@ -275,6 +282,24 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
     })
 }
 
+// Legacy single-repository search has historically skipped unreadable rows.
+// A guarded search needs a trustworthy total and a complete ranking prefix.
+fn read_history_value<T, E>(value: Result<T, E>, guarded: bool) -> CoreResult<Option<T>> {
+    match value {
+        Ok(value) => Ok(Some(value)),
+        Err(_) if guarded => Err(incomplete_history()),
+        Err(_) => Ok(None),
+    }
+}
+
+fn incomplete_history() -> CoreError {
+    CoreError::coded(
+        409,
+        "SCOPED_HISTORY_INCOMPLETE",
+        "scoped commit history could not be read completely",
+    )
+}
+
 /// Resolve a ref to the commit it points at, for callers that need the SHA
 /// before walking.
 pub fn resolve_ref(repo_path: &Path, git_ref: &str) -> CoreResult<String> {
@@ -288,4 +313,59 @@ pub fn resolve_ref(repo_path: &Path, git_ref: &str) -> CoreResult<String> {
 
 fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(raw.split_whitespace().next()?.parse().ok()?, 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn guarded_search_fails_if_a_git_parent_is_unreadable() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = gix::init_bare(dir.path()).unwrap();
+        let tree = repo
+            .write_object(gix::objs::Tree::empty())
+            .unwrap()
+            .detach();
+        let signature = gix::actor::SignatureRef {
+            name: "Search fixture".into(),
+            email: "fixture@example.invalid".into(),
+            time: "1700000000 +0000",
+        };
+        let missing_parent =
+            gix::hash::ObjectId::from_hex(b"a123456789abcdef0123456789abcdef01234567").unwrap();
+        let tip = repo
+            .new_commit_as(signature, signature, "visible tip", tree, [missing_parent])
+            .unwrap()
+            .id()
+            .detach();
+        let mut query = CommitQuery {
+            git_ref: tip.to_string(),
+            path: None,
+            text: "visible".to_owned(),
+            author: None,
+            created: None,
+            refinements: Refinements::default(),
+            sort: None,
+            order: Order::Desc,
+            limit: 20,
+            offset: 0,
+            max_examined: None,
+        };
+        let legacy = search_commits(dir.path(), &query).unwrap();
+        assert!(!legacy.truncated);
+
+        query.max_examined = Some(MAX_WALK);
+        let result = search_commits(dir.path(), &query);
+        assert!(
+            matches!(
+                result,
+                Err(CoreError::Coded {
+                    code: "SCOPED_HISTORY_INCOMPLETE",
+                    ..
+                })
+            ),
+            "{result:?}"
+        );
+    }
 }

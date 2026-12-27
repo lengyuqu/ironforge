@@ -153,6 +153,7 @@ pub struct CommitSearchPage {
         (status = 400, description = "Invalid qualifier or path", body = serde_json::Value),
         (status = 401, description = "Authentication required", body = serde_json::Value),
         (status = 404, description = "Repository or ref not found", body = serde_json::Value),
+        (status = 409, description = "Guarded commit history could not be read completely", body = serde_json::Value),
     ),
 )]
 pub async fn search_commits(
