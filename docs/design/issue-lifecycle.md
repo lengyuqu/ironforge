@@ -1,6 +1,6 @@
 # Issue types and lifecycle
 
-> 状态（0.10.0）：支持 Issue 类型、软删除和恢复。
+> 状态（0.11.0）：支持 Issue 类型、软删除和恢复。
 
 Issue creation and editing accept `issue_type` with the values `bug`, `feature` and `task`. Setting or clearing the type requires repository write access. Omit `issue_type` to preserve it when editing, or send JSON `null` to clear it. Existing rows and issues created without a type have a null type. Repository detail advertises `supports_issue_type: true`.
 
