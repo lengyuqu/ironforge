@@ -14,6 +14,8 @@ pub struct Model {
     pub organization_id: Option<i64>,
     pub name: String,
     pub description: Option<String>,
+    pub readme: Option<String>,
+    pub visibility: String,
     /// `open` or `closed`. A closed project refuses item writes.
     pub state: String,
     pub is_template: bool,

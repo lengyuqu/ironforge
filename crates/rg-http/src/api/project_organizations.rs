@@ -26,6 +26,7 @@ pub struct ProjectCapabilities {
     pub project_drafts: bool,
     pub project_structure_copy: bool,
     pub project_lifecycle: bool,
+    pub project_presentation: bool,
     pub project_item_query: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organization_id: Option<i64>,
@@ -69,8 +70,9 @@ pub async fn capabilities(
         project_drafts: true,
         project_structure_copy: true,
         project_lifecycle: true,
-        organization_id,
+        project_presentation: true,
         project_item_query: true,
+        organization_id,
     }))
 }
 

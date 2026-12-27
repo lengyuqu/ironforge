@@ -32,12 +32,14 @@ use sea_orm::{
 use super::access::{self, Actor, Role};
 use super::{
     ItemFilter, ItemPage, ProjectError, ProjectResult, RepoRef, StatusCounts, VisibleItem,
-    OBJECT_TYPES, PROJECT_CLOSED, PROJECT_OPEN, STATUSES,
+    OBJECT_TYPES, PROJECT_CLOSED, PROJECT_OPEN, STATUSES, VISIBILITY_ORGANIZATION,
+    VISIBILITY_PRIVATE,
 };
 
 const MAX_NAME_CHARS: usize = 200;
 const MAX_DESCRIPTION_CHARS: usize = 5_000;
 const MAX_NOTE_CHARS: usize = 10_000;
+const MAX_README_CHARS: usize = 16_000;
 
 /// Canonicalize a status (or alias) to `todo`, `in_progress` or `done`.
 pub fn normalize_status(value: &str) -> Option<String> {
@@ -417,27 +419,74 @@ pub async fn list_projects(
 
 /// Update a project's name and/or description under an optimistic version
 /// check. Returns `VersionConflict { current_version }` when stale.
+#[derive(Debug, Default)]
+pub struct EditProject<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<Option<&'a str>>,
+    pub readme: Option<Option<&'a str>>,
+    pub visibility: Option<&'a str>,
+}
+
 pub async fn update_project(
     db: &DatabaseConnection,
     actor: Actor<'_>,
     project_id: i64,
-    name: Option<&str>,
-    description: Option<Option<&str>>,
+    edit: EditProject<'_>,
     expected_version: i64,
 ) -> ProjectResult<Project> {
     access::get(db, actor, project_id, Role::Manager).await?;
-    if name.is_none() && description.is_none() {
+    if edit.name.is_none()
+        && edit.description.is_none()
+        && edit.readme.is_none()
+        && edit.visibility.is_none()
+    {
         return Err(ProjectError::InvalidInput(
-            "specify a new name or description".into(),
+            "specify a name, description, README or visibility".into(),
         ));
     }
-    let name = name.map(validate_name).transpose()?;
-    let description = match description {
-        Some(value) => Some(validate_description(value)?),
+    if (edit.readme.is_some() || edit.visibility.is_some()) && actor.allow_repos.is_some() {
+        return Err(ProjectError::Forbidden(
+            "changing project README or visibility requires an unrestricted credential".into(),
+        ));
+    }
+    let visibility = match edit.visibility {
         None => None,
+        Some(VISIBILITY_PRIVATE) => Some(VISIBILITY_PRIVATE.to_string()),
+        Some(VISIBILITY_ORGANIZATION) if actor.organization_id.is_some() => {
+            Some(VISIBILITY_ORGANIZATION.to_string())
+        }
+        Some(VISIBILITY_ORGANIZATION) => {
+            return Err(ProjectError::InvalidInput(
+                "personal projects must be private".into(),
+            ));
+        }
+        Some(_) => {
+            return Err(ProjectError::InvalidInput(
+                "visibility must be private or organization".into(),
+            ));
+        }
+    };
+    let readme = edit
+        .readme
+        .map(|value| {
+            let value = value.filter(|text| !text.trim().is_empty());
+            if value.is_some_and(|text| text.chars().count() > MAX_README_CHARS) {
+                return Err(ProjectError::InvalidInput(format!(
+                    "project README must be at most {MAX_README_CHARS} characters"
+                )));
+            }
+            Ok(value.map(str::to_owned))
+        })
+        .transpose()?;
+    let changes = project_ops::ProjectChanges {
+        name: edit.name.map(validate_name).transpose()?,
+        description: edit.description.map(validate_description).transpose()?,
+        readme,
+        visibility,
+        ..Default::default()
     };
     let tx = access::begin(db).await?;
-    if name.is_some() {
+    if changes.name.is_some() {
         access::lock_namespace(&tx, actor).await?;
     }
     let current = access::lock(&tx, actor, project_id, Role::Manager).await?;
@@ -446,9 +495,7 @@ pub async fn update_project(
         &tx,
         project_id,
         expected_version,
-        name,
-        description,
-        None,
+        changes,
         Utc::now(),
     )
     .await?
@@ -474,9 +521,10 @@ pub async fn set_project_state(
         &tx,
         project_id,
         expected_version,
-        None,
-        None,
-        Some(state.to_string()),
+        project_ops::ProjectChanges {
+            state: Some(state.to_string()),
+            ..Default::default()
+        },
         Utc::now(),
     )
     .await?

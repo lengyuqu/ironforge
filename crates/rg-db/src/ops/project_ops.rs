@@ -54,6 +54,15 @@ pub async fn list_projects_by_owner(
         .context("db: list projects by owner")
 }
 
+#[derive(Debug, Default)]
+pub struct ProjectChanges {
+    pub name: Option<String>,
+    pub description: Option<Option<String>>,
+    pub readme: Option<Option<String>>,
+    pub visibility: Option<String>,
+    pub state: Option<String>,
+}
+
 /// Update a project only when its version still equals `expected_version`.
 /// Returns the updated row, or `None` when the conditional update matched
 /// nothing (missing row or stale version — the caller distinguishes).
@@ -61,9 +70,7 @@ pub async fn update_project_if_version<C: ConnectionTrait>(
     db: &C,
     id: i64,
     expected_version: i64,
-    name: Option<String>,
-    description: Option<Option<String>>,
-    state: Option<String>,
+    changes: ProjectChanges,
     now: chrono::DateTime<chrono::Utc>,
 ) -> Result<Option<Project>> {
     let mut update = ProjectEntity::update_many()
@@ -75,13 +82,19 @@ pub async fn update_project_if_version<C: ConnectionTrait>(
         .filter(project::Column::Id.eq(id))
         .filter(project::Column::DeletedAt.is_null())
         .filter(project::Column::Version.eq(expected_version));
-    if let Some(name) = name {
+    if let Some(name) = changes.name {
         update = update.col_expr(project::Column::Name, Expr::value(name));
     }
-    if let Some(description) = description {
+    if let Some(description) = changes.description {
         update = update.col_expr(project::Column::Description, Expr::value(description));
     }
-    if let Some(state) = state {
+    if let Some(readme) = changes.readme {
+        update = update.col_expr(project::Column::Readme, Expr::value(readme));
+    }
+    if let Some(visibility) = changes.visibility {
+        update = update.col_expr(project::Column::Visibility, Expr::value(visibility));
+    }
+    if let Some(state) = changes.state {
         update = update.col_expr(project::Column::State, Expr::value(state));
     }
     let result = update
