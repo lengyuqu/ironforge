@@ -17,7 +17,7 @@ use crate::error::AppError;
 use crate::pagination::PaginationParams;
 use crate::AppState;
 
-use rg_core::search::filters::{Kind, SearchFilters};
+use rg_core::search::filters::{Kind, SearchFilters, SortKey};
 
 #[derive(Deserialize)]
 pub struct SearchQuery {
@@ -25,6 +25,7 @@ pub struct SearchQuery {
     pub q: String,
     #[serde(default = "default_search_type")]
     pub r#type: String,
+    pub include_prs: bool,
     // L-4: Use standard PaginationParams defaults instead of duplicate functions.
     #[serde(default = "crate::pagination::default_page")]
     pub page: u64,
@@ -175,6 +176,7 @@ impl SearchQuery {
         let mut params = SearchQuery {
             q: String::new(),
             r#type: default_search_type(),
+            include_prs: false,
             page: crate::pagination::default_page(),
             per_page: crate::pagination::default_per_page(),
             repo: None,
@@ -218,6 +220,11 @@ impl SearchQuery {
             match key.as_str() {
                 "q" => params.q = value,
                 "type" => params.r#type = value,
+                "include_prs" => {
+                    params.include_prs = value
+                        .parse()
+                        .map_err(|_| "include_prs must be true or false")?;
+                }
                 "page" => {
                     params.page = value
                         .parse()
@@ -272,7 +279,8 @@ impl SearchQuery {
                 "topic" => params.topic = Some(value),
                 "filename" => params.filename = Some(value),
                 "project" | "no_project" | "locked" | "commenter" | "comments" | "closed"
-                | "match" | "license" | "forks" | "topics" | "size" => {
+                | "match" | "license" | "forks" | "topics" | "size" | "team_mentions"
+                | "interactions" | "reactions" => {
                     params.refinements.push((key, value));
                 }
 
@@ -331,6 +339,10 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
         ("locked" = Option<bool>, Query, description = "Issue or pull request discussion lock state"),
         ("commenter" = Option<String>, Query, description = "Author of an actual issue or pull request comment, or @me"),
         ("comments" = Option<String>, Query, description = "Issue or pull request comment count or range"),
+        ("include_prs" = Option<bool>, Query, description = "Include pull requests in issue search, ordered together across all eligible repositories"),
+        ("team_mentions" = Option<String>, Query, description = "Exact visible text mention of @org/team"),
+        ("reactions" = Option<String>, Query, description = "Count or range of issue reactions on the issue or surviving comments"),
+        ("interactions" = Option<String>, Query, description = "Count or range of issue comments plus reactions; pull request reaction data is unavailable"),
         ("closed" = Option<String>, Query, description = "UTC close date of a currently closed and unmerged object"),
         ("match" = Option<String>, Query, description = "Comma-separated title, body and comments match fields"),
         ("license" = Option<String>, Query, description = "Repository license identifier"),
@@ -377,17 +389,30 @@ pub async fn search(
     // read. Without it, private repositories would leak through search.
     let actor_id = crate::api::auth::extract_user_id(&headers, &state.jwt_secret);
 
-    let Some(kinds) = kinds_for(&params.r#type) else {
+    let Some(mut kinds) = kinds_for(&params.r#type) else {
         return AppError::bad_request(
             "invalid type, must be one of: all, repo/repos, issue/issues, pr/prs, wiki, code",
         )
         .into_response();
     };
 
-    let filters = match build_filters(&params, &kinds, actor_id, &state).await {
+    if params.include_prs && kinds != [Kind::Issues] {
+        return AppError::bad_request("include_prs requires issue search").into_response();
+    }
+    let mut filters = match build_filters(&params, &kinds, actor_id, &state).await {
         Ok(filters) => filters,
         Err(error) => return AppError::bad_request(error).into_response(),
     };
+
+    if params.include_prs {
+        // Both types must apply every requested condition.
+        if let Err(error) = build_filters(&params, &[Kind::Pulls], actor_id, &state).await {
+            return AppError::bad_request(error).into_response();
+        }
+        filters.mixed_items = true;
+        filters.sort = filters.sort.or(Some(SortKey::Created));
+        kinds.push(Kind::Pulls);
+    }
 
     if kinds != [Kind::Repos]
         && (filters.topic.is_some()
@@ -400,7 +425,7 @@ pub async fn search(
         .into_response();
     }
 
-    if !filters.has_filters() && !filters.has_text() {
+    if !params.include_prs && !filters.has_filters() && !filters.has_text() {
         return AppError::bad_request("search query 'q' parameter is required").into_response();
     }
 
@@ -425,7 +450,13 @@ pub async fn search(
         )
     };
     let advanced = filters.refinements.applied();
-    let result = if advanced.is_empty() {
+    let verify_scope = filters.mixed_items
+        || filters.refinements.project.is_some()
+        || filters.refinements.size.is_some()
+        || filters.refinements.team_mentions.is_some()
+        || filters.refinements.interactions.is_some()
+        || filters.refinements.reactions.is_some();
+    let result = if advanced.is_empty() && !verify_scope {
         execute()
             .await
             .map_err(|error| AppError::internal(error.to_string()))
@@ -435,7 +466,7 @@ pub async fn search(
             let page = execute()
                 .await
                 .map_err(|error| AppError::internal(error.to_string()))?;
-            if filters.refinements.project.is_some() || filters.refinements.size.is_some() {
+            if verify_scope {
                 // Recompute counts and rows against current source grants and
                 // project memberships before releasing any result.
                 let current = execute()
@@ -471,12 +502,14 @@ pub async fn search(
             // Older servers ignore unknown query keys. Acknowledge only
             // conditions the search service actually parsed and applied.
             let mut applied: Vec<_> = [
+                ("include_prs", params.include_prs),
                 ("stars", filters.stars.is_some()),
                 ("topic", filters.topic.is_some()),
                 (
                     "repo_language",
                     kinds == [Kind::Repos] && filters.language.is_some(),
                 ),
+                ("no_qualifier", filters.no_qualifier),
                 ("no_assignee", filters.no_assignee),
                 (
                     "pr_assignee",
@@ -564,7 +597,12 @@ async fn build_filters(
     let mut last_error = None;
     let mut parsed = None;
     for kind in kinds {
-        match SearchFilters::parse(&params.q, *kind) {
+        let parsed_query = if params.include_prs {
+            SearchFilters::parse_advanced(&params.q, *kind)
+        } else {
+            SearchFilters::parse(&params.q, *kind)
+        };
+        match parsed_query {
             Ok(filters) => {
                 parsed = Some(filters);
                 break;
@@ -592,15 +630,9 @@ async fn build_filters(
         ("assignee", params.assignee.clone()),
         (
             "no-assignee",
-            params
-                .no_assignee
-                .filter(|v| *v)
-                .map(|_| "true".to_string()),
+            params.no_assignee.map(|value| value.to_string()),
         ),
-        (
-            "no-label",
-            params.no_label.filter(|v| *v).map(|_| "true".to_string()),
-        ),
+        ("no-label", params.no_label.map(|value| value.to_string())),
         ("review-requested", params.review_requested.clone()),
         ("reviewed-by", params.reviewed_by.clone()),
         ("review-status", params.review_status.clone()),
@@ -660,15 +692,10 @@ async fn build_filters(
         } else {
             kind
         };
-        let token = if name == "language" {
-            if value.contains('"') {
-                return Err("language cannot contain a quote".to_string());
-            }
-            format!("{name}:\"{value}\"")
-        } else {
-            format!("{name}:{value}")
-        };
-        let parsed = SearchFilters::parse(&token, owner).map_err(|error| error.0)?;
+        let mut parsed = SearchFilters::default();
+        parsed
+            .apply_explicit(name, &value, owner)
+            .map_err(|error| error.0)?;
         merge_parameter(&mut filters, &parsed, name)?;
     }
     for (name, value) in &params.refinements {
@@ -726,11 +753,15 @@ fn merge_parameter(
         }
         filters.assignee = parsed.assignee.clone();
     }
-    if parsed.no_assignee {
-        filters.no_assignee = true;
+    if name == "no-assignee" {
+        filters
+            .set_no_assignee(parsed.no_assignee)
+            .map_err(|error| error.0)?;
     }
-    if parsed.no_label {
-        filters.no_label = true;
+    if name == "no-label" {
+        filters
+            .set_no_label(parsed.no_label)
+            .map_err(|error| error.0)?;
     }
     if parsed.milestone.is_some() {
         if filters.milestone.is_some() && filters.milestone != parsed.milestone {
@@ -890,7 +921,7 @@ fn merge_parameter(
 /// authenticated actor. An anonymous caller asking for `@me` is a 400 — there
 /// is no identity to expand, and answering "no rows" would look like an empty
 /// result rather than a mistake.
-async fn resolve_me(
+pub(super) async fn resolve_me(
     filters: &mut SearchFilters,
     actor_id: Option<i64>,
     state: &AppState,
