@@ -62,6 +62,7 @@ pub struct CommitSearchQuery {
     /// Bound path-history traversal for cross-repository searches.
     #[serde(default)]
     pub bounded: Option<bool>,
+    pub allow_empty: Option<bool>,
     #[serde(default)]
     pub author_email: Option<String>,
     #[serde(default)]
@@ -100,8 +101,11 @@ pub struct CommitSearchHit {
 pub struct CommitSearchPage {
     /// The ref the walk started from, as it was resolved.
     pub r#ref: String,
-    /// The commit that ref points at.
+    /// The commit that ref points at, or the empty string for an accepted unborn repository.
     pub commit_sha: String,
+    /// Confirmed unborn repository with no refs, when requested by the client.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub empty_repository: Option<bool>,
     pub commits: Vec<CommitSearchHit>,
     /// Matches across the whole walk, not just this page.
     pub total: u64,
@@ -136,6 +140,7 @@ pub struct CommitSearchPage {
         ("limit" = Option<u64>, Query, description = "Max rows (default 20, max 100)"),
         ("offset" = Option<u64>, Query, description = "Rows to skip (default 0)"),
         ("bounded" = Option<bool>, Query, description = "Guard repository identity, recheck read access, and bound examined path-history commits to 2000"),
+        ("allow_empty" = Option<bool>, Query, description = "With bounded=true and no explicit ref, return zero hits from an unborn repository without refs"),
         ("author_email" = Option<String>, Query, description = "Exact author email, case-insensitive"),
         ("committer" = Option<String>, Query, description = "Committer name or email substring"),
         ("author_date" = Option<String>, Query, description = "UTC author date or range"),
@@ -156,6 +161,12 @@ pub async fn search_commits(
     headers: HeaderMap,
     Query(params): Query<CommitSearchQuery>,
 ) -> Result<Json<CommitSearchPage>, AppError> {
+    let allow_empty = params.allow_empty == Some(true);
+    if allow_empty && (params.bounded != Some(true) || params.r#ref.is_some()) {
+        return Err(AppError::bad_request(
+            "allow_empty requires bounded commit search without an explicit ref",
+        ));
+    }
     let mut filters = SearchFilters::parse(
         params.q.as_deref().unwrap_or_default(),
         rg_core::search::filters::Kind::Commits,
@@ -295,8 +306,11 @@ async fn search_commits_inner(
 
     // The walk is git work over potentially many commits: keep it off the
     // async workers.
+    let allow_empty = params.allow_empty == Some(true);
+    let empty_ref = allow_empty.then(|| query.git_ref.clone());
     let result = crate::api::repo_content::run_blocking(move || {
-        rg_core::search::commit_search::search_commits(&repo_path, &query)
+        let result = rg_core::search::commit_search::search_commits(&repo_path, &query);
+        crate::api::repo_content::allow_empty_search(result, &repo_path, allow_empty)
     })
     .await;
 
@@ -307,13 +321,30 @@ async fn search_commits_inner(
         }
     }
 
-    let page = result.map_err(AppError::from)?;
+    let (git_ref, commit_sha, commits, total, truncated, empty_repository) = match result? {
+        Some(page) => (
+            page.git_ref,
+            page.commit_sha,
+            page.commits,
+            page.total,
+            page.truncated,
+            None,
+        ),
+        None => (
+            empty_ref.unwrap_or_default(),
+            String::new(),
+            Vec::new(),
+            0,
+            false,
+            Some(true),
+        ),
+    };
 
     Ok(Json(CommitSearchPage {
-        r#ref: page.git_ref,
-        commit_sha: page.commit_sha,
-        commits: page
-            .commits
+        r#ref: git_ref,
+        commit_sha,
+        empty_repository,
+        commits: commits
             .into_iter()
             .map(|hit| CommitSearchHit {
                 sha: hit.sha,
@@ -327,10 +358,10 @@ async fn search_commits_inner(
                 committer_date: show_signatures.then_some(hit.committer_date).flatten(),
             })
             .collect(),
-        total: page.total,
+        total,
         limit,
         offset,
-        truncated: page.truncated,
+        truncated,
         scan_bounded: params.bounded.filter(|value| *value),
         repository_id: params.bounded.filter(|value| *value).map(|_| repo.id),
         scope_guarded: params.bounded.filter(|value| *value),
