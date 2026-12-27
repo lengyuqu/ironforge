@@ -140,6 +140,9 @@ pub struct RepoResponse {
     pub supports_org_fork: Option<bool>,
     /// Accepts a custom fork name and a default-branch-only fork.
     pub supports_fork_options: Option<bool>,
+    /// Confirms a default-branch-only request on a fork creation response.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub default_branch_only: Option<bool>,
     /// Readable fork source, present when requested with include_upstream.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upstream: Option<ForkUpstream>,
@@ -1751,7 +1754,7 @@ pub struct ForkRequest {
     ),
     request_body = ForkRequest,
     responses(
-        (status = 202, description = "Fork created", body = serde_json::Value),
+        (status = 202, description = "Fork created", body = RepoResponse),
         (status = 400, description = "Bad request", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
         (status = 403, description = "Forbidden", body = serde_json::Value),
