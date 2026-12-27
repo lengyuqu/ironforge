@@ -3,7 +3,7 @@
 
 use std::collections::BTreeSet;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use sea_orm::{ActiveModelTrait, ColumnTrait, EntityTrait, QueryFilter, QueryOrder};
 
 use crate::blob_storage::{BlobKey, BlobStorage};
@@ -26,13 +26,6 @@ pub struct IssueTransferOutcome {
     pub from_number: i64,
     pub to_repo_id: i64,
     pub to_number: i64,
-}
-
-/// A branch linked to an issue through `issue develop`.
-#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
-pub struct IssueBranchView {
-    pub name: String,
-    pub created_at: DateTime<Utc>,
 }
 
 /// Set an issue's pinned flag. Requires the caller to have checked write
@@ -89,74 +82,76 @@ pub async fn set_issue_locked(
     Ok(updated)
 }
 
-/// List development branches linked to an issue (newest first).
+/// List stable repository links for the issue (newest first). The API
+/// must check current read access to each linked repository before display.
 pub async fn list_issue_branches(
     db: &sea_orm::DatabaseConnection,
-    owner: &str,
-    repo_name: &str,
-    number: i64,
-) -> CoreResult<Vec<IssueBranchView>> {
-    let issue = get_issue(db, owner, repo_name, number).await?;
-    let rows = issue_branch::Entity::find()
-        .filter(issue_branch::Column::IssueId.eq(issue.id))
+    issue_id: i64,
+) -> CoreResult<Vec<issue_branch::Model>> {
+    issue_branch::Entity::find()
+        .filter(issue_branch::Column::IssueId.eq(issue_id))
         .order_by_desc(issue_branch::Column::CreatedAt)
         .order_by_desc(issue_branch::Column::Id)
         .all(db)
         .await
-        .context("db: list issue branches")?;
-    Ok(rows
-        .into_iter()
-        .map(|row| IssueBranchView {
-            name: row.branch_name,
-            created_at: row.created_at,
-        })
-        .collect())
+        .context("db: list issue branches")
 }
 
-/// Record a development branch link for an issue. Fails with `Conflict` when
-/// the issue already links that branch.
-pub async fn link_issue_branch(
+/// Keep the issue at its current live coordinate until the link commits.
+/// Transfers and issue deletion acquire this same repository graph lock.
+pub async fn begin_issue_branch_write(
     db: &sea_orm::DatabaseConnection,
+    issue: &issue::Model,
+) -> CoreResult<sea_orm::DatabaseTransaction> {
+    let txn = super::relations::begin_graph_write(db, issue.repo_id).await?;
+    let current = super::reopen::current_issue_for_write(&txn, issue.repo_id, issue.number).await?;
+    if current.id != issue.id {
+        return Err(CoreError::conflict("the issue at this coordinate changed"));
+    }
+    Ok(txn)
+}
+
+/// Reserve the issue-local branch name before creating the Git ref. The
+/// existing unique index enforces this even when the target differs.
+pub async fn link_issue_branch(
+    txn: &sea_orm::DatabaseTransaction,
     issue_id: i64,
     repo_id: i64,
     branch: &str,
-) -> CoreResult<IssueBranchView> {
-    let model = issue_branch::ActiveModel {
+) -> CoreResult<()> {
+    issue_branch::ActiveModel {
         id: sea_orm::NotSet,
         issue_id: sea_orm::Set(issue_id),
         repo_id: sea_orm::Set(repo_id),
         branch_name: sea_orm::Set(branch.to_string()),
         created_at: sea_orm::Set(Utc::now()),
-    };
-    let inserted = model.insert(db).await.map_err(|error| {
-        let message = error.to_string();
-        if message.contains("UNIQUE") || message.contains("Duplicate") || message.contains("unique")
-        {
+    }
+    .insert(txn)
+    .await
+    .map_err(|error| match error.sql_err() {
+        Some(sea_orm::SqlErr::UniqueConstraintViolation(_)) => {
             CoreError::conflict(format!("branch '{branch}' is already linked to this issue"))
-        } else {
-            CoreError::Internal(anyhow::Error::new(error).context("db: link issue branch"))
         }
+        _ => CoreError::Internal(anyhow::Error::new(error).context("db: link issue branch")),
     })?;
-    Ok(IssueBranchView {
-        name: inserted.branch_name,
-        created_at: inserted.created_at,
-    })
+    Ok(())
 }
 
-/// Remove a link created moments earlier when the Git branch could not be
-/// created.
-pub async fn unlink_issue_branch(
+/// Verify a link after a database commit returned an ambiguous result.
+pub async fn issue_branch_link_exists(
     db: &sea_orm::DatabaseConnection,
     issue_id: i64,
+    repo_id: i64,
     branch: &str,
-) -> CoreResult<()> {
-    issue_branch::Entity::delete_many()
+) -> CoreResult<bool> {
+    Ok(issue_branch::Entity::find()
         .filter(issue_branch::Column::IssueId.eq(issue_id))
+        .filter(issue_branch::Column::RepoId.eq(repo_id))
         .filter(issue_branch::Column::BranchName.eq(branch))
-        .exec(db)
+        .one(db)
         .await
-        .context("db: unlink issue branch")?;
-    Ok(())
+        .context("db: verify issue branch link")?
+        .is_some())
 }
 
 /// Validate a branch name for `issue develop`.
