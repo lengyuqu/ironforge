@@ -1442,7 +1442,9 @@ async fn try_auto_merge_pinned(
             if let CoreError::Coded { code, message, .. } = &error {
                 if matches!(
                     *code,
-                    crate::repo::merge_policy::STRATEGY_DISABLED | MERGE_WRITE_REVOKED
+                    crate::repo::merge_policy::STRATEGY_DISABLED
+                        | MERGE_WRITE_REVOKED
+                        | crate::branch_protection::merge_gates::REQUIRED_APPROVALS_MISSING
                 ) {
                     return Ok(AutoMergeOutcome {
                         status: "pending".into(),
@@ -1875,6 +1877,7 @@ async fn merge_claimed_pr(
     }
     let policy = crate::repo::merge_policy::get(db, pr.repo_id).await?;
     policy.require(strategy)?;
+    crate::branch_protection::merge_gates::check_claimed_approvals(db, &pr).await?;
     let repo_path = repo_root.join(format!("{}/{}.git", owner, repo_name));
     if !repo_path.exists() {
         return Err(CoreError::internal(format!(

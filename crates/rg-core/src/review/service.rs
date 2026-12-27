@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use rg_db::entities::pr_review::{self, Model as PrReview};
 use rg_db::entities::pull_request;
 use rg_db::entities::review_comment::{self, Model as ReviewComment};
-use rg_db::ops::{pr_review_ops, pull_request_ops, review_comment_ops};
+use rg_db::ops::{pr_event_ops, pr_review_ops, pull_request_ops, review_comment_ops};
 
 use crate::error::{CoreError, CoreResult};
 
@@ -200,12 +200,51 @@ pub async fn dismiss_review(
     dismissor_id: i64,
     message: String,
 ) -> CoreResult<PrReview> {
-    let review = pr_review_ops::find_by_id(db, review_id)
+    let review = get_review(db, review_id).await?;
+    dismiss_review_for_pr(
+        db,
+        review.repo_id,
+        review.pr_id,
+        review_id,
+        dismissor_id,
+        message,
+    )
+    .await
+}
+
+/// Dismiss a review in the specified PR, rechecking its identity under the write lock.
+pub async fn dismiss_review_for_pr(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    pr_id: i64,
+    review_id: i64,
+    dismissor_id: i64,
+    message: String,
+) -> CoreResult<PrReview> {
+    let (txn, pr) = crate::pull_request::discussion::lock_pr(db, repo_id, pr_id).await?;
+    if !crate::repo::service::discussion_access(&txn, repo_id, dismissor_id).await? {
+        return Err(CoreError::forbidden("write access denied"));
+    }
+    let review = pr_review::Entity::find_by_id(review_id)
+        .one(&txn)
         .await?
+        .filter(|review| review.pr_id == pr_id && review.repo_id == repo_id)
         .ok_or_else(|| CoreError::not_found("review not found"))?;
-    let pr = pull_request_ops::find_by_id(db, review.pr_id)
+    if review.action == "dismiss" {
+        return Err(CoreError::invalid_input("a dismissal cannot be dismissed"));
+    }
+    if pr_event_ops::list_review_dismissals(&txn, pr.id)
         .await?
-        .ok_or_else(|| CoreError::not_found("pull request not found"))?;
+        .iter()
+        .any(|event| {
+            event.repo_id == repo_id && pr_event_ops::dismissed_review_id(event) == Some(review_id)
+        })
+    {
+        return Err(CoreError::conflict("review is already dismissed"));
+    }
+    if pr.state == "merging" {
+        return Err(CoreError::conflict("a merge is already in progress"));
+    }
 
     // Create a dismiss review entry
     let model = pr_review::ActiveModel {
@@ -219,9 +258,8 @@ pub async fn dismiss_review(
         created_at: Set(Utc::now()),
     };
 
-    let txn = db.begin().await?;
     let dismissal = pr_review_ops::create(&txn, model).await?;
-    rg_db::ops::pr_event_ops::record(
+    pr_event_ops::record(
         &txn,
         dismissal.repo_id,
         dismissal.pr_id,

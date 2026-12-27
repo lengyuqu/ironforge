@@ -1,10 +1,13 @@
 //! Database operations for PR reviews.
 
+use std::collections::HashSet;
+
 use anyhow::{Context, Result};
 use sea_orm::*;
 
 use crate::entities::pr_review::{self, ActiveModel, Entity as ReviewEntity, Model as PrReview};
 use crate::entities::user;
+use crate::ops::pr_event_ops;
 
 /// `users.kind` of a person. An agent is `"agent"`; see `rg_core::agent`.
 const KIND_HUMAN: &str = "human";
@@ -22,6 +25,7 @@ pub async fn list_by_pr(db: &DatabaseConnection, pr_id: i64) -> Result<Vec<PrRev
     ReviewEntity::find()
         .filter(pr_review::Column::PrId.eq(pr_id))
         .order_by_asc(pr_review::Column::CreatedAt)
+        .order_by_asc(pr_review::Column::Id)
         .all(db)
         .await
         .context("db: list reviews by PR")
@@ -78,10 +82,18 @@ pub async fn current_human_approver_ids(
             latest.insert(review.reviewer_id, review);
         }
     }
+    let dismissed: HashSet<_> = pr_event_ops::list_review_dismissals(db, pr_id)
+        .await?
+        .iter()
+        .filter_map(|event| Some((event.repo_id, pr_event_ops::dismissed_review_id(event)?)))
+        .collect();
+    // Select the latest decision before applying dismissals, so dismissing it
+    // cannot bring a superseded decision from the same reviewer back.
     let current: Vec<PrReview> = latest
         .into_values()
         .filter(|review| {
             review.action == "approve"
+                && !dismissed.contains(&(review.repo_id, review.id))
                 && match head_sha {
                     Some(sha) => review.commit_id.as_deref() == Some(sha),
                     None => review.commit_id.is_none(),
