@@ -1547,6 +1547,50 @@ fn copy_repository_contents(
     Ok(())
 }
 
+/// Copy only the configured default branch, including its reachable history.
+fn copy_default_branch(
+    source_dir: &std::path::Path,
+    target_dir: &std::path::Path,
+    branch: &str,
+) -> anyhow::Result<()> {
+    use gix::refs::transaction::{Change, LogChange, PreviousValue, RefEdit, RefLog};
+
+    let source = gix::open(source_dir)?;
+    let target = gix::open(target_dir)?;
+    let branch_ref = format!("refs/heads/{branch}");
+    let name: gix::refs::FullName = branch_ref.clone().try_into()?;
+    if let Some(reference) = source.try_find_reference(branch_ref.as_str())? {
+        let id = reference
+            .try_id()
+            .context("default branch does not point directly to a commit")?
+            .detach();
+        let pack = rg_git::ops::pack_for_wants(source_dir, &[id.to_string()], &[], &[])?;
+        rg_git::ops::index_pack_bytes(target_dir, &pack)?;
+        target.reference(
+            name.clone(),
+            id,
+            PreviousValue::MustNotExist,
+            "fork: copy default branch",
+        )?;
+    } else if source.head()?.id().is_some() {
+        anyhow::bail!("the configured default branch is missing");
+    }
+    target.edit_reference(RefEdit {
+        change: Change::Update {
+            log: LogChange {
+                mode: RefLog::AndReference,
+                force_create_reflog: false,
+                message: "fork: set HEAD".into(),
+            },
+            expected: PreviousValue::Any,
+            new: gix::refs::Target::Symbolic(name),
+        },
+        name: "HEAD".try_into()?,
+        deref: false,
+    })?;
+    Ok(())
+}
+
 /// Whether a fork target name is already used in the destination namespace.
 async fn fork_target_exists(
     db: &DatabaseConnection,
@@ -1564,19 +1608,30 @@ async fn fork_target_exists(
     }
 }
 
+#[derive(Debug, Default)]
+pub struct ForkOptions<'a> {
+    pub org: Option<&'a str>,
+    pub name: Option<&'a str>,
+    pub default_branch_only: bool,
+}
+
 /// Fork a repository. Returns the forked repo.
 ///
 /// A fork normally lands in the caller's personal namespace. Passing
-/// `target_org` puts it in that organization instead; the caller must be a
+/// `options.org` puts it in that organization instead; the caller must be a
 /// member of it, the same bar as creating a repository there directly.
 pub async fn fork_repo(
     db: &DatabaseConnection,
     user_id: i64,
     owner: &str,
     repo_name: &str,
-    target_org: Option<&str>,
+    options: ForkOptions<'_>,
     repo_root: &std::path::Path,
 ) -> CoreResult<rg_db::entities::repository::Model> {
+    let target_name = options.name.unwrap_or(repo_name);
+    crate::validate_repo_name(target_name)?;
+    crate::platform::validate_repo_path(target_name)
+        .map_err(|error| CoreError::invalid_input(error.to_string()))?;
     let source_repo = find_repo_by_owner_name(db, owner, repo_name)
         .await?
         .ok_or_else(|| CoreError::not_found("source repository not found"))?;
@@ -1588,7 +1643,7 @@ pub async fn fork_repo(
     // Agents own nothing, forks included.
     let forker = crate::agent::ensure_human(db, user_id).await?;
 
-    let (target_org_id, target_namespace) = match target_org {
+    let (target_org_id, target_namespace) = match options.org {
         Some(org_name) => {
             let org = rg_db::ops::org_ops::get_org_by_name(db, org_name)
                 .await?
@@ -1603,14 +1658,11 @@ pub async fn fork_repo(
         None => (None, forker.username.clone()),
     };
 
-    let conflict_message = match target_org {
-        Some(org) => format!(
-            "repository '{}' already exists in organization '{org}'",
-            repo_name
-        ),
-        None => format!("repository '{}' already exists in your account", repo_name),
+    let conflict_message = match options.org {
+        Some(org) => format!("repository '{target_name}' already exists in organization '{org}'",),
+        None => format!("repository '{target_name}' already exists in your account"),
     };
-    if fork_target_exists(db, user_id, target_org_id, repo_name).await? {
+    if fork_target_exists(db, user_id, target_org_id, target_name).await? {
         return Err(CoreError::conflict(conflict_message));
     }
 
@@ -1619,12 +1671,20 @@ pub async fn fork_repo(
     // just created. (Held for the whole fork, so a very large fork delays other
     // repository create/delete calls on this instance.)
     let _lifecycle = lifecycle_lock().lock().await;
-    if fork_target_exists(db, user_id, target_org_id, repo_name).await? {
+    if fork_target_exists(db, user_id, target_org_id, target_name).await? {
         return Err(CoreError::conflict(conflict_message));
     }
 
-    let source_path = repo_root.join(format!("{}/{}.git", owner, repo_name));
-    let target_path = repo_root.join(format!("{}/{}.git", target_namespace, repo_name));
+    let source_repo = find_repo_by_owner_name(db, owner, repo_name)
+        .await?
+        .filter(|current| current.id == source_repo.id)
+        .ok_or_else(|| CoreError::conflict("source repository changed; resolve it again"))?;
+    if source_repo.is_private && !can_read_repo(db, &source_repo, Some(user_id)).await? {
+        return Err(CoreError::forbidden("cannot read private repository"));
+    }
+    let source_namespace = repo_namespace(db, &source_repo).await?;
+    let source_path = repo_root.join(format!("{source_namespace}/{}.git", source_repo.name));
+    let target_path = repo_root.join(format!("{target_namespace}/{target_name}.git"));
     // A directory left by a delete from before tombstones existed would make
     // `gix::create` refuse the fork; move it aside (never delete it).
     quarantine_leftover_dir(
@@ -1634,7 +1694,7 @@ pub async fn fork_repo(
         &target_namespace,
         user_id,
         target_org_id,
-        repo_name,
+        target_name,
     )
     .await?;
     std::fs::create_dir_all(
@@ -1644,8 +1704,9 @@ pub async fn fork_repo(
     )
     .with_context(|| format!("failed to create directory: {:?}", target_path.parent()))?;
 
-    let source_dir = source_path.clone();
     let target_dir = target_path.clone();
+    let default_branch = source_repo.default_branch.clone();
+    let default_branch_only = options.default_branch_only;
     tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
         if target_dir.exists() {
             anyhow::bail!(
@@ -1659,7 +1720,17 @@ pub async fn fork_repo(
             gix::create::Options::default(),
         )
         .map_err(|error| anyhow::anyhow!("failed to init bare fork: {error}"))?;
-        copy_repository_contents(&source_dir, &target_dir)
+        let copied = if default_branch_only {
+            copy_default_branch(&source_path, &target_dir, &default_branch)
+        } else {
+            copy_repository_contents(&source_path, &target_dir)
+        };
+        if copied.is_err() {
+            if let Err(error) = std::fs::remove_dir_all(&target_dir) {
+                tracing::error!(%error, path = %target_dir.display(), "failed to remove incomplete fork directory");
+            }
+        }
+        copied
     })
     .await
     .map_err(|error| CoreError::internal(format!("fork task failed: {error}")))?
@@ -1668,7 +1739,7 @@ pub async fn fork_repo(
     let now = Utc::now();
     let model = RepoActiveModel {
         owner_id: Set(user_id),
-        name: Set(repo_name.to_string()),
+        name: Set(target_name.to_string()),
         description: Set(source_repo.description.clone()),
         is_private: Set(source_repo.is_private),
         default_branch: Set(source_repo.default_branch.clone()),
@@ -1705,7 +1776,6 @@ pub async fn fork_repo(
             ));
         }
     };
-    repo_ops::update_forks_count(db, source_repo.id).await?;
 
     Ok(forked)
 }

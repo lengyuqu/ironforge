@@ -138,6 +138,11 @@ pub struct RepoResponse {
     pub viewer_can_write: Option<bool>,
     /// Set on repository detail responses that support targeted organization forks.
     pub supports_org_fork: Option<bool>,
+    /// Accepts a custom fork name and a default-branch-only fork.
+    pub supports_fork_options: Option<bool>,
+    /// Readable fork source, present when requested with include_upstream.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upstream: Option<ForkUpstream>,
     /// Repository settings accept a versioned homepage update.
     pub supports_repo_homepage: Option<bool>,
     /// Issue creation and updates accept relationship changes atomically.
@@ -504,6 +509,53 @@ pub async fn list_repos(
         .into_response()
 }
 
+#[derive(Deserialize)]
+pub struct RepoDetailQuery {
+    #[serde(default)]
+    include_upstream: bool,
+}
+
+#[derive(serde::Serialize, ToSchema)]
+pub struct ForkUpstream {
+    pub owner: String,
+    pub name: String,
+}
+
+async fn fork_upstream(
+    state: &AppState,
+    headers: &HeaderMap,
+    grant: Option<&super::org_grants::GrantAccess>,
+    repo: &rg_db::entities::repository::Model,
+) -> Result<Option<ForkUpstream>, AppError> {
+    use crate::api::repo_access::require_scoped_read;
+    let Some(id) = repo.origin_repo_id else {
+        return Ok(None);
+    };
+    let Some(source) = rg_db::ops::repo_ops::find_by_id(&state.db, id).await? else {
+        return Ok(None);
+    };
+    if super::org_grants::ensure_repository(grant, &source).is_err() {
+        return Ok(None);
+    }
+    let owner = rg_core::repo::service::repo_namespace(&state.db, &source).await?;
+    match require_scoped_read(state, headers, &owner, &source.name).await {
+        Ok(current) if current.id == source.id => Ok(Some(ForkUpstream {
+            owner,
+            name: current.name,
+        })),
+        Ok(_) => Ok(None),
+        Err(error)
+            if matches!(
+                error.status(),
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+            ) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 #[utoipa::path(
     get,
     path = "/repos/{owner}/{name}",
@@ -511,6 +563,7 @@ pub async fn list_repos(
     params(
         ("owner" = String, Path, description = "Username or organization name"),
         ("name" = String, Path, description = "Repository name"),
+        ("include_upstream" = Option<bool>, Query, description = "Return the fork source when the caller can read it"),
     ),
     responses(
         (status = 200, description = "Repository details", body = RepoResponse),
@@ -525,6 +578,7 @@ pub async fn get_repo(
     headers: HeaderMap,
     grant: Option<Extension<super::org_grants::GrantAccess>>,
     Path((owner, name)): Path<(String, String)>,
+    Query(query): Query<RepoDetailQuery>,
 ) -> impl IntoResponse {
     match require_read(&state, &headers, &owner, &name).await {
         Ok(repo) => {
@@ -546,6 +600,13 @@ pub async fn get_repo(
             response["viewer_can_write"] =
                 serde_json::json!(can_write && grant.is_none_or(|g| g.can_write));
             response["supports_org_fork"] = serde_json::json!(true);
+            response["supports_fork_options"] = serde_json::json!(true);
+            if query.include_upstream {
+                match fork_upstream(&state, &headers, grant.as_deref(), &repo).await {
+                    Ok(upstream) => response["upstream"] = serde_json::json!(upstream),
+                    Err(error) => return error.into_response(),
+                }
+            }
             response["supports_write_recovery"] = serde_json::json!(true);
             response["supports_recoverable_attachments"] = serde_json::json!(true);
             response["supports_pr_review_attachments"] = serde_json::json!(true);
@@ -1682,9 +1743,14 @@ pub async fn sync_fork(
 
 // ── Fork handlers ──────────────────────────────────────────────────────
 
-#[derive(serde::Deserialize, ToSchema)]
+#[derive(serde::Deserialize, Default, ToSchema)]
 pub struct ForkRequest {
     pub org: Option<String>,
+    /// Destination name. Defaults to the source repository name.
+    pub name: Option<String>,
+    /// Copy only the default branch and its reachable history. No tags are copied.
+    #[serde(default)]
+    pub default_branch_only: bool,
 }
 
 /// POST /api/v1/repos/:owner/:name/fork
@@ -1713,7 +1779,7 @@ pub async fn fork_repo_handler(
 ) -> impl IntoResponse {
     let request: ForkRequest = if body.is_empty() {
         // Older clients call the route without a body.
-        ForkRequest { org: None }
+        ForkRequest::default()
     } else {
         match serde_json::from_slice(&body) {
             Ok(request) => request,
@@ -1744,7 +1810,11 @@ pub async fn fork_repo_handler(
         user_id,
         &owner,
         &name,
-        request.org.as_deref(),
+        rg_core::repo::service::ForkOptions {
+            org: request.org.as_deref(),
+            name: request.name.as_deref(),
+            default_branch_only: request.default_branch_only,
+        },
         &state.repo_root,
     )
     .await
@@ -1755,12 +1825,12 @@ pub async fn fork_repo_handler(
                 "source_owner": owner,
                 "source_name": name,
                 "fork_owner": claims.username,
-                "target_org": request.org
+                "target_org": request.org,
+                "fork_name": repo.name,
+                "default_branch_only": request.default_branch_only,
             });
-            let resource_name = match request.org.as_deref() {
-                Some(org) => format!("{org}/{name}"),
-                None => format!("{}/{}", claims.username, name),
-            };
+            let namespace = request.org.as_deref().unwrap_or(&claims.username);
+            let resource_name = format!("{namespace}/{}", repo.name);
             record_audit(
                 &state.db,
                 user_id,
@@ -1774,7 +1844,11 @@ pub async fn fork_repo_handler(
             )
             .await;
 
-            (StatusCode::ACCEPTED, Json(serde_json::json!(repo))).into_response()
+            let mut value = serde_json::json!(repo);
+            if request.default_branch_only {
+                value["default_branch_only"] = serde_json::json!(true);
+            }
+            (StatusCode::ACCEPTED, Json(value)).into_response()
         }
         Err(e) => AppError::from(e).into_response(),
     }

@@ -415,6 +415,9 @@ pub async fn create(db: &DatabaseConnection, model: RepoActiveModel) -> Result<R
         .await
         .context("db: create repo")?;
     super::scoped_webhook_ops::copy_defaults(&tx, repo.id).await?;
+    if let Some(source) = repo.origin_repo_id {
+        update_forks_count(&tx, source).await?;
+    }
     tx.commit()
         .await
         .context("db: commit repository creation")?;
@@ -463,7 +466,7 @@ pub async fn update_stars_count(db: &DatabaseConnection, id: i64) -> Result<()> 
 }
 
 /// Update forks_count for a repository based on actual fork count (atomic).
-pub async fn update_forks_count(db: &DatabaseConnection, id: i64) -> Result<()> {
+pub async fn update_forks_count(db: &impl ConnectionTrait, id: i64) -> Result<()> {
     use crate::entities::repository::Column;
     let count = RepoEntity::find()
         .filter(Column::OriginRepoId.eq(Some(id)))
