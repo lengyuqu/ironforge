@@ -1047,6 +1047,8 @@ mod tests {
                 organization_id INTEGER,
                 name TEXT,
                 description TEXT,
+                readme TEXT,
+                visibility TEXT NOT NULL DEFAULT 'private',
                 state TEXT,
                 version INTEGER,
                 is_template BOOLEAN NOT NULL DEFAULT FALSE,
