@@ -323,6 +323,8 @@ pub struct ListReposQuery {
     /// Only repositories carrying this topic (case-insensitive).
     #[serde(default)]
     pub topic: Option<String>,
+    /// Only repositories with indexed files in this language (case-insensitive).
+    pub language: Option<String>,
 }
 
 fn parse_bool_query(value: &str, name: &str) -> Result<bool, AppError> {
@@ -372,6 +374,14 @@ fn parse_repo_list_filters(
         filter.topic = Some(topic.to_ascii_lowercase());
         applied.push("topic");
     }
+    if let Some(language) = params.language.as_deref() {
+        let language = language.trim();
+        if language.is_empty() || language.len() > 64 || language.chars().any(char::is_control) {
+            return Err(AppError::bad_request("invalid language filter"));
+        }
+        filter.language = Some(language.to_ascii_lowercase());
+        applied.push("language");
+    }
     Ok((filter, applied))
 }
 
@@ -404,6 +414,7 @@ fn filtered_repo_page(
         ("archived" = Option<bool>, Query, description = "true for archived repositories only, false for active only"),
         ("fork" = Option<bool>, Query, description = "true for forks only, false for non-forks only"),
         ("topic" = Option<String>, Query, description = "Only repositories with this topic (case-insensitive)"),
+        ("language" = Option<String>, Query, description = "Only repositories with indexed files in this language (case-insensitive)"),
     ),
     responses(
         (status = 200, description = "List of repositories", body = PaginatedRepoResponse),

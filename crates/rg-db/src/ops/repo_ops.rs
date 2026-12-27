@@ -656,6 +656,8 @@ pub struct RepoListFilter {
     /// Exact topic to match (case-insensitive), applied after the SQL filters
     /// and before counting/pagination.
     pub topic: Option<String>,
+    /// Language matched against indexed files (case-insensitive).
+    pub language: Option<String>,
 }
 
 fn filtered_repo_query(
@@ -668,6 +670,16 @@ fn filtered_repo_query(
     }
     if let Some(archived) = filter.archived {
         base = base.filter(repository::Column::Archived.eq(archived));
+    }
+    if let Some(language) = filter.language {
+        let index = Query::select()
+            .column(sea_query::Alias::new("repo_id"))
+            .from(sea_query::Alias::new("code_fts"))
+            .and_where(
+                Expr::expr(Func::lower(Expr::col(sea_query::Alias::new("language")))).eq(language),
+            )
+            .to_owned();
+        base = base.filter(repository::Column::Id.in_subquery(index));
     }
     match filter.fork {
         Some(true) => {
