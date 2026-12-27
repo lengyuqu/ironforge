@@ -38,7 +38,10 @@
             {#if pr.is_draft}<span class="draft-badge">{t('pulls.draft')}</span>{/if}
           </div>
           <div class="pr-meta">
-            #{pr.number} opened {formatDate(pr.created_at || '')} by {pr.author || t('common.unknown')}
+            #{pr.number} {t('issues.opened_by', {
+              date: formatDate(pr.created_at || ''),
+              author: pr.author_ref?.username || pr.author || t('common.unknown'),
+            })}
             <span class="branch-label">{pr.head_branch}</span> → <span class="branch-label">{pr.base_branch}</span>
           </div>
         </div>

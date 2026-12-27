@@ -6,9 +6,11 @@
   import { createT } from '$lib/i18n';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
-  import type { PullRequest } from '$lib/types/entities';
+  import type { MergeMethod, PullRequest } from '$lib/types/entities';
 
   interface Props {
+    methods?: MergeMethod[];
+    strategy?: MergeMethod;
     owner: string;
     repo: string;
     prNumber: number;
@@ -18,11 +20,14 @@
     onChanged: () => void | Promise<void>;
   }
 
-  let { owner, repo, prNumber, pr, mergeQueue, onChanged }: Props = $props();
+  let {
+    strategy = $bindable<MergeMethod>('merge'),
+    methods = ['merge', 'squash', 'rebase'],
+    owner, repo, prNumber, pr, mergeQueue, onChanged,
+  }: Props = $props();
 
   const t = createT();
 
-  let mergeStrategy = $state('merge');
   let merging = $state(false);
   let managingAutoMerge = $state(false);
   let managingMergeQueue = $state(false);
@@ -33,7 +38,7 @@
   async function handleMerge() {
     try {
       merging = true;
-      await pulls.merge(owner, repo, prNumber, mergeStrategy);
+      await pulls.merge(owner, repo, prNumber, strategy);
       await onChanged();
     } catch (e: unknown) {
       toast.error(toErrorMessage(e));
@@ -45,7 +50,7 @@
   async function enableAutoMerge() {
     try {
       managingAutoMerge = true;
-      const outcome = await pulls.enableAutoMerge(owner, repo, prNumber, mergeStrategy);
+      const outcome = await pulls.enableAutoMerge(owner, repo, prNumber, strategy);
       autoMergeReason = outcome.reason || '';
       await onChanged();
     } catch (e: unknown) {
@@ -71,7 +76,7 @@
   async function enqueueMerge() {
     try {
       managingMergeQueue = true;
-      await pulls.enqueueMerge(owner, repo, prNumber, mergeStrategy);
+      await pulls.enqueueMerge(owner, repo, prNumber, strategy);
       await onChanged();
     } catch (e: unknown) {
       toast.error(toErrorMessage(e));
@@ -125,10 +130,11 @@
 {:else}
   <div class="merge-box">
     <div class="merge-row">
-      <select bind:value={mergeStrategy} class="merge-select">
-        <option value="merge">{t('pulls.merge.strategy.merge')}</option>
-        <option value="squash">{t('pulls.merge.strategy.squash')}</option>
-        <option value="rebase">{t('pulls.merge.strategy.rebase')}</option>
+      <select class="merge-select" aria-label={t('pulls.readiness.strategy')} value={strategy}
+        onchange={(event) => strategy = event.currentTarget.value as MergeMethod}>
+        {#each methods as method}
+          <option value={method}>{t(`pulls.merge.strategy.${method}`)}</option>
+        {/each}
       </select>
       <button class="btn-merge" onclick={handleMerge} disabled={merging}>
         {merging ? t('pulls.merge.merging') : t('pulls.merge.button')}
@@ -171,7 +177,7 @@
   .auto-merge-pending > div { display: flex; flex-direction: column; gap: 4px; }
   .auto-merge-pending small { color: var(--text-secondary); }
 
-  .merge-row { display: flex; gap: 8px; }
+  .merge-row { display: flex; flex-wrap: wrap; gap: 8px; }
 
   .merge-select {
     padding: 6px 10px;

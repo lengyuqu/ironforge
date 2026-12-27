@@ -1,15 +1,14 @@
 <script lang="ts">
   // PR detail page — orchestrator. Loads PR state and delegates the heavy
   // UI to focused components under $lib/components/pulls/:
-  //   PrReviewersBox / PrMergeBox / PrTimeline / PrThreads / PrDiffView / PrReviewForm
+  //   PrReviewersBox / PrMergePanel / PrTimeline / PrThreads / PrDiffView / PrReviewForm
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
   import { page } from '$app/state';
   import AttachmentPanel from '$lib/components/AttachmentPanel.svelte';
   import PrReviewersBox from '$lib/components/pulls/PrReviewersBox.svelte';
   import PrMilestoneBox from '$lib/components/pulls/PrMilestoneBox.svelte';
-  import PrMergeBox from '$lib/components/pulls/PrMergeBox.svelte';
-  import PrReadiness from '$lib/components/pulls/PrReadiness.svelte';
+  import PrMergePanel from '$lib/components/pulls/PrMergePanel.svelte';
   import PrAiContext from '$lib/components/pulls/PrAiContext.svelte';
   import PrTimeline from '$lib/components/pulls/PrTimeline.svelte';
   import PrThreads from '$lib/components/pulls/PrThreads.svelte';
@@ -117,7 +116,9 @@
     if (!pr) return;
     try {
       updatingDraft = true;
-      pr = await pulls.update(owner, repo, number, { draft: !pr.is_draft });
+      // The update returns a bare row. Reload the enriched PR and its current gates.
+      await pulls.update(owner, repo, number, { draft: !pr.is_draft });
+      await loadPR();
     } catch (e: unknown) {
       toast.error(toErrorMessage(e));
     } finally {
@@ -179,8 +180,9 @@
         {/if}
 
         {#if pr.state === 'open'}
-          <PrReadiness {owner} {repo} prNumber={number} onChanged={loadPR} />
-          <PrMergeBox {owner} {repo} prNumber={number} {pr} {mergeQueue} onChanged={loadPR} />
+          {#key exportKey}
+            <PrMergePanel {owner} {repo} prNumber={number} {pr} {mergeQueue} onChanged={loadPR} />
+          {/key}
         {/if}
 
         {#if timeline.length > 0}

@@ -1,11 +1,9 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '@testing-library/svelte';
 
-// i18n mock: t() returns the fallback for string fallbacks and the key
-// otherwise (including when called with interpolation params).
 vi.mock('$lib/i18n', () => ({
   createT: () => (key: string, fallbackOrParams?: string | Record<string, unknown>) =>
-    typeof fallbackOrParams === 'string' ? fallbackOrParams : key,
+    typeof fallbackOrParams === 'string' ? fallbackOrParams : [key, fallbackOrParams?.author, fallbackOrParams?.date].filter(Boolean).join(' '),
   formatDate: (iso: string) => `fmt(${iso})`,
 }));
 
@@ -87,5 +85,15 @@ describe('PullList.svelte', () => {
     });
     // t('pulls.empty', { state }) → mocked key
     expect(screen.getByText('pulls.empty')).toBeInTheDocument();
+  });
+
+  it('renders API authors with a fallback for missing accounts', () => {
+    const pullRequests: PullRequest[] = [
+      { ...pr, author: undefined, author_ref: { id: 5, username: 'bob', kind: 'human' } },
+      { ...pr, id: 2, number: 13, author: null, author_ref: null },
+    ];
+    render(PullList, { owner: 'org', repo: 'demo', pullRequests, loading: false, filter: 'open' });
+    expect(screen.getByText(/#12 issues.opened_by bob/)).toBeInTheDocument();
+    expect(screen.getByText(/#13 issues.opened_by common.unknown/)).toBeInTheDocument();
   });
 });
