@@ -59,6 +59,8 @@ pub mod deploy_key;
 pub mod idempotency_key;
 pub mod import_task;
 pub mod issue;
+pub mod issue_artifact;
+pub mod issue_artifact_version;
 pub mod issue_assignee;
 pub mod issue_branch;
 pub mod issue_close_metadata;

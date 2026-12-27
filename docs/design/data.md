@@ -46,6 +46,14 @@
 - Issue 使用 Gitea 兼容的 `/repos/{owner}/{repo}/issues/{number}/assets` 与 `/issues/comments/{comment_id}/assets`；PR/Review Comment 使用 `/pulls/{number}/assets` 与 `/pulls/comments/{comment_id}/assets`。
 - 上传先原子发布 Blob 再写 DB；删除时先临时备份 Blob，Blob 删成功再删 DB，DB 失败则恢复 Blob。
 
+### 议题文档和链接
+
+`issue_artifacts` 保存当前标题和版本，`issue_artifact_versions` 保存每次写入的内容快照、操作者和时间。两表在同一事务中写入。制品按稳定 Issue ID 归属，软删除期间不可访问，恢复后重新可读，转移后仅能从新坐标访问。硬删除 Issue 会级联删除制品和版本。
+
+仓库详情通过 `supports_issue_artifacts` 声明支持。使用 `/repos/{owner}/{name}/issues/{number}/artifacts` 列举或创建，使用 `/artifacts/{artifact_id}` 查看或编辑。读取可传 `version`，编辑需要 `expected_version`。创建和编辑接受 `Idempotency-Key`，按 Issue、用户和凭据区分，重放前重新核实当前权限。Issue 作者和仓库写者可写，已锁定 Issue 限仓库写者。
+
+文档以 UTF-8 源文本存储，支持纯文本和 Markdown。链接只保存 HTTP(S) 地址。标题、正文和 URL 分别限制为 256 字节、32 KiB 和 2048 字节。升级只新增表。需要回退时保留新表和版本历史，或恢复升级前的数据库备份。
+
 ## 4. 议题与 PR 模板
 
 只从**默认分支**读取，不执行工作区文件、不跟随符号链接。

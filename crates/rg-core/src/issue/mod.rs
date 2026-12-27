@@ -1,4 +1,5 @@
 //! Issue service — CRUD, labels, milestones, comments, reactions, time tracking.
+pub mod artifact;
 pub mod assignees;
 pub mod close;
 pub mod collab;

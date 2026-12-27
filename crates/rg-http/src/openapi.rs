@@ -198,6 +198,10 @@ pub struct PaginatedRepoResponse {
         crate::api::issues::validate_issue_config,
         crate::api::issues::get_pull_request_template,
         // Attachments
+        crate::api::issue_artifacts::list,
+        crate::api::issue_artifacts::view,
+        crate::api::issue_artifacts::create,
+        crate::api::issue_artifacts::edit,
         crate::api::attachments::list_issue_attachments,
         crate::api::attachments::create_issue_attachment,
         crate::api::attachments::get_issue_attachment,
