@@ -353,6 +353,10 @@ impl RepoSelector {
 #[derive(Debug, Clone, Default)]
 pub struct SearchFilters {
     pub refinements: super::refinements::Refinements,
+    /// A repository identity already resolved and authorized by the caller.
+    pub(super) repository_id: Option<i64>,
+    /// Merge issues and pull requests by creation/update time.
+    pub mixed_items: bool,
     /// The remaining free text, with every qualifier removed.
     pub query: String,
     pub repo: Option<RepoSelector>,
@@ -361,6 +365,10 @@ pub struct SearchFilters {
     pub assignee: Option<String>,
     pub no_assignee: bool,
     pub no_label: bool,
+    /// The query used the `no:` qualifier family.
+    pub no_qualifier: bool,
+    no_assignee_value: Option<bool>,
+    no_label_value: Option<bool>,
     /// Issues/PRs: milestone title, `none` or `*`.
     pub milestone: Option<MilestoneFilter>,
     /// Issues/PRs: a user mentioned as `@username` in the title, body or comments.
@@ -431,7 +439,7 @@ impl StarRange {
             (
                 number(n)?
                     .checked_add(1)
-                    .ok_or_else(|| invalid("stars range overflow"))?,
+                    .ok_or_else(|| invalid(format!("{name} range overflow")))?,
                 i64::MAX,
             )
         } else if let Some(n) = raw.strip_prefix("<=") {
@@ -461,6 +469,15 @@ impl SearchFilters {
     /// sort:updated`) are an error rather than last-one-wins: a caller that
     /// contradicts itself is more likely to have a bug than an intent.
     pub fn parse(raw: &str, kind: Kind) -> Result<Self, SearchError> {
+        Self::parse_inner(raw, kind, false)
+    }
+
+    /// Parse an explicit advanced query, refusing unknown qualifier names.
+    pub fn parse_advanced(raw: &str, kind: Kind) -> Result<Self, SearchError> {
+        Self::parse_inner(raw, kind, true)
+    }
+
+    fn parse_inner(raw: &str, kind: Kind, strict: bool) -> Result<Self, SearchError> {
         let mut filters = SearchFilters::default();
         let mut text = Vec::new();
         for token in tokenize(raw)? {
@@ -470,11 +487,17 @@ impl SearchFilters {
             };
             let value = value.trim();
             if value.is_empty() {
+                if strict {
+                    return Err(invalid(format!("empty {key}: qualifier")));
+                }
                 // `foo:` is text, not a broken filter.
                 text.push(token);
                 continue;
             }
             if !filters.apply(key, value, kind)? {
+                if strict {
+                    return Err(invalid(format!("unknown {key}: qualifier")));
+                }
                 // Not a qualifier: it stays part of the searched text.
                 text.push(token);
             }
@@ -482,6 +505,20 @@ impl SearchFilters {
         filters.query = text.join(" ");
         filters.validate(kind)?;
         Ok(filters)
+    }
+
+    /// Apply a structured flag (its value may contain spaces).
+    pub fn apply_explicit(
+        &mut self,
+        key: &str,
+        value: &str,
+        kind: Kind,
+    ) -> Result<(), SearchError> {
+        let value = value.trim();
+        if value.is_empty() || !self.apply(key, value, kind)? {
+            return Err(invalid(format!("invalid {key} filter")));
+        }
+        Ok(())
     }
 
     /// Apply one `key:value` token. Returns whether it was a filter this kind
@@ -502,11 +539,29 @@ impl SearchFilters {
             "assignee" if matches!(kind, Kind::Issues | Kind::Pulls) => {
                 set_once(&mut self.assignee, value.to_string(), "assignee")?;
             }
-            "no-assignee" | "no_assignee" if matches!(kind, Kind::Issues | Kind::Pulls) => {
-                self.no_assignee = parse_bool(value, "no-assignee")?;
+            "no" if kind.has_state() => {
+                match value.to_ascii_lowercase().as_str() {
+                    "assignee" => self.set_no_assignee(true)?,
+                    "label" => self.set_no_label(true)?,
+                    "milestone" => {
+                        set_once(&mut self.milestone, MilestoneFilter::None, "milestone")?;
+                    }
+                    "project" => {
+                        self.refinements.apply(kind, "no-project", "true")?;
+                    }
+                    _ => {
+                        return Err(invalid(
+                            "no: accepts assignee, label, milestone and project",
+                        ))
+                    }
+                }
+                self.no_qualifier = true;
+            }
+            "no-assignee" | "no_assignee" if kind.has_state() => {
+                self.set_no_assignee(parse_bool(value, "no-assignee")?)?;
             }
             "no-label" | "no_label" if kind.has_labels() => {
-                self.no_label = parse_bool(value, "no-label")?;
+                self.set_no_label(parse_bool(value, "no-label")?)?;
             }
             "milestone" if kind.has_state() => {
                 set_once(
@@ -542,8 +597,12 @@ impl SearchFilters {
             "reviewed-by" | "reviewed_by" if kind == Kind::Pulls => {
                 set_once(&mut self.reviewed_by, value.to_string(), "reviewed-by")?;
             }
-            "review-status" | "review_status" if kind == Kind::Pulls => {
-                let value = value.to_ascii_lowercase();
+            "review" | "review-status" | "review_status" if kind == Kind::Pulls => {
+                let value = match value.to_ascii_lowercase().as_str() {
+                    "none" => "review_required".to_owned(),
+                    "changes-requested" => "changes_requested".to_owned(),
+                    value => value.to_owned(),
+                };
                 if !matches!(
                     value.as_str(),
                     "approved" | "changes_requested" | "review_required"
@@ -661,6 +720,20 @@ impl SearchFilters {
         Ok(true)
     }
 
+    /// Record the absence filter and reject contradictory repetitions.
+    pub fn set_no_assignee(&mut self, value: bool) -> Result<(), SearchError> {
+        set_once(&mut self.no_assignee_value, value, "no-assignee")?;
+        self.no_assignee = value;
+        Ok(())
+    }
+
+    /// Record the absence filter and reject contradictory repetitions.
+    pub fn set_no_label(&mut self, value: bool) -> Result<(), SearchError> {
+        set_once(&mut self.no_label_value, value, "no-label")?;
+        self.no_label = value;
+        Ok(())
+    }
+
     /// Cross-field checks that need the whole request.
     pub fn validate(&mut self, kind: Kind) -> Result<(), SearchError> {
         if let Some(StateFilter::Merged) = self.state {
@@ -728,6 +801,7 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
         "author",
         "user",
         "assignee",
+        "no",
         "no-assignee",
         "no_assignee",
         "no-label",
@@ -743,6 +817,7 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
         "review_requested",
         "reviewed-by",
         "reviewed_by",
+        "review",
         "review-status",
         "review_status",
         "checks",
@@ -777,9 +852,9 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
             "assignee" | "no-assignee" | "no_assignee" => {
                 !matches!(kind, Kind::Issues | Kind::Pulls)
             }
-            "no-label" | "no_label" => !kind.has_labels(),
+            "no" | "no-label" | "no_label" => !kind.has_labels(),
             "milestone" | "mentions" | "mention" | "participant" | "involves" => !kind.has_state(),
-            "review-requested" | "review_requested" | "reviewed-by" | "reviewed_by"
+            "review-requested" | "review_requested" | "reviewed-by" | "reviewed_by" | "review"
             | "review-status" | "review_status" | "checks" | "check" => kind != Kind::Pulls,
             "state" | "is" => !kind.has_state(),
             "label" => !kind.has_labels(),

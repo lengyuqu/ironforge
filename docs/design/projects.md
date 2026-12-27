@@ -90,10 +90,10 @@
 | POST | `/projects` | 创建项目 `{name, description?}` → 201 |
 | GET | `/projects?state=open\|closed\|all&page=&per_page=` | 本人项目分页，含过滤后的 `item_count` / `status_counts` |
 | GET | `/projects/{id}` | 项目详情与过滤后的统计 |
-| PATCH | `/projects/{id}` | `{name?, description?, expected_version}`；`description: null` 清空 |
+| PATCH | `/projects/{id}` | `{name?, description?, readme?, visibility?, expected_version}`；`description: null` 或 `readme: null` 清空对应字段 |
 | POST | `/projects/{id}/close` | `{expected_version}` |
 | POST | `/projects/{id}/reopen` | `{expected_version}` |
-| GET | `/projects/{id}/items?status=&type=issue\|pr&repo=owner/name&assignee=&label=&object_state=&archived=&page=&per_page=` | 先按当前权限过滤，再按条件筛选和分页；高级筛选时统计匹配项，旧筛选的全量可见统计保持兼容 |
+| GET | `/projects/{id}/items?query=&status=&type=issue\|pr&repo=owner/name&assignee=&label=&object_state=&archived=&page=&per_page=` | 先按当前权限过滤，再筛选、统计与分页。提供 `query` 或已有高级条件时，条目总数和状态计数均取匹配项；仅用旧基础筛选时保留项目可见统计 |
 | POST | `/projects/{id}/items` | `{repo:"owner/name", type:"issue"\|"pr", number, expected_object_id?, status?, note?}` → 201；指定稳定对象 ID 不匹配时拒绝写入 |
 | GET | `/projects/{id}/items/{item_id}` | 单条目（不可见按 404） |
 | PATCH | `/projects/{id}/items/{item_id}` | `{status?, note?, archived?, expected_version}`；`note: null` 清空，归档不关闭项目或源对象 |
@@ -110,6 +110,18 @@
 - 新迁移 `m20261225_130000_project_item_archive` 为 `project_items.archived` 加默认 `false` 的非空列，不更改稳定身份索引。回退迁移标记保留该列和归档数据，重放幂等；完整降级需恢复升级前备份。
 
 组织项目的能力探测使用 `GET /projects/capabilities/organization`。受限 PAT 不能管理项目角色、规划定义或草稿。仓库访问权变动、组织成员退出和 Issue 转移后须重新核对访问范围。
+
+## 项目说明与组织可见性
+
+`project_presentation` 能力启用后，项目查看和列表返回 `readme` 和 `visibility`。README 保存 Markdown 原文，最多 16,000 字符。项目管理员可用带版本的 PATCH 更新两项，凭据需允许跨仓项目设置操作。可见性的默认值为 `private`，沿用项目角色授权。组织项目可设为 `organization`，为本组织当前成员增加只读 viewer 权限。个人项目始终为 `private`，所有项目均要求认证。
+
+仓库受限 PAT 继续依赖显式或继承角色，组织可见性本身不会扩大仓库受限凭据的项目范围。隐式 viewer 沿用 Agent 所有者上限和源仓实时授权，无源仓草稿及其复制需要显式或继承角色。项目恢复保留 README 与可见性，并按当前成员与源仓权限重新判定。结构复制从私有项目开始，README 留空。
+
+`m20261227_510001_project_presentation` 在 `projects` 追加可空的 `readme` 和默认 `private` 的 `visibility`。回退服务二进制时保留列，旧版本按原角色规则读取。需要回退数据库结构时，从升级前备份恢复。
+
+## 条目组合查询
+
+`project_item_query` 表示支持 `query`。例如 `is:issue is:open status:"In Progress" label:"needs review"`。条件之间使用 AND。支持 `is:issue`、`is:pr`、`is:open`、`is:closed`、`is:merged`，以及 `status:`、`assignee:`、`label:`、`source-repo:`、`archived:`。用引号保留值里的空格。裸词合并成连续短语搜索标题、备注和已有规划字段值。未知参数、否定、OR 和互相冲突的同类条件返回 400。
 
 ## 后续
 

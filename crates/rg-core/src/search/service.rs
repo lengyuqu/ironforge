@@ -69,6 +69,8 @@ pub struct SearchResult {
     pub number: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub issue_type: Option<String>,
+    #[serde(skip)]
+    sort_time: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 /// One result type's contribution: its rows and its post-visibility count.
@@ -95,7 +97,11 @@ pub async fn search(
     // merged list is sliced. `want` is capped so a deep page cannot load an
     // unbounded number of rows.
     let want = offset.saturating_add(per_page).min(MAX_ROWS_PER_TYPE);
-    let readers = crate::repo::service::private_repo_readers(db, actor_id).await?;
+    let readers = if filters.repository_id.is_some() {
+        Vec::new()
+    } else {
+        crate::repo::service::private_repo_readers(db, actor_id).await?
+    };
 
     let project_ids = refinements::project_ids(db, filters.refinements.project, actor_id).await?;
     let mut merged: Vec<SearchResult> = Vec::new();
@@ -107,9 +113,26 @@ pub async fn search(
         merged.extend(rows);
     }
 
+    if filters.mixed_items {
+        let direction = filters.order.unwrap_or(Order::Desc);
+        merged.sort_unstable_by(|a, b| {
+            let ordering =
+                (a.sort_time, &a.result_type, a.id).cmp(&(b.sort_time, &b.result_type, b.id));
+            if direction == Order::Asc {
+                ordering
+            } else {
+                ordering.reverse()
+            }
+        });
+    }
     // The page is a window over the concatenation of the per-type rows, each
     // already ordered and each fetched deeply enough to cover this page — which
     // is exactly what the `want` calculation above made complete.
+    if (filters.mixed_items || filters.repository_id.is_some())
+        && offset.saturating_add(per_page).min(total as u64) > MAX_ROWS_PER_TYPE
+    {
+        anyhow::bail!("search result window exceeds {MAX_ROWS_PER_TYPE}; narrow the query");
+    }
     let start = offset as usize;
     let page_rows = if start >= merged.len() {
         Vec::new()
@@ -121,6 +144,24 @@ pub async fn search(
             .collect()
     };
     Ok((page_rows, total))
+}
+
+/// Search a repository already authorized by its list endpoint.
+pub async fn search_repository(
+    db: &DatabaseConnection,
+    mut filters: SearchFilters,
+    kind: Kind,
+    actor: Option<i64>,
+    repository_id: i64,
+    page: u64,
+    per_page: u64,
+) -> Result<(Vec<SearchResult>, i64)> {
+    anyhow::ensure!(
+        kind.has_state(),
+        "only issue and PR lists support advanced queries"
+    );
+    filters.repository_id = Some(repository_id);
+    search(db, &filters, &[kind], actor, page, per_page).await
 }
 
 /// Search one result type.
@@ -230,6 +271,9 @@ fn common_filters(
     created_col: &str,
     updated_col: &str,
 ) {
+    if let Some(id) = filters.repository_id {
+        where_.bind("r.id = ?", Value::from(id));
+    }
     if let Some(repo) = &filters.repo {
         repo_join.push(format!(
             "JOIN repositories r_filt ON r_filt.id = {repo_id_col}"
@@ -325,9 +369,12 @@ fn order_by(
     id_col: &str,
 ) -> String {
     let direction = filters.order.unwrap_or(Order::Desc).sql();
+    let table = id_col.split_once('.').map_or("", |(table, _)| table);
+    let created = format!("{table}.created_at");
+    let updated = format!("{table}.updated_at");
     let sort_col = match filters.sort {
-        Some(SortKey::Created) => Some("created_at"),
-        Some(SortKey::Updated) => Some("updated_at"),
+        Some(SortKey::Created) => Some(created.as_str()),
+        Some(SortKey::Updated) => Some(updated.as_str()),
         Some(SortKey::Stars) => Some("r.stars_count"),
         Some(SortKey::Forks) => Some("r.forks_count"),
         Some(SortKey::Name) => Some("r.name"),
@@ -486,6 +533,7 @@ async fn search_repos(
             state: None,
             number: None,
             issue_type: None,
+            sort_time: None,
         });
     }
 
@@ -702,9 +750,13 @@ async fn search_issues(
         }
     }
     where_.push("i.deleted_at IS NULL");
-    let (visibility_clause, visibility_params) = visibility_clause(readers);
-    where_.push(visibility_clause);
-    where_.params.extend(visibility_params);
+    if filters.repository_id.is_some() {
+        where_.push("r.deleted_at IS NULL");
+    } else {
+        let (visibility_clause, visibility_params) = visibility_clause(readers);
+        where_.push(visibility_clause);
+        where_.params.extend(visibility_params);
+    }
 
     let (match_pred, order_clause, query_values) =
         if filters.query.is_empty() || filters.refinements.match_fields.is_some() {
@@ -718,7 +770,7 @@ async fn search_issues(
 
     let order = order_by(
         filters,
-        !query_values.is_empty(),
+        !query_values.is_empty() && !filters.mixed_items,
         &order_clause,
         "i.id",
         "i.id",
@@ -728,15 +780,20 @@ async fn search_issues(
     } else {
         format!("\n{}", repo_join.join("\n"))
     };
-    let source = if filters.refinements.match_fields.is_some() {
+    let source = if filters.query.is_empty() || filters.refinements.match_fields.is_some() {
         "FROM issues i"
     } else {
         "FROM issues_fts JOIN issues i ON i.id = issues_fts.rowid"
     };
+    let sort_time = if filters.sort == Some(SortKey::Updated) {
+        "i.updated_at"
+    } else {
+        "i.created_at"
+    };
     let sql = format!(
         r#"
         SELECT i.id, i.title, i.body as excerpt, r.name as repo_name,
-               COALESCE(o.name, u.username) as owner_name, i.state, i.number, i.issue_type
+               COALESCE(o.name, u.username) as owner_name, i.state, i.number, i.issue_type, {sort_time}
         {source}
         JOIN repositories r ON r.id = i.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
@@ -748,7 +805,7 @@ async fn search_issues(
         where_.sql(),
         limit_clause(want)
     );
-    let params = search_params(&query_values, &where_.params, !query_values.is_empty());
+    let params = search_params(&query_values, &where_.params, !filters.mixed_items);
     let sql = rg_db::prepare_sql(backend, &sql);
     let rows = db
         .query_all_raw(Statement::from_sql_and_values(backend, &sql, params))
@@ -774,6 +831,11 @@ async fn search_issues(
             state,
             number,
             issue_type: row.try_get_by_index(7).ok(),
+            sort_time: if filters.mixed_items {
+                Some(row.try_get_by_index(8)?)
+            } else {
+                None
+            },
         });
     }
 
@@ -948,9 +1010,13 @@ async fn search_pulls(
         push_date_range(&mut where_, backend, "p.merged_at", range);
     }
     push_author(&mut where_, filters, "p.author_id");
-    let (visibility_clause, visibility_params) = visibility_clause(readers);
-    where_.push(visibility_clause);
-    where_.params.extend(visibility_params);
+    if filters.repository_id.is_some() {
+        where_.push("r.deleted_at IS NULL");
+    } else {
+        let (visibility_clause, visibility_params) = visibility_clause(readers);
+        where_.push(visibility_clause);
+        where_.params.extend(visibility_params);
+    }
 
     let text = filters.query.trim();
     let has_query = !text.is_empty() && filters.refinements.match_fields.is_none();
@@ -973,11 +1039,16 @@ async fn search_pulls(
     } else {
         format!("\n{}", repo_join.join("\n"))
     };
+    let sort_time = if filters.sort == Some(SortKey::Updated) {
+        "p.updated_at"
+    } else {
+        "p.created_at"
+    };
     let sql = format!(
         r#"
         SELECT p.id, p.title, p.body as excerpt, r.name as repo_name,
                COALESCE(o.name, u.username) as owner_name,
-               CASE WHEN p.merged_at IS NOT NULL THEN 'merged' ELSE p.state END as state, p.number
+               CASE WHEN p.merged_at IS NOT NULL THEN 'merged' ELSE p.state END as state, p.number, {sort_time}
         FROM pull_requests p
         JOIN repositories r ON r.id = p.repo_id
         LEFT JOIN users u ON u.id = r.owner_id
@@ -1018,6 +1089,11 @@ async fn search_pulls(
             state,
             number,
             issue_type: None,
+            sort_time: if filters.mixed_items {
+                Some(row.try_get_by_index(7)?)
+            } else {
+                None
+            },
         });
     }
 
@@ -1135,6 +1211,7 @@ async fn search_wiki(
             state: None,
             number: None,
             issue_type: None,
+            sort_time: None,
         });
     }
 

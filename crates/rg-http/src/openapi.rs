@@ -793,6 +793,7 @@ pub struct PaginatedRepoResponse {
             crate::api::repos::RepoResponse,
             crate::api::repos::WatchRequest,
             crate::api::repos::ForkRequest,
+            crate::api::repos::ForkUpstream,
             crate::api::repos::TransferRequest,
             crate::api::repos::CreateCommitStatusRequest,
             crate::pagination::PaginationParams,

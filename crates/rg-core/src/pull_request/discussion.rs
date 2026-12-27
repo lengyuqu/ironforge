@@ -7,7 +7,7 @@ use sea_orm::{
     QueryFilter, Set, TransactionTrait,
 };
 
-pub(super) async fn lock_pr(
+pub(crate) async fn lock_pr(
     db: &DatabaseConnection,
     repo_id: i64,
     pr_id: i64,

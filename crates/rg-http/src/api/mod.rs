@@ -63,6 +63,7 @@ pub mod issue_relations;
 pub mod issues;
 pub mod labels;
 pub mod lfs;
+mod list_query;
 pub mod mcp_servers;
 pub mod mfa;
 pub mod mirrors;

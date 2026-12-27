@@ -98,8 +98,8 @@ pub async fn list(
     project_id: i64,
     include_converted: bool,
 ) -> ProjectResult<Vec<draft::Model>> {
-    access::get(db, actor, project_id, Role::Viewer).await?;
-    if actor.allow_repos.is_some() {
+    let project = access::get(db, actor, project_id, Role::Viewer).await?;
+    if actor.allow_repos.is_some() || !access::has_explicit_role(db, actor, &project).await? {
         return Ok(Vec::new());
     }
     let mut query = draft::Entity::find().filter(draft::Column::ProjectId.eq(project_id));
@@ -122,8 +122,8 @@ pub async fn get(
     project_id: i64,
     draft_id: i64,
 ) -> ProjectResult<draft::Model> {
-    access::get(db, actor, project_id, Role::Viewer).await?;
-    if actor.allow_repos.is_some() {
+    let project = access::get(db, actor, project_id, Role::Viewer).await?;
+    if actor.allow_repos.is_some() || !access::has_explicit_role(db, actor, &project).await? {
         return Err(not_found());
     }
     let row = find(db, project_id, draft_id).await?;

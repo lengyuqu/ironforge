@@ -281,6 +281,76 @@ fn job_result(status: &str) -> &'static str {
     }
 }
 
+pub(crate) const REQUIRED_APPROVALS_MISSING: &str = "REQUIRED_APPROVALS_MISSING";
+
+async fn protection_for_target(
+    db: &DatabaseConnection,
+    repo_id: i64,
+    target_branch: &str,
+) -> CoreResult<Option<ProtectedBranch>> {
+    // As with push protection, the first matching rule (including wildcards) wins.
+    let rules = protected_branch_ops::list_by_repo(db, repo_id).await?;
+    let refname = format!("refs/heads/{target_branch}");
+    Ok(rules
+        .into_iter()
+        .find(|rule| rule_matches_ref(rule, &refname)))
+}
+
+async fn approval_gate(
+    db: &DatabaseConnection,
+    pr: &PullRequest,
+    protection: &ProtectedBranch,
+    target_branch: &str,
+) -> CoreResult<Gate> {
+    if !protection.require_approval {
+        return Ok(Gate::new(
+            "reviews",
+            REQUIRED_APPROVALS_MISSING,
+            GateResult::NotApplicable,
+            None,
+            json!({}),
+        ));
+    }
+    let required = protection.required_approvals.unwrap_or(1);
+    let approvers =
+        pr_review_ops::current_human_approver_ids(db, pr.id, pr.head_sha.as_deref()).await?;
+    let current = approvers.len() as i64;
+    let (result, detail) = if current < required {
+        (GateResult::Fail, Some(format!(
+            "merging into protected branch '{target_branch}' requires at least {required} approval(s), got {current}",
+        )))
+    } else {
+        (GateResult::Pass, None)
+    };
+    Ok(Gate::new(
+        "reviews",
+        REQUIRED_APPROVALS_MISSING,
+        result,
+        detail,
+        json!({
+            "required": required,
+            "current": current,
+            "approved_by": approvers,
+            "for_commit": pr.head_sha,
+        }),
+    ))
+}
+
+/// Recheck approvals after acquiring the merge claim. A targeted dismissal
+/// either committed before the claim or will see the PR in the merging state.
+pub(crate) async fn check_claimed_approvals(
+    db: &DatabaseConnection,
+    pr: &PullRequest,
+) -> CoreResult<()> {
+    if let Some(protection) = protection_for_target(db, pr.repo_id, &pr.base_branch).await? {
+        let gate = approval_gate(db, pr, &protection, &pr.base_branch).await?;
+        if let Some(message) = gate.detail {
+            return Err(CoreError::coded(403, REQUIRED_APPROVALS_MISSING, message));
+        }
+    }
+    Ok(())
+}
+
 /// Evaluate the protection gates for merging `pr_id` into `target_branch`.
 ///
 /// `live_head` is the head branch's tip as the caller just read it (`None` when
@@ -325,12 +395,7 @@ pub async fn evaluate_protection(
         return Ok(eval);
     }
 
-    // Use the same matcher as the push and direct-commit paths so a wildcard
-    // rule (e.g. `release/*`) protects merges too. Only the first matching rule
-    // decides, as it always has.
-    let rules = protected_branch_ops::list_by_repo(db, repo_id).await?;
-    let refname = format!("refs/heads/{target_branch}");
-    let Some(protection) = rules.iter().find(|rule| rule_matches_ref(rule, &refname)) else {
+    let Some(protection) = protection_for_target(db, repo_id, target_branch).await? else {
         return Ok(eval);
     };
 
@@ -366,51 +431,14 @@ pub async fn evaluate_protection(
         ));
     }
 
-    // ── approvals ──────────────────────────────────────────────────────
-    if protection.require_approval {
-        let required = protection.required_approvals.unwrap_or(1);
-        let approvers =
-            pr_review_ops::current_human_approver_ids(db, pr_id, pr.head_sha.as_deref()).await?;
-        let current = approvers.len() as i64;
-        let observed = json!({
-            "required": required,
-            "current": current,
-            "approved_by": approvers,
-            "for_commit": pr.head_sha,
-        });
-        if current < required {
-            let message = format!(
-                "merging into protected branch '{}' requires at least {} approval(s), got {}",
-                target_branch, required, current
-            );
-            eval.gates.push(Gate::new(
-                "reviews",
-                "REQUIRED_APPROVALS_MISSING",
-                GateResult::Fail,
-                Some(message.clone()),
-                observed,
-            ));
-            eval.fail(&message);
-            if stop_at_first_failure {
-                return Ok(eval);
-            }
-        } else {
-            eval.gates.push(Gate::new(
-                "reviews",
-                "REQUIRED_APPROVALS_MISSING",
-                GateResult::Pass,
-                None,
-                observed,
-            ));
+    let approvals = approval_gate(db, &pr, &protection, target_branch).await?;
+    let approval_failure = approvals.detail.clone();
+    eval.gates.push(approvals);
+    if let Some(message) = approval_failure {
+        eval.fail(&message);
+        if stop_at_first_failure {
+            return Ok(eval);
         }
-    } else {
-        eval.gates.push(Gate::new(
-            "reviews",
-            "REQUIRED_APPROVALS_MISSING",
-            GateResult::NotApplicable,
-            None,
-            json!({}),
-        ));
     }
 
     // ── status checks ──────────────────────────────────────────────────
@@ -419,7 +447,7 @@ pub async fn evaluate_protection(
         repo_id,
         target_branch,
         &pr,
-        protection,
+        &protection,
         stop_at_first_failure,
         &mut eval,
     )

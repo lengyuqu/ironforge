@@ -216,12 +216,82 @@ pub(super) fn items(
             vec![user.clone().into(); predicates.len()],
         );
     }
-    if let Some(count) = &extra.comments {
+    let comment_count = || {
         let counts: Vec<_> = comments
             .iter()
             .map(|(source, link, _, _)| format!("(SELECT COUNT(*) FROM {source} WHERE {link})"))
             .collect();
-        numeric_range(where_, &format!("({})", counts.join(" + ")), count);
+        format!("({})", counts.join(" + "))
+    };
+    if let Some(count) = &extra.comments {
+        numeric_range(where_, &comment_count(), count);
+    }
+    const REACTIONS: &str = "(SELECT COUNT(*) FROM reactions rx
+        WHERE rx.issue_id = i.id AND (rx.comment_id = 0 OR EXISTS (
+            SELECT 1 FROM issue_comments live_comment
+            WHERE live_comment.id = rx.comment_id AND live_comment.issue_id = i.id)))";
+    if let Some(range) = &extra.reactions {
+        numeric_range(where_, REACTIONS, range);
+    }
+    if let Some(range) = &extra.interactions {
+        numeric_range(
+            where_,
+            &format!("({} + {REACTIONS})", comment_count()),
+            range,
+        );
+    }
+    if let Some(team) = &extra.team_mentions {
+        // Match a complete lexical @org/team marker in visible discussion.
+        // A longer team name, email address or nested path is not a match.
+        let needle = format!("@{}/{}", team.owner, team.name);
+        let token_chars = "a-z0-9_./@-";
+        let (pattern, operator) = match backend {
+            DatabaseBackend::Sqlite => (
+                format!(
+                    "*[^{}]{}[^{}]*",
+                    token_chars,
+                    needle.replace('.', "[.]"),
+                    token_chars
+                ),
+                "GLOB",
+            ),
+            DatabaseBackend::Postgres => (
+                format!(
+                    "[^{token_chars}]{}[^{token_chars}]",
+                    needle.replace('.', "[.]")
+                ),
+                "~",
+            ),
+            DatabaseBackend::MySql => (
+                format!(
+                    "[^{token_chars}]{}[^{token_chars}]",
+                    needle.replace('.', "[.]")
+                ),
+                "REGEXP",
+            ),
+            _ => unreachable!("unsupported search backend"),
+        };
+        let predicate = |column: &str| {
+            let padded = match backend {
+                DatabaseBackend::MySql => format!("CONCAT(' ', COALESCE({column}, ''), ' ')"),
+                _ => format!("(' ' || COALESCE({column}, '') || ' ')"),
+            };
+            format!("LOWER({padded}) {operator} ?")
+        };
+        let mut predicates = vec![
+            predicate(&format!("{table}.title")),
+            predicate(&format!("{table}.body")),
+        ];
+        predicates.extend(comments.iter().map(|(source, link, _, body)| {
+            format!(
+                "EXISTS (SELECT 1 FROM {source} WHERE {link} AND {})",
+                predicate(body)
+            )
+        }));
+        where_.bind_many(
+            format!("({})", predicates.join(" OR ")),
+            vec![Value::from(pattern); predicates.len()],
+        );
     }
     if let Some(fields) = &extra.match_fields {
         let mut predicates = Vec::new();
