@@ -445,15 +445,18 @@ BACKEND_URL=http://127.0.0.1:8080 node scripts/api-client-contract-check.mjs
 
 Git 协议专项问题可以按 `AGENTS.md` 中的 SSH/HTTP clone/push 命令模板手动复现。
 
-### 提交前自检
+### 开发与集成测试
+
+开发时按下表选择受影响的 crate、测试目标或用例。共享代码改动要覆盖直接调用方。并行开发时各组交接定向结果，主控在组合候选上统一跑一次全量。失败后先复现并定向验证修复，等同批修复收齐再复验受影响的门禁。
 
 ```bash
-scripts/check.sh --quick   # 格式 + clippy，约 40 秒，边写边跑
-scripts/check.sh           # 再加 rg-http / rg-core 测试，约 7 分钟，推送前跑
-scripts/check.sh --full    # 全 workspace，与 CI 等价
+scripts/check.sh --storage                         # 并行开发前后由主控用 cargoy 只读盘点构建目录
+scripts/check.sh -p rg-core --lib project::planning   # 单元测试过滤
+scripts/check.sh -p rg-http --test http_contracts     # 一个集成测试目标
+scripts/check.sh --quick   # 文档、格式和 Clippy
+scripts/check.sh           # 另测 rg-http 和 rg-core
+scripts/check.sh --full    # 集成时覆盖全工作区和文档测试
 ```
-
-CI（`.github/workflows/regression.yml`）跑的是同一批检查，本地绿通常推送后也绿。
 
 ### 变更区域 → 测试命令映射
 

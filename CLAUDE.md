@@ -56,13 +56,23 @@ GET  /health
 
 REST 在 `/api/v1`。接口文档见 Swagger UI 与 `crates/rg-http/src/openapi.rs`。
 
-### 命令
+### 并行构建与磁盘管理
+
+- 主控在派工前、合并并同步本地 main 后各运行一次 `bash scripts/check.sh --storage`（旧工作树可直接运行 `cargoy doctor` 和 `cargoy gc --merged --sizes`）。按剩余空间和同类任务产物大小安排并发，空间不足时分批构建。每次改代码无需重复扫描。
+- 子任务只为需要编译的仓库创建独立 `target/`，共享 sccache，关闭增量编译。不要为每组复制整份构建目录或共享可写的 `CARGO_TARGET_DIR`。复用已核对的镜像，记录额外的临时构建目录，交接证据放在 `target/` 外。
+- 仅主控负责回收。预览还会列出过期、可能尚未合并的目录。获准清理后，逐项核对归属、已合并状态、未提交改动和在用进程，只回收本批已结束任务的构建产物。混有其他任务时禁止整批 `--apply`。保留工作树和共享缓存，用清理前后的可用空间差值核实效果。
+
+### 本地测试分工
+
+- 开发和并行子任务按影响范围选测，覆盖改动及直接调用方。迁移或跨库 SQL 做相关三库回归，权限和分支保护覆盖允许与拒绝，跨端行为只跑相关隔离 E2E。纯文档只查文档和差异。
+- 分组提示词只要求相关回归，交接时列出提交、命令、实际通过数和未覆盖项。各组不重复跑全仓或构建发布镜像。
+- 同批改动收齐后由主控在组合候选上统一跑一次全量。失败先定向复现和验证，集中修复后再复验受影响的门禁。合并前后文件树和依赖一致时只做冒烟。
 
 ```sh
-scripts/check.sh --quick   # cargo fmt + clippy
-scripts/check.sh           # + rg-http / rg-core 测试
-scripts/check.sh --full    # 全 workspace，与 CI 等价
-cargo test -p <crate>      # 单 crate
+scripts/check.sh -p rg-http --test p1_issue_search_tests  # 指定测试目标
+scripts/check.sh --quick   # 文档、fmt、Clippy
+scripts/check.sh           # 加测 rg-http 和 rg-core
+scripts/check.sh --full    # 全工作区及文档测试
 ```
 
 快速开始、Docker 与 Git 操作示例见 [README.md](README.md)；开发规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。
