@@ -7,7 +7,7 @@ use crate::entities::pr_reviewer_request::{
     self, ActiveModel, Entity as RequestEntity, Model as ReviewerRequest,
 };
 
-pub async fn list_by_pr(db: &DatabaseConnection, pr_id: i64) -> Result<Vec<ReviewerRequest>> {
+pub async fn list_by_pr<C: ConnectionTrait>(db: &C, pr_id: i64) -> Result<Vec<ReviewerRequest>> {
     RequestEntity::find()
         .filter(pr_reviewer_request::Column::PrId.eq(pr_id))
         .order_by_asc(pr_reviewer_request::Column::CreatedAt)

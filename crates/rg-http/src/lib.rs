@@ -1297,6 +1297,14 @@ fn build_routes(
             "/repos/{owner}/{name}/pulls/{number}/reviewers/{username}",
             delete(api::reviews::remove_requested_reviewer),
         )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/team-reviewers",
+            post(api::team_reviewers::request_team_reviewer),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/team-reviewers/{organization}/{team}",
+            delete(api::team_reviewers::remove_team_reviewer),
+        )
         // Wiki
         .route(
             "/repos/{owner}/{name}/wiki",

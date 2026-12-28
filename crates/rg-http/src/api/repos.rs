@@ -156,6 +156,8 @@ pub struct RepoResponse {
     pub supports_recoverable_attachments: Option<bool>,
     /// Top-level pull-request reviews and general comments can own assets.
     pub supports_pr_review_attachments: Option<bool>,
+    /// Pull requests accept team review requests.
+    pub supports_pr_team_reviewers: Option<bool>,
     /// The authenticated actor for scoping a local recovery record.
     pub recovery_actor_id: Option<i64>,
     /// The release API accepts explicit latest selection and clearing.
@@ -622,6 +624,7 @@ pub async fn get_repo(
             response["supports_write_recovery"] = serde_json::json!(true);
             response["supports_recoverable_attachments"] = serde_json::json!(true);
             response["supports_pr_review_attachments"] = serde_json::json!(true);
+            response["supports_pr_team_reviewers"] = serde_json::json!(true);
             response["recovery_actor_id"] = serde_json::json!(actor);
             response["supports_issue_relation_writes"] = serde_json::json!(true);
             response["supports_release_latest"] = serde_json::json!(true);

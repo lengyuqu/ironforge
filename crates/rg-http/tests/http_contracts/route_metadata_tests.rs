@@ -220,6 +220,8 @@ mod legacy {
                 | ["pulls", _, "reviews"]
                 | ["pulls", _, "reviewers"]
                 | ["pulls", _, "reviewers", _]
+                | ["pulls", _, "team-reviewers"]
+                | ["pulls", _, "team-reviewers", _, _]
                 | ["contents", _, ..]
                 | ["commits"]
                 // Added with the cherry-pick / revert routes: their handlers

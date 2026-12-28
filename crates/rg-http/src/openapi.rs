@@ -272,6 +272,8 @@ pub struct PaginatedRepoResponse {
         crate::api::reviews::apply_review_suggestions,
         crate::api::reviews::preview_review_suggestions,
         crate::api::reviews::list_requested_reviewers,
+        crate::api::team_reviewers::request_team_reviewer,
+        crate::api::team_reviewers::remove_team_reviewer,
         crate::api::reviews::request_reviewer,
         crate::api::reviews::remove_requested_reviewer,
         crate::api::reviews::update_pr_comment,
