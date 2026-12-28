@@ -411,6 +411,20 @@ async fn count_rows(db: &DatabaseConnection, sql: String, params: Vec<Value>) ->
         .unwrap_or(0))
 }
 
+// Count and page the same rows. EXISTS keeps a repository with several
+// indexed files in the requested language from duplicating matching items.
+fn push_repository_facets(where_: &mut Where, filters: &SearchFilters) {
+    if let Some(visibility) = filters.visibility {
+        match visibility {
+            Visibility::Public => where_.push("NOT r.is_private"),
+            Visibility::Private => where_.push("r.is_private"),
+        }
+    }
+    if let Some(language) = &filters.language {
+        where_.bind("EXISTS (SELECT 1 FROM code_fts cf WHERE cf.repo_id = r.id AND LOWER(cf.language) = LOWER(?))", Value::from(language.clone()));
+    }
+}
+
 async fn search_repos(
     db: &DatabaseConnection,
     filters: &SearchFilters,
@@ -433,18 +447,10 @@ async fn search_repos(
     if let Some(range) = &filters.refinements.topics {
         refinements::topic_count(&mut where_, backend, range);
     }
-    if let Some(visibility) = filters.visibility {
-        match visibility {
-            Visibility::Public => where_.push("NOT r.is_private"),
-            Visibility::Private => where_.push("r.is_private"),
-        }
-    }
+    push_repository_facets(&mut where_, filters);
     if let Some(stars) = &filters.stars {
         where_.bind("r.stars_count >= ?", Value::from(stars.min));
         where_.bind("r.stars_count <= ?", Value::from(stars.max));
-    }
-    if let Some(language) = &filters.language {
-        where_.bind("EXISTS (SELECT 1 FROM code_fts cf WHERE cf.repo_id = r.id AND LOWER(cf.language) = LOWER(?))", Value::from(language.clone()));
     }
     if let Some(topic) = &filters.topic {
         // Topics use a JSON string array today; older rows may be comma-separated.
@@ -714,6 +720,7 @@ async fn search_issues(
         "i.created_at",
         "i.updated_at",
     );
+    push_repository_facets(&mut where_, filters);
     refinements::items(&mut where_, backend, filters, Kind::Issues, project_ids);
     push_state_issue(&mut where_, filters);
     push_label_issue(&mut where_, filters);
@@ -922,6 +929,7 @@ async fn search_pulls(
         "p.created_at",
         "p.updated_at",
     );
+    push_repository_facets(&mut where_, filters);
     refinements::items(&mut where_, backend, filters, Kind::Pulls, project_ids);
     push_state_pull(&mut where_, filters);
     push_label_pull(&mut where_, filters);
