@@ -346,6 +346,18 @@ pub(crate) async fn project_repo_access<C: ConnectionTrait>(
     Ok(true)
 }
 
+/// Check the current read grant when an operation crosses a repository boundary.
+pub async fn require_current_read<C: ConnectionTrait>(
+    db: &C,
+    repo: &rg_db::entities::repository::Model,
+    actor: i64,
+) -> CoreResult<()> {
+    if project_repo_access(db, repo, actor, false).await? {
+        return Ok(());
+    }
+    Err(CoreError::forbidden("repository read access denied"))
+}
+
 /// Verify the current write grant without consulting or populating the process
 /// cache, including the agent's owner cap and repository archive state.
 pub async fn require_current_write<C: ConnectionTrait>(

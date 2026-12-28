@@ -85,12 +85,13 @@ pub(super) async fn require(
     if source.id == base.id
         || pr.head_repo_id != Some(source.id)
         || owner_cap(&state.db, actor).await? != OwnerCap::None
-        || !repos::can_read_repo(&state.db, source, Some(actor)).await?
     {
         return Err(AppError::forbidden(
             "fork maintainer editing is unavailable for this actor or repository",
         ));
     }
+    repos::require_current_write(&state.db, base, actor).await?;
+    repos::require_current_read(&state.db, source, actor).await?;
     if let Some(grant) = grant::Entity::find_by_id(pr.id).one(&state.db).await? {
         if grant.enabled
             && matches(&grant, pr, base, source)
