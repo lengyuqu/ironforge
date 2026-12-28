@@ -64,6 +64,16 @@ pub struct CommitSearchQuery {
     pub bounded: Option<bool>,
     pub allow_empty: Option<bool>,
     #[serde(default)]
+    pub hash: Option<String>,
+    #[serde(default)]
+    pub tree: Option<String>,
+    #[serde(default)]
+    pub author_name: Option<String>,
+    #[serde(default)]
+    pub committer_name: Option<String>,
+    #[serde(default)]
+    pub committer_email: Option<String>,
+    #[serde(default)]
     pub author_email: Option<String>,
     #[serde(default)]
     pub committer: Option<String>,
@@ -141,6 +151,11 @@ pub struct CommitSearchPage {
         ("offset" = Option<u64>, Query, description = "Rows to skip (default 0)"),
         ("bounded" = Option<bool>, Query, description = "Guard repository identity, recheck read access, and bound examined path-history commits to 2000"),
         ("allow_empty" = Option<bool>, Query, description = "With bounded=true and no explicit ref, return zero hits from an unborn repository without refs"),
+        ("hash" = Option<String>, Query, description = "Full commit object ID"),
+        ("tree" = Option<String>, Query, description = "Full root tree object ID"),
+        ("author_name" = Option<String>, Query, description = "Exact author name, case-insensitive"),
+        ("committer_name" = Option<String>, Query, description = "Exact committer name, case-insensitive"),
+        ("committer_email" = Option<String>, Query, description = "Exact committer email, case-insensitive"),
         ("author_email" = Option<String>, Query, description = "Exact author email, case-insensitive"),
         ("committer" = Option<String>, Query, description = "Committer name or email substring"),
         ("author_date" = Option<String>, Query, description = "UTC author date or range"),
@@ -174,6 +189,11 @@ pub async fn search_commits(
     )
     .map_err(|error| AppError::bad_request(error.0))?;
     for (name, value) in [
+        ("hash", params.hash.as_deref()),
+        ("tree", params.tree.as_deref()),
+        ("author_name", params.author_name.as_deref()),
+        ("committer_name", params.committer_name.as_deref()),
+        ("committer_email", params.committer_email.as_deref()),
         ("author_email", params.author_email.as_deref()),
         ("committer", params.committer.as_deref()),
         ("author_date", params.author_date.as_deref()),

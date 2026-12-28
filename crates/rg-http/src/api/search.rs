@@ -99,7 +99,7 @@ pub struct SearchQuery {
     /// Pull requests only: head branch.
     #[serde(default)]
     pub head: Option<String>,
-    /// Repositories only: visibility (public/private).
+    /// Repository, issue and PR searches: visibility (public/private).
     #[serde(default)]
     pub visibility: Option<String>,
     /// Repositories only: archived state (true/false).
@@ -108,7 +108,7 @@ pub struct SearchQuery {
     /// Code search only: repository-relative path prefix.
     #[serde(default)]
     pub path: Option<String>,
-    /// Code search only: language label.
+    /// Code language, or an indexed language of the repository containing a result.
     #[serde(default)]
     pub language: Option<String>,
     #[serde(default)]
@@ -350,6 +350,7 @@ fn kinds_for(raw: &str) -> Option<Vec<Kind>> {
         ("topics" = Option<String>, Query, description = "Repository topic count or range"),
         ("size" = Option<String>, Query, description = "Observed default-branch file size in bytes or range"),
         ("topic" = Option<String>, Query, description = "Repository topic"),
+        ("visibility" = Option<String>, Query, description = "Repository visibility for repositories, issues and PRs: public or private"),
         ("language" = Option<String>, Query, description = "Repository language in the code index"),
         ("assignee" = Option<String>, Query, description = "Issue or pull request assignee username or @me"),
         ("state" = Option<String>, Query, description = "Issue/PR state: open, closed or merged"),
@@ -414,13 +415,14 @@ pub async fn search(
         kinds.push(Kind::Pulls);
     }
 
+    let items = kinds.iter().all(|kind| kind.has_state());
     if kinds != [Kind::Repos]
         && (filters.topic.is_some()
             || filters.stars.is_some()
-            || (filters.language.is_some() && kinds != [Kind::Code]))
+            || (filters.language.is_some() && kinds != [Kind::Code] && !items))
     {
         return AppError::bad_request(
-            "topic, stars and repository language filters require repository search",
+            "topic and stars require repository search, language requires repository, code, issue or PR search",
         )
         .into_response();
     }
@@ -451,6 +453,7 @@ pub async fn search(
     };
     let advanced = filters.refinements.applied();
     let verify_scope = filters.mixed_items
+        || (items && (filters.language.is_some() || filters.visibility.is_some()))
         || filters.refinements.project.is_some()
         || filters.refinements.size.is_some()
         || filters.refinements.team_mentions.is_some()
@@ -502,12 +505,13 @@ pub async fn search(
             // Older servers ignore unknown query keys. Acknowledge only
             // conditions the search service actually parsed and applied.
             let mut applied: Vec<_> = [
+                ("visibility", items && filters.visibility.is_some()),
                 ("include_prs", params.include_prs),
                 ("stars", filters.stars.is_some()),
                 ("topic", filters.topic.is_some()),
                 (
                     "repo_language",
-                    kinds == [Kind::Repos] && filters.language.is_some(),
+                    (kinds == [Kind::Repos] || items) && filters.language.is_some(),
                 ),
                 ("no_qualifier", filters.no_qualifier),
                 ("no_assignee", filters.no_assignee),
