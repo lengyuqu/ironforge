@@ -1,10 +1,10 @@
 //! Upgrade a disposable baseline database with an existing issue and artifact.
 use chrono::Utc;
 use rg_db::entities::{issue, issue_artifact, issue_artifact_version, repository};
-use rg_db::migrations::Migrator;
+use rg_db::migrations::{m20261228_610001_issue_artifact_lifecycle, Migrator};
 use rg_db::ops::{issue_ops, repo_ops, user_ops};
 use rg_db::sea_orm::{ActiveModelTrait, ConnectionTrait, EntityTrait, Set, TransactionTrait};
-use sea_orm_migration::{MigratorTrait, SchemaManager};
+use sea_orm_migration::{MigrationTrait, MigratorTrait, SchemaManager};
 
 #[tokio::test]
 async fn existing_issue_survives_additive_upgrade_and_reconnect() {
@@ -111,7 +111,10 @@ async fn existing_issue_survives_additive_upgrade_and_reconnect() {
     assert_eq!(version.body.as_deref(), Some("# Original"));
     assert!(version.operation.is_none());
     assert!(version.restored_from_version.is_none());
-    let down = Migrator::down(&db, Some(1)).await.unwrap_err();
+    let down = m20261228_610001_issue_artifact_lifecycle::Migration
+        .down(&SchemaManager::new(&db))
+        .await
+        .unwrap_err();
     assert!(down.to_string().contains("restore the pre-upgrade backup"));
     assert_eq!(
         issue_artifact_version::Entity::find_by_id((701, 1))
