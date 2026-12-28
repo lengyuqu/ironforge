@@ -25,6 +25,7 @@ pub struct ArtifactMetadata {
     kind: String,
     title: String,
     version: i64,
+    deleted: bool,
     created_by: Option<i64>,
     updated_by: Option<i64>,
     created_at: DateTime<Utc>,
@@ -39,6 +40,7 @@ impl From<rg_db::entities::issue_artifact::Model> for ArtifactMetadata {
             kind: row.kind,
             title: row.title,
             version: row.version,
+            deleted: row.deleted,
             created_by: row.created_by,
             updated_by: row.updated_by,
             created_at: row.created_at,
@@ -51,10 +53,44 @@ impl From<rg_db::entities::issue_artifact::Model> for ArtifactMetadata {
 pub struct ArtifactVersion {
     #[serde(flatten)]
     metadata: ArtifactMetadata,
+    operation: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restored_from_version: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     url: Option<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct ArtifactHistoryEntry {
+    version: i64,
+    title: String,
+    operation: String,
+    updated_by: Option<i64>,
+    updated_at: DateTime<Utc>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    restored_from_version: Option<i64>,
+}
+
+fn operation(entry: &rg_db::entities::issue_artifact_version::Model) -> &str {
+    entry
+        .operation
+        .as_deref()
+        .unwrap_or(if entry.version == 1 { "create" } else { "edit" })
+}
+
+impl From<rg_db::entities::issue_artifact_version::Model> for ArtifactHistoryEntry {
+    fn from(entry: rg_db::entities::issue_artifact_version::Model) -> Self {
+        Self {
+            version: entry.version,
+            operation: operation(&entry).to_owned(),
+            title: entry.title,
+            updated_by: entry.updated_by,
+            updated_at: entry.updated_at,
+            restored_from_version: entry.restored_from_version,
+        }
+    }
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -76,6 +112,27 @@ pub struct EditArtifact {
     url: Option<String>,
 }
 
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ArtifactExpectedVersion {
+    expected_version: i64,
+}
+
+#[derive(Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RestoreArtifactVersion {
+    expected_version: i64,
+    source_version: i64,
+}
+
+#[derive(Deserialize)]
+pub struct ArtifactFilters {
+    #[serde(rename = "type")]
+    kind: Option<String>,
+    #[serde(default)]
+    deleted: bool,
+}
+
 #[derive(Deserialize)]
 pub struct VersionQuery {
     version: Option<i64>,
@@ -84,8 +141,10 @@ pub struct VersionQuery {
 #[utoipa::path(
     get, path = "/repos/{owner}/{name}/issues/{number}/artifacts", tag = "Issues",
     params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path),
-           ("page" = Option<u64>, Query), ("per_page" = Option<u64>, Query)),
-    responses((status = 200, body = PaginatedResponse<ArtifactMetadata>),
+           ("page" = Option<u64>, Query), ("per_page" = Option<u64>, Query),
+           ("type" = Option<String>, Query, description = "Filter by text, markdown or link"),
+           ("deleted" = Option<bool>, Query, description = "List only deleted artifacts instead")),
+    responses((status = 200, body = PaginatedResponse<ArtifactMetadata>), (status = 400),
               (status = 403), (status = 404)),
 )]
 pub async fn list(
@@ -93,13 +152,29 @@ pub async fn list(
     Path((owner, name, number)): Path<(String, String, i64)>,
     headers: HeaderMap,
     Query(pagination): Query<PaginationParams>,
+    Query(filters): Query<ArtifactFilters>,
 ) -> Result<impl IntoResponse, AppError> {
     let repo =
         super::issues::resolve_and_check_read_access(&state, &headers, &owner, &name).await?;
     let pagination = pagination.clamp();
     let offset = (pagination.page - 1).saturating_mul(pagination.per_page);
-    let (items, total) =
-        artifact::list(&state.db, repo.id, number, offset, pagination.limit()).await?;
+    if filters
+        .kind
+        .as_deref()
+        .is_some_and(|kind| !matches!(kind, "text" | "markdown" | "link"))
+    {
+        return Err(AppError::bad_request("type must be text, markdown or link"));
+    }
+    let (items, total) = artifact::list(
+        &state.db,
+        repo.id,
+        number,
+        filters.kind.as_deref(),
+        filters.deleted,
+        offset,
+        pagination.limit(),
+    )
+    .await?;
     let items = items.into_iter().map(ArtifactMetadata::from).collect();
     Ok((
         [(header::CACHE_CONTROL, "private, no-store")],
@@ -126,6 +201,32 @@ pub async fn view(
     }
     let snapshot = artifact::get(&state.db, repo.id, number, id, query.version).await?;
     Ok(snapshot_response(StatusCode::OK, snapshot))
+}
+
+#[utoipa::path(
+    get, path = "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}/history", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path),
+           ("artifact_id" = i64, Path), ("page" = Option<u64>, Query), ("per_page" = Option<u64>, Query)),
+    responses((status = 200, body = PaginatedResponse<ArtifactHistoryEntry>),
+              (status = 403), (status = 404)),
+)]
+pub async fn history(
+    State(state): State<AppState>,
+    Path((owner, name, number, id)): Path<(String, String, i64, i64)>,
+    headers: HeaderMap,
+    Query(pagination): Query<PaginationParams>,
+) -> Result<impl IntoResponse, AppError> {
+    let repo =
+        super::issues::resolve_and_check_read_access(&state, &headers, &owner, &name).await?;
+    let pagination = pagination.clamp();
+    let offset = (pagination.page - 1).saturating_mul(pagination.per_page);
+    let (items, total) =
+        artifact::history(&state.db, repo.id, number, id, offset, pagination.limit()).await?;
+    let items = items.into_iter().map(ArtifactHistoryEntry::from).collect();
+    Ok((
+        [(header::CACHE_CONTROL, "private, no-store")],
+        Json(PaginatedResponse::new(items, &pagination, total)),
+    ))
 }
 
 #[utoipa::path(
@@ -199,6 +300,106 @@ pub async fn edit(
     .await
 }
 
+#[utoipa::path(
+    delete, path = "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path),
+           ("artifact_id" = i64, Path), ("Idempotency-Key" = Option<String>, Header)),
+    request_body = ArtifactExpectedVersion,
+    responses((status = 200, body = ArtifactVersion), (status = 400),
+              (status = 401), (status = 403), (status = 404), (status = 409), (status = 422)),
+)]
+pub async fn delete(
+    State(state): State<AppState>,
+    Path((owner, name, number, id)): Path<(String, String, i64, i64)>,
+    headers: HeaderMap,
+    request: Result<Json<ArtifactExpectedVersion>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let (repo, actor) =
+        repo_access::require_authenticated_read(&state, &headers, &owner, &name).await?;
+    let Json(request) = request.map_err(|_| AppError::bad_request("invalid artifact request"))?;
+    let change = Change::Delete {
+        id,
+        expected_version: request.expected_version,
+    };
+    write(
+        &state,
+        &headers,
+        repo.id,
+        number,
+        actor,
+        StatusCode::OK,
+        change,
+    )
+    .await
+}
+
+#[utoipa::path(
+    post, path = "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}/restore", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path),
+           ("artifact_id" = i64, Path), ("Idempotency-Key" = Option<String>, Header)),
+    request_body = ArtifactExpectedVersion,
+    responses((status = 200, body = ArtifactVersion), (status = 400),
+              (status = 401), (status = 403), (status = 404), (status = 409), (status = 422)),
+)]
+pub async fn restore(
+    State(state): State<AppState>,
+    Path((owner, name, number, id)): Path<(String, String, i64, i64)>,
+    headers: HeaderMap,
+    request: Result<Json<ArtifactExpectedVersion>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let (repo, actor) =
+        repo_access::require_authenticated_read(&state, &headers, &owner, &name).await?;
+    let Json(request) = request.map_err(|_| AppError::bad_request("invalid artifact request"))?;
+    let change = Change::Restore {
+        id,
+        expected_version: request.expected_version,
+    };
+    write(
+        &state,
+        &headers,
+        repo.id,
+        number,
+        actor,
+        StatusCode::OK,
+        change,
+    )
+    .await
+}
+
+#[utoipa::path(
+    post, path = "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}/restore-version", tag = "Issues",
+    params(("owner" = String, Path), ("name" = String, Path), ("number" = i64, Path),
+           ("artifact_id" = i64, Path), ("Idempotency-Key" = Option<String>, Header)),
+    request_body = RestoreArtifactVersion,
+    responses((status = 200, body = ArtifactVersion), (status = 400),
+              (status = 401), (status = 403), (status = 404), (status = 409), (status = 422)),
+)]
+pub async fn restore_version(
+    State(state): State<AppState>,
+    Path((owner, name, number, id)): Path<(String, String, i64, i64)>,
+    headers: HeaderMap,
+    request: Result<Json<RestoreArtifactVersion>, JsonRejection>,
+) -> Result<Response, AppError> {
+    let (repo, actor) =
+        repo_access::require_authenticated_read(&state, &headers, &owner, &name).await?;
+    let Json(request) = request.map_err(|_| AppError::bad_request("invalid artifact request"))?;
+    let change = Change::RestoreVersion {
+        id,
+        expected_version: request.expected_version,
+        source_version: request.source_version,
+    };
+    write(
+        &state,
+        &headers,
+        repo.id,
+        number,
+        actor,
+        StatusCode::OK,
+        change,
+    )
+    .await
+}
+
 async fn write(
     state: &AppState,
     headers: &HeaderMap,
@@ -245,15 +446,20 @@ async fn write(
 }
 
 fn snapshot_response(status: StatusCode, snapshot: Snapshot) -> Response {
+    let operation = operation(&snapshot.version).to_owned();
     let mut metadata = ArtifactMetadata::from(snapshot.artifact);
     metadata.version = snapshot.version.version;
     metadata.title = snapshot.version.title;
     metadata.updated_at = snapshot.version.updated_at;
     metadata.updated_by = snapshot.version.updated_by;
+    metadata.deleted = operation == artifact::DELETE_OPERATION;
+    let deleted = metadata.deleted;
     let body = ArtifactVersion {
         metadata,
-        body: snapshot.version.body,
-        url: snapshot.version.url,
+        operation,
+        restored_from_version: snapshot.version.restored_from_version,
+        body: (!deleted).then_some(snapshot.version.body).flatten(),
+        url: (!deleted).then_some(snapshot.version.url).flatten(),
     };
     let mut response = (
         status,
