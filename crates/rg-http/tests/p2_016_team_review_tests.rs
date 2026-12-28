@@ -150,11 +150,12 @@ async fn mixed_requests_are_stable_private_and_serialized() {
         legacy
     );
 
-    response(
-        team_request(&owner_token, &org.name, "shared"),
-        StatusCode::CREATED,
-    )
-    .await;
+    let keyed_request = || {
+        team_request(&owner_token, &org.name, "shared")
+            .header("Idempotency-Key", "team-review-request")
+    };
+    let keyed = response(keyed_request(), StatusCode::CREATED).await;
+    assert_eq!(response(keyed_request(), StatusCode::CREATED).await, keyed);
     assert_eq!(
         notification_ops::list_notifications(&db, reviewer, false)
             .await

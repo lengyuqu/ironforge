@@ -445,6 +445,12 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/pulls/{number}/reviewers/{username}")
         .open()
         .idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/team-reviewers")
+        .open()
+        .idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/team-reviewers/{organization}/{team}")
+        .open()
+        .idem(),
     repo("/repos/{owner}/{name}/wiki").idem(),
     repo("/repos/{owner}/{name}/wiki/{title}").idem(),
     repo("/repos/{owner}/{name}/wiki/{title}/history").idem(),
