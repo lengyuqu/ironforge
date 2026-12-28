@@ -1174,7 +1174,7 @@ async fn repository_facets_restrict_item_counts_before_mixed_pagination() {
     let (token, owner_id) = register_full(&base, &owner, &format!("{owner}@example.com")).await;
     for (repo, private, languages) in [
         ("visible", false, &["Rust", "Rust"][..]),
-        ("other", false, &["Go"][..]),
+        ("other", false, &["Go", "Rúst"][..]),
         ("unknown", false, &[][..]),
         ("secret", true, &["Rust"][..]),
     ] {
@@ -1214,6 +1214,21 @@ async fn repository_facets_restrict_item_counts_before_mixed_pagination() {
                 .iter()
                 .any(|v| v == key));
         }
+    }
+    // Legacy combined search filters repository rows only. The owner can
+    // still read their private issue, while anonymous readers cannot.
+    let legacy = format!("owner={owner}&type=all&visibility=public");
+    for (actor, expected) in [(Some(token.as_str()), true), (None, false)] {
+        let page = search(&base, actor, &legacy).await;
+        let rows = page["results"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .any(|row| row["repo_name"] == "secret" && row["result_type"] == "issue"),
+            expected
+        );
+        assert!(!rows
+            .iter()
+            .any(|row| row["repo_name"] == "secret" && row["result_type"] == "repo"));
     }
     let mut types = std::collections::HashSet::new();
     for page in [1, 2] {
