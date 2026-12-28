@@ -66,13 +66,13 @@ async fn artifacts_keep_versioned_state_through_permission_and_issue_changes() {
     let issue_id = issue_row["id"].as_i64().unwrap();
     let parent = format!("{repo}/issues/{}", issue_row["number"]);
     let collection = format!("{parent}/artifacts");
-    let article = expect(
-        http.post(&collection).bearer_auth(&reader).json(&json!({
-            "kind":"markdown", "title":"Old plan", "body":"# Original\n"
-        })),
-        StatusCode::CREATED,
-    )
-    .await;
+    let create = || {
+        http.post(&collection)
+            .bearer_auth(&reader)
+            .header("Idempotency-Key", "create-once")
+            .json(&json!({"kind":"markdown", "title":"Old plan", "body":"# Original\n"}))
+    };
+    let article = expect(create(), StatusCode::CREATED).await;
     expect(
         http.post(&collection).bearer_auth(&reader).json(&json!({
             "kind":"text", "title":"Notes", "body":"Unrelated notes"
@@ -95,12 +95,13 @@ async fn artifacts_keep_versioned_state_through_permission_and_issue_changes() {
     .await;
     assert_eq!(markdown["pagination"]["total"], 1);
     assert_eq!(markdown["data"][0]["id"], artifact_id);
-    let edit = json!({"expected_version":1, "title":"New plan", "body":"# Revised\n"});
-    expect(
-        http.patch(&item).bearer_auth(&reader).json(&edit),
-        StatusCode::OK,
-    )
-    .await;
+    let edit = || {
+        http.patch(&item)
+            .bearer_auth(&reader)
+            .header("Idempotency-Key", "edit-once")
+            .json(&json!({"expected_version":1, "title":"New plan", "body":"# Revised\n"}))
+    };
+    let edited = expect(edit(), StatusCode::OK).await;
 
     let delete = |credential: &str, key: &str| {
         http.delete(&item)
@@ -133,6 +134,8 @@ async fn artifacts_keep_versioned_state_through_permission_and_issue_changes() {
     );
 
     expect(get(&item), StatusCode::NOT_FOUND).await;
+    expect(create(), StatusCode::NOT_FOUND).await;
+    expect(edit(), StatusCode::NOT_FOUND).await;
     expect(get(&format!("{item}?version=1")), StatusCode::NOT_FOUND).await;
     let active = expect(get(&collection), StatusCode::OK).await;
     assert_eq!(active["pagination"]["total"], 1);
@@ -220,6 +223,8 @@ async fn artifacts_keep_versioned_state_through_permission_and_issue_changes() {
     let active = expect(get(&item), StatusCode::OK).await;
     assert_eq!(active["version"], 4);
     assert_eq!(active["body"], "# Revised\n");
+    assert_eq!(expect(create(), StatusCode::CREATED).await, article);
+    assert_eq!(expect(edit(), StatusCode::OK).await, edited);
     let restored = expect(rollback_req(&reader, &rollback), StatusCode::OK).await;
     assert_eq!(restored["version"], 5);
     assert_eq!(restored["body"], "# Original\n");
@@ -285,4 +290,72 @@ async fn artifacts_keep_versioned_state_through_permission_and_issue_changes() {
             .unwrap(),
         0
     );
+}
+
+#[test]
+fn openapi_documents_artifact_lifecycle_contracts() {
+    let spec: Value = serde_json::from_str(&rg_http::openapi::openapi_spec()).unwrap();
+    let schemas = &spec["components"]["schemas"];
+    assert_eq!(
+        schemas["RepoResponse"]["properties"]["supports_issue_artifact_lifecycle"]["type"],
+        json!(["boolean", "null"])
+    );
+    let collection = "/repos/{owner}/{name}/issues/{number}/artifacts";
+    let path = format!("{collection}/{{artifact_id}}");
+    let params = spec["paths"][collection]["get"]["parameters"]
+        .as_array()
+        .unwrap();
+    for (name, kind) in [("type", "string"), ("deleted", "boolean")] {
+        assert!(params.iter().any(|param| param["name"] == name
+            && param["in"] == "query"
+            && param["schema"]["type"] == kind));
+    }
+    let history = &spec["paths"][format!("{path}/history")]["get"]["responses"]["200"]["content"]
+        ["application/json"]["schema"]["$ref"];
+    let reference = history
+        .as_str()
+        .and_then(|value| value.strip_prefix('#'))
+        .unwrap();
+    let entry = spec.pointer(reference).unwrap();
+    assert_eq!(
+        entry["properties"]["data"]["items"]["$ref"],
+        "#/components/schemas/ArtifactHistoryEntry"
+    );
+    assert_eq!(
+        schemas["ArtifactHistoryEntry"]["properties"]["version"]["type"],
+        "integer"
+    );
+    assert_eq!(
+        schemas["ArtifactMetadata"]["properties"]["version"]["type"],
+        "integer"
+    );
+    for (suffix, method, model) in [
+        ("", "delete", "ArtifactExpectedVersion"),
+        ("/restore", "post", "ArtifactExpectedVersion"),
+        ("/restore-version", "post", "RestoreArtifactVersion"),
+    ] {
+        let operation = &spec["paths"][format!("{path}{suffix}")][method];
+        assert_eq!(
+            operation["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            format!("#/components/schemas/{model}")
+        );
+        assert!(schemas[model]["required"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("expected_version")));
+        assert!(operation["responses"]["409"].is_object());
+        assert_eq!(
+            operation["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+            "#/components/schemas/ArtifactVersion"
+        );
+        assert!(operation["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p["in"] == "header" && p["name"] == "Idempotency-Key"));
+    }
+    assert!(schemas["RestoreArtifactVersion"]["required"]
+        .as_array()
+        .unwrap()
+        .contains(&json!("source_version")));
 }

@@ -52,7 +52,7 @@
 
 仓库详情通过 `supports_issue_artifacts` 声明基本功能，通过 `supports_issue_artifact_lifecycle` 声明类型过滤、回收站和生命周期功能。使用 `/repos/{owner}/{name}/issues/{number}/artifacts` 列举或创建，`type` 过滤格式，`deleted=true` 列举回收站。单项读取可传 `version`，`/history` 按版本倒序提供审核元数据。软删除期间仅能读取回收站与历史元数据，正文在恢复后可读。删除使用单项 `DELETE`，恢复使用 `POST /restore`，指定旧版另存为当前版本使用 `POST /restore-version`。
 
-编辑与生命周期写入都需要 `expected_version`。写请求接受 `Idempotency-Key`，按 Issue、用户和凭据区分，重放前重新核实当前权限。Issue 作者和仓库写者可写，已锁定 Issue 限仓库写者。
+编辑与生命周期写入都需要 `expected_version`。写请求接受 `Idempotency-Key`，按 Issue、用户和凭据区分，重放前重新核实当前权限。文档处于回收站时，含正文的旧回执返回 404。删除回执只返回当次删除产生的版本，即使后来恢复也不会再次删除。Issue 作者和仓库写者可写，已锁定 Issue 限仓库写者。
 
 文档以 UTF-8 源文本存储，支持纯文本和 Markdown。链接只保存 HTTP(S) 地址。标题、正文和 URL 分别限制为 256 字节、32 KiB 和 2048 字节。生命周期迁移只新增列，保留旧版本。必须回退到不认识删除状态的旧二进制时，先恢复与旧版本配套的升级前备份。旧二进制直接连到升级后的数据库会把已软删除的文档列为可见。
 

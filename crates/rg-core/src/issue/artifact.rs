@@ -176,6 +176,11 @@ pub async fn write(
             let artifact = ops::find(&tx, &issue, version.artifact_id)
                 .await?
                 .ok_or_else(artifact_missing)?;
+            // A receipt can carry document bytes even if the original change
+            // only renamed the document. Keep deleted content inaccessible.
+            if artifact.deleted && version.operation.as_deref() != Some(DELETE_OPERATION) {
+                return Err(artifact_missing());
+            }
             tx.commit().await?;
             return Ok(Snapshot {
                 artifact,

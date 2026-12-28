@@ -200,6 +200,7 @@ mod legacy {
         if matches!(
             rest,
             ["issues", _, "close" | "lifecycle"]
+                | ["issues", _, "artifacts", _, "history"]
                 | ["issues", "deleted"]
                 | ["pulls", _, "close" | "lock"]
         ) {
