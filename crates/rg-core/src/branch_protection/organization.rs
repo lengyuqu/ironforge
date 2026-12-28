@@ -34,11 +34,11 @@ pub struct Rules {
 
 impl Rules {
     pub async fn load(db: &DatabaseConnection, repo_id: i64) -> CoreResult<Self> {
-        let repo = repo_ops::find_by_id(db, repo_id)
-            .await?
-            .ok_or_else(|| CoreError::not_found("repository not found"))?;
         let repository = protected_branch_ops::list_by_repo(db, repo_id).await?;
-        let inherited = match repo.org_id {
+        let org_id = repo_ops::find_by_id(db, repo_id)
+            .await?
+            .and_then(|repo| repo.org_id);
+        let inherited = match org_id {
             Some(id) => list(db, id).await?,
             None => Vec::new(),
         };

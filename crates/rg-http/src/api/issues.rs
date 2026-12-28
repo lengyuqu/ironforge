@@ -724,6 +724,9 @@ async fn transferred_issue_location(
     let actor = super::auth::extract_user_id(headers, &state.jwt_secret);
     if !token_allows_destination(state, headers, &owner, &repo.name).await?
         || !rg_core::repo::service::can_read_repo(&state.db, &repo, actor).await?
+        || !rg_core::repo::features::get(&state.db, repo.id)
+            .await?
+            .issues_enabled
     {
         return Ok(None);
     }
