@@ -20,10 +20,15 @@ fn scoped(issue: &issue::Model) -> Select<artifact::Entity> {
 pub async fn list(
     db: &impl ConnectionTrait,
     issue: &issue::Model,
+    kind: Option<&str>,
+    deleted: bool,
     offset: u64,
     limit: u64,
 ) -> Result<(Vec<artifact::Model>, u64), DbErr> {
-    let query = scoped(issue);
+    let mut query = scoped(issue).filter(artifact::Column::Deleted.eq(deleted));
+    if let Some(kind) = kind {
+        query = query.filter(artifact::Column::Kind.eq(kind));
+    }
     let total = query.clone().count(db).await?;
     if offset >= total {
         return Ok((Vec::new(), total));
@@ -46,6 +51,34 @@ pub async fn find(
         .filter(artifact::Column::Id.eq(id))
         .one(db)
         .await
+}
+
+pub async fn history(
+    db: &impl ConnectionTrait,
+    issue: &issue::Model,
+    artifact: &artifact::Model,
+    offset: u64,
+    limit: u64,
+) -> Result<(Vec<version::Model>, u64), DbErr> {
+    let coordinate = scoped(issue)
+        .select_only()
+        .column(artifact::Column::Id)
+        .filter(artifact::Column::Id.eq(artifact.id))
+        .into_query();
+    let query = version::Entity::find()
+        .filter(version::Column::ArtifactId.in_subquery(coordinate))
+        .filter(version::Column::Version.lte(artifact.version));
+    let total = query.clone().count(db).await?;
+    if offset >= total {
+        return Ok((Vec::new(), total));
+    }
+    let rows = query
+        .order_by_desc(version::Column::Version)
+        .offset(offset)
+        .limit(limit)
+        .all(db)
+        .await?;
+    Ok((rows, total))
 }
 
 pub async fn version(

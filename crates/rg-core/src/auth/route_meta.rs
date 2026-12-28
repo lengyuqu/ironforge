@@ -373,6 +373,13 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}")
         .open()
         .transactional_idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}/history"),
+    repo("/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}/restore")
+        .open()
+        .transactional_idem(),
+    repo("/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}/restore-version")
+        .open()
+        .transactional_idem(),
     repo("/repos/{owner}/{name}/issues/{number}/assets")
         .open()
         .idem(),

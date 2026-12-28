@@ -48,11 +48,13 @@
 
 ### 议题文档和链接
 
-`issue_artifacts` 保存当前标题和版本，`issue_artifact_versions` 保存每次写入的内容快照、操作者和时间。两表在同一事务中写入。制品按稳定 Issue ID 归属，软删除期间不可访问，恢复后重新可读，转移后仅能从新坐标访问。硬删除 Issue 会级联删除制品和版本。
+`issue_artifacts` 保存当前标题、版本和删除状态。`issue_artifact_versions` 保存不可变的内容快照、操作者、时间及历史回滚来源。两表与生命周期审计在同一事务中写入。删除、恢复删除和回滚历史各生成一个版本。文档按稳定 Issue ID 归属。Issue 软删除期间隐藏文档、回收站和历史，转移后仅能从新坐标访问，物理清理 Issue 时级联清理文档及版本。
 
-仓库详情通过 `supports_issue_artifacts` 声明支持。使用 `/repos/{owner}/{name}/issues/{number}/artifacts` 列举或创建，使用 `/artifacts/{artifact_id}` 查看或编辑。读取可传 `version`，编辑需要 `expected_version`。创建和编辑接受 `Idempotency-Key`，按 Issue、用户和凭据区分，重放前重新核实当前权限。Issue 作者和仓库写者可写，已锁定 Issue 限仓库写者。
+仓库详情通过 `supports_issue_artifacts` 声明基本功能，通过 `supports_issue_artifact_lifecycle` 声明类型过滤、回收站和生命周期功能。使用 `/repos/{owner}/{name}/issues/{number}/artifacts` 列举或创建，`type` 过滤格式，`deleted=true` 列举回收站。单项读取可传 `version`，`/history` 按版本倒序提供审核元数据。软删除期间仅能读取回收站与历史元数据，正文在恢复后可读。删除使用单项 `DELETE`，恢复使用 `POST /restore`，指定旧版另存为当前版本使用 `POST /restore-version`。
 
-文档以 UTF-8 源文本存储，支持纯文本和 Markdown。链接只保存 HTTP(S) 地址。标题、正文和 URL 分别限制为 256 字节、32 KiB 和 2048 字节。升级只新增表。需要回退时保留新表和版本历史，或恢复升级前的数据库备份。
+编辑与生命周期写入都需要 `expected_version`。写请求接受 `Idempotency-Key`，按 Issue、用户和凭据区分，重放前重新核实当前权限。文档处于回收站时，含正文的旧回执返回 404。删除回执只返回当次删除产生的版本，即使后来恢复也不会再次删除。Issue 作者和仓库写者可写，已锁定 Issue 限仓库写者。
+
+文档以 UTF-8 源文本存储，支持纯文本和 Markdown。链接只保存 HTTP(S) 地址。标题、正文和 URL 分别限制为 256 字节、32 KiB 和 2048 字节。生命周期迁移只新增列，保留旧版本。必须回退到不认识删除状态的旧二进制时，先恢复与旧版本配套的升级前备份。旧二进制直接连到升级后的数据库会把已软删除的文档列为可见。
 
 ## 4. 议题与 PR 模板
 

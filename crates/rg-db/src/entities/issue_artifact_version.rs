@@ -10,6 +10,8 @@ pub struct Model {
     pub version: i64,
     pub title: String,
     pub body: Option<String>,
+    pub operation: Option<String>,
+    pub restored_from_version: Option<i64>,
     pub url: Option<String>,
     pub updated_by: Option<i64>,
     pub updated_at: DateTimeUtc,
