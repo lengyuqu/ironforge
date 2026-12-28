@@ -485,6 +485,13 @@ pub struct PaginatedRepoResponse {
         crate::api::search::search,
         crate::api::search_commits::search_commits,
         // Branch Protection
+        crate::api::org_branch_rules::list,
+        crate::api::org_branch_rules::create,
+        crate::api::org_branch_rules::get,
+        crate::api::org_branch_rules::update,
+        crate::api::org_branch_rules::delete,
+        crate::api::org_branch_rules::inherited,
+        crate::api::org_branch_rules::effective,
         crate::api::branch_protection::list_protections,
         crate::api::branch_protection::create_protection,
         crate::api::branch_protection::get_protection,

@@ -31,6 +31,7 @@ pub async fn create_issue(
     }
 
     let txn = super::relations::begin_graph_write(db, repo_id).await?;
+    crate::repo::features::require(&txn, repo_id, crate::repo::features::Feature::Issues).await?;
     let labels_json = labels
         .as_ref()
         .map(|names| serde_json::json!(names).to_string());
@@ -561,7 +562,9 @@ async fn resolve_repo(
     owner: &str,
     repo_name: &str,
 ) -> CoreResult<rg_db::entities::repository::Model> {
-    crate::repo::service::find_repo_by_owner_name(db, owner, repo_name)
+    let repo = crate::repo::service::find_repo_by_owner_name(db, owner, repo_name)
         .await?
-        .ok_or_else(|| CoreError::not_found("repository not found"))
+        .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    crate::repo::features::require(db, repo.id, crate::repo::features::Feature::Issues).await?;
+    Ok(repo)
 }

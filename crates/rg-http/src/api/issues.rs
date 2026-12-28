@@ -2295,17 +2295,8 @@ async fn milestone_with_counts(
     db: &sea_orm::DatabaseConnection,
     milestone: rg_db::entities::milestone::Model,
 ) -> MilestoneResponse {
-    let (open_issues, closed_issues) =
-        rg_db::ops::milestone_ops::counts_by_milestones(db, &[milestone.id])
-            .await
-            .ok()
-            .and_then(|map| map.get(&milestone.id).copied())
-            .unwrap_or((0, 0));
-    MilestoneResponse {
-        milestone,
-        open_issues,
-        closed_issues,
-    }
+    let mut result = milestones_with_counts(db, vec![milestone]).await;
+    result.pop().expect("one milestone submitted")
 }
 
 async fn milestones_with_counts(
@@ -2313,9 +2304,17 @@ async fn milestones_with_counts(
     milestones: Vec<rg_db::entities::milestone::Model>,
 ) -> Vec<MilestoneResponse> {
     let ids: Vec<i64> = milestones.iter().map(|m| m.id).collect();
-    let counts = rg_db::ops::milestone_ops::counts_by_milestones(db, &ids)
-        .await
-        .unwrap_or_default();
+    let mut counts = Default::default();
+    if let Some(first) = milestones.first() {
+        if rg_core::repo::features::get(db, first.repo_id)
+            .await
+            .is_ok_and(|features| features.issues_enabled)
+        {
+            counts = rg_db::ops::milestone_ops::counts_by_milestones(db, &ids)
+                .await
+                .unwrap_or_default();
+        }
+    }
     milestones
         .into_iter()
         .map(|milestone| {

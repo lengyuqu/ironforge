@@ -15,7 +15,7 @@
 //! reuse (a new repository row with the same name), and revoked access hide
 //! the item, its title and its contribution to every count.
 
-use sea_orm::{ConnectionTrait, DatabaseBackend, QuerySelect};
+use sea_orm::{ConnectionTrait, DatabaseBackend, QuerySelect, QueryTrait};
 use serde::Serialize;
 use std::collections::HashMap;
 
@@ -260,6 +260,17 @@ async fn collect_visible_items(
     } else {
         issue::Entity::find()
             .filter(issue::Column::Id.is_in(issue_ids.iter().copied()))
+            .filter(
+                issue::Column::RepoId.not_in_subquery(
+                    rg_db::entities::repository_features::Entity::find()
+                        .select_only()
+                        .column(rg_db::entities::repository_features::Column::RepoId)
+                        .filter(
+                            rg_db::entities::repository_features::Column::IssuesEnabled.eq(false),
+                        )
+                        .into_query(),
+                ),
+            )
             .all(db)
             .await?
             .into_iter()
@@ -768,6 +779,14 @@ pub async fn add_item(
     let (tx, project) = begin_item_write(db, actor, project.id).await?;
     let (object_number, object_title, object_state) = match object_type.as_str() {
         "issue" => {
+            if !crate::repo::features::get(&tx, repo.id)
+                .await?
+                .issues_enabled
+            {
+                return Err(ProjectError::NotFound(
+                    "issue moved or no longer visible".into(),
+                ));
+            }
             let mut query = issue::Entity::find_by_id(object_id)
                 .filter(issue::Column::RepoId.eq(repo.id))
                 .filter(issue::Column::Number.eq(number))
@@ -936,6 +955,12 @@ pub(super) async fn visible_item_for_write(
                     query = query.lock_shared();
                 }
                 let row = query.one(tx).await?.ok_or_else(item_not_found)?;
+                if !crate::repo::features::get(tx, row.repo_id)
+                    .await?
+                    .issues_enabled
+                {
+                    return Err(item_not_found());
+                }
                 (row.number, row.title, row.state, row.repo_id)
             }
             "pr" => {
@@ -997,6 +1022,16 @@ pub async fn object_links(
             ))
         }
     };
+    if kind == "issue" {
+        if let Some(repo_id) = current_repo {
+            if !crate::repo::features::get(db, repo_id)
+                .await?
+                .issues_enabled
+            {
+                return Ok(Vec::new());
+            }
+        }
+    }
     let Some(repo_id) = current_repo else {
         return Ok(Vec::new());
     };

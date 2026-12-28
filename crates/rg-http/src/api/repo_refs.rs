@@ -105,7 +105,7 @@ pub(super) async fn check_branch_destination(
     actor: i64,
     branch: &str,
 ) -> Result<(), AppError> {
-    let rules = rg_db::ops::protected_branch_ops::list_by_repo(&state.db, repo_id).await?;
+    let rules = rg_core::branch_protection::organization::all_for_repo(&state.db, repo_id).await?;
     let target = format!("refs/heads/{branch}");
     if let Some((_, reason)) = protection::direct_push_rejections(&rules, Some(actor))
         .into_iter()

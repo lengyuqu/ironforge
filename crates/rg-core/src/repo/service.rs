@@ -2165,7 +2165,7 @@ pub async fn sync_fork(
 
     // Branch protection on the fork (the target branch being updated): the
     // same verdict as a direct push by this actor.
-    let rules = rg_db::ops::protected_branch_ops::list_by_repo(db, target.id).await?;
+    let rules = crate::branch_protection::organization::all_for_repo(db, target.id).await?;
     let refname = format!("refs/heads/{branch}");
     let matching: Vec<_> = rules
         .into_iter()

@@ -41,6 +41,11 @@ pub async fn close_issue(
     if repo_id != target_repo {
         super::relations::lock_repository(&txn, repo_id.max(target_repo)).await?;
     }
+    use crate::repo::features::{self, Feature};
+    features::require(&txn, repo_id, Feature::Issues).await?;
+    if target_repo != repo_id {
+        features::require(&txn, target_repo, Feature::Issues).await?;
+    }
     // Lock before the first consistent read so MySQL sees grants revoked
     // while waiting. SQLite already holds the graph writer lock. Resolve the
     // coordinate through issue_ops afterwards to retain the ambiguity check.

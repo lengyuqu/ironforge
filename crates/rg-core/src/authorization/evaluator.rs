@@ -23,10 +23,7 @@
 //! collaboration member may hold only `read`.
 
 use rg_db::entities::repository::Model as Repository;
-use rg_db::ops::{
-    ci_environment_ops, pipeline_ops, pr_reviewer_request_ops, protected_branch_ops,
-    pull_request_ops,
-};
+use rg_db::ops::{ci_environment_ops, pipeline_ops, pr_reviewer_request_ops, pull_request_ops};
 use sea_orm::DatabaseConnection;
 
 use super::action::Action;
@@ -165,7 +162,7 @@ pub async fn evaluate(
                     "subject of a push authorization must be a full ref",
                 ));
             }
-            let rules = protected_branch_ops::list_by_repo(db, repo.id)
+            let rules = crate::branch_protection::organization::all_for_repo(db, repo.id)
                 .await
                 .map_err(CoreError::internal)?;
             let rule = rules
@@ -288,7 +285,7 @@ async fn merge_required_approvals(
     branch: &str,
 ) -> CoreResult<u32> {
     let refname = format!("refs/heads/{branch}");
-    let rules = protected_branch_ops::list_by_repo(db, repo_id)
+    let rules = crate::branch_protection::organization::all_for_repo(db, repo_id)
         .await
         .map_err(CoreError::internal)?;
     let required = rules

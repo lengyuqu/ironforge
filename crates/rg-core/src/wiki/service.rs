@@ -17,6 +17,7 @@ use rg_db::ops::wiki_page_ops;
 use rg_db::ops::wiki_revision_ops;
 
 use crate::error::{CoreError, CoreResult};
+use crate::repo::features::{self, Feature};
 use crate::search::dialect::metadata_fts_upsert_sql;
 
 /// Create a new wiki page.
@@ -28,6 +29,7 @@ pub async fn create_page(
     message: Option<&str>,
     author_id: Option<i64>,
 ) -> CoreResult<wiki_page::Model> {
+    features::require(db, repo_id, Feature::Wiki).await?;
     // Check for duplicate title
     if wiki_page_ops::find_by_repo_and_title(db, repo_id, title)
         .await
@@ -82,6 +84,7 @@ pub async fn get_page(
     repo_id: i64,
     title: &str,
 ) -> CoreResult<Option<wiki_page::Model>> {
+    features::require(db, repo_id, Feature::Wiki).await?;
     Ok(wiki_page_ops::find_by_repo_and_title(db, repo_id, title).await?)
 }
 
@@ -90,6 +93,7 @@ pub async fn list_pages(
     db: &DatabaseConnection,
     repo_id: i64,
 ) -> CoreResult<Vec<wiki_page::Model>> {
+    features::require(db, repo_id, Feature::Wiki).await?;
     Ok(wiki_page_ops::list_by_repo(db, repo_id).await?)
 }
 
@@ -101,6 +105,7 @@ pub async fn get_page_with_version(
     repo_id: i64,
     title: &str,
 ) -> CoreResult<Option<(wiki_page::Model, String)>> {
+    features::require(db, repo_id, Feature::Wiki).await?;
     for _ in 0..8 {
         let Some(first) = wiki_page_ops::find_by_repo_and_title(db, repo_id, title).await? else {
             return Ok(None);
@@ -138,6 +143,7 @@ pub async fn update_page(
     author_id: Option<i64>,
     expected_version: &str,
 ) -> CoreResult<(wiki_page::Model, String)> {
+    features::require(db, repo_id, Feature::Wiki).await?;
     // The first statement locks the row. Retrying a SQLite BUSY here is safe:
     // no revision or body has been written, and the transaction is rolled back.
     let txn = {
@@ -226,6 +232,7 @@ pub async fn list_revisions(
     repo_id: i64,
     title: &str,
 ) -> CoreResult<Vec<wiki_revision::Model>> {
+    features::require(db, repo_id, Feature::Wiki).await?;
     let page = wiki_page_ops::find_by_repo_and_title(db, repo_id, title)
         .await
         .context("find wiki page for revisions")?
@@ -255,6 +262,7 @@ pub async fn get_revision(
     title: &str,
     revision_id: i64,
 ) -> CoreResult<Option<wiki_revision::Model>> {
+    features::require(db, repo_id, Feature::Wiki).await?;
     let Some(page) = wiki_page_ops::find_by_repo_and_title(db, repo_id, title).await? else {
         return Ok(None);
     };
@@ -265,6 +273,7 @@ pub async fn get_revision(
 
 /// Delete a wiki page.
 pub async fn delete_page(db: &DatabaseConnection, repo_id: i64, title: &str) -> CoreResult<()> {
+    features::require(db, repo_id, Feature::Wiki).await?;
     let existing = wiki_page_ops::find_by_repo_and_title(db, repo_id, title)
         .await
         .context("find wiki page for delete")?
