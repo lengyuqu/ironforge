@@ -31,7 +31,6 @@ pub async fn create_issue(
     }
 
     let txn = super::relations::begin_graph_write(db, repo_id).await?;
-    crate::repo::features::require(&txn, repo_id, crate::repo::features::Feature::Issues).await?;
     let labels_json = labels
         .as_ref()
         .map(|names| serde_json::json!(names).to_string());
@@ -83,6 +82,7 @@ pub(crate) async fn insert_open_issue(
     labels_json: Option<String>,
     milestone_id: Option<i64>,
 ) -> CoreResult<(Issue, serde_json::Value)> {
+    crate::repo::features::require(txn, repo_id, crate::repo::features::Feature::Issues).await?;
     let number = issue_ops::next_number(txn, repo_id).await?;
 
     let model = issue::ActiveModel {

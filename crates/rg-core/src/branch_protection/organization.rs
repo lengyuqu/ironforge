@@ -142,7 +142,7 @@ impl Rules {
             "required_approvals": approvals,
             "require_status_check": merge.as_ref().is_some_and(|rule| rule.require_status_check),
             "required_status_checks": checks,
-            "allowed_push_user_ids": intersect(matching.iter().filter(|rule| rule.require_pr || !rule.allow_force_push)),
+            "allowed_push_user_ids": push_exemptions(matching.iter()),
             "allowed_direct_commit_user_ids": intersect(matching.iter().filter(|rule| rule.require_pr)),
         }));
         Ok(json!({ "branch": branch, "rules": rules, "effective": effective }))
@@ -162,6 +162,12 @@ fn required_checks(rule: &Rule) -> Vec<String> {
         .as_deref()
         .and_then(|value| serde_json::from_str(value).ok())
         .unwrap_or_default()
+}
+
+pub(crate) fn push_exemptions<'a>(
+    matching: impl Iterator<Item = &'a Rule>,
+) -> Option<BTreeSet<i64>> {
+    intersect(matching.filter(|rule| rule.require_pr || !rule.allow_force_push))
 }
 
 /// None means these rules impose no bypass requirement. An empty intersection

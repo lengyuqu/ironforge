@@ -29,6 +29,7 @@ pub async fn create_page(
     message: Option<&str>,
     author_id: Option<i64>,
 ) -> CoreResult<wiki_page::Model> {
+    let _guard = crate::repo::ref_safety::lock_repositories(&[repo_id]).await;
     features::require(db, repo_id, Feature::Wiki).await?;
     // Check for duplicate title
     if wiki_page_ops::find_by_repo_and_title(db, repo_id, title)
@@ -143,6 +144,7 @@ pub async fn update_page(
     author_id: Option<i64>,
     expected_version: &str,
 ) -> CoreResult<(wiki_page::Model, String)> {
+    let _guard = crate::repo::ref_safety::lock_repositories(&[repo_id]).await;
     features::require(db, repo_id, Feature::Wiki).await?;
     // The first statement locks the row. Retrying a SQLite BUSY here is safe:
     // no revision or body has been written, and the transaction is rolled back.
@@ -273,6 +275,7 @@ pub async fn get_revision(
 
 /// Delete a wiki page.
 pub async fn delete_page(db: &DatabaseConnection, repo_id: i64, title: &str) -> CoreResult<()> {
+    let _guard = crate::repo::ref_safety::lock_repositories(&[repo_id]).await;
     features::require(db, repo_id, Feature::Wiki).await?;
     let existing = wiki_page_ops::find_by_repo_and_title(db, repo_id, title)
         .await
