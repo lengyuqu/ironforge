@@ -1,30 +1,45 @@
 #!/usr/bin/env bash
-# Local gate: the checks CI runs, in one command.
-#
-#   scripts/check.sh            # formatting + clippy + rg-http/rg-core tests
-#   scripts/check.sh --quick    # docs + formatting + clippy only (seconds)
-#   scripts/check.sh --full     # everything CI runs, including the whole workspace
-#
-# Run this before pushing. CI (.github/workflows/regression.yml) executes the
-# same steps, so a green run here means the push should stay green there.
+# Use -p for focused development tests. The broader modes also check
+# documentation, formatting and Clippy. Run --full once at integration.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-mode="default"
+usage() {
+    echo "usage: scripts/check.sh [--quick | --full | --storage | -p PACKAGE [cargo test arguments...]]"
+    echo "--storage previews worktree build storage with cargoy (no tests or removals)"
+    echo "default: rg-http and rg-core tests, --quick: static checks, --full: workspace tests and doctests"
+}
+
 case "${1:-}" in
-    --quick) mode="quick" ;;
-    --full) mode="full" ;;
-    "") ;;
-    -h|--help)
-        sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
-        exit 0
+    -p|--package)
+        if [[ -z "${2:-}" || "$2" == -* ]]; then
+            usage >&2
+            exit 2
+        fi
+        exec cargo test --locked "$@"
         ;;
-    *)
-        echo "unknown option: $1 (try --quick, --full or --help)" >&2
-        exit 2
+    --storage)
+        if (( $# != 1 )); then usage >&2; exit 2; fi
+        if ! command -v cargoy >/dev/null 2>&1; then
+            echo "--storage requires cargoy on PATH" >&2
+            exit 127
+        fi
+        df -h .
+        cargoy doctor
+        # --merged also includes stale targets. Never forward deletion flags.
+        exec cargoy gc --merged --sizes
         ;;
+    -h|--help) usage; exit 0 ;;
+    --quick) mode=quick ;;
+    --full) mode=full ;;
+    "") mode=default ;;
+    *) usage >&2; exit 2 ;;
 esac
+if (( $# > 1 )); then
+    usage >&2
+    exit 2
+fi
 
 started=$SECONDS
 step() {
@@ -32,18 +47,6 @@ step() {
     printf '\n==> %s\n' "$*"
 }
 elapsed() { printf '    (%ss)\n' "$((SECONDS - step_started))"; }
-
-# cargo-nextest：每个测试独立进程 + 跨测试二进制并行调度，比 `cargo test`
-# 快 2-5×，且单个测试 panic/abort 不会污染同文件其它测试。没装就回退到
-# `cargo test`，本地环境不该因为少一个可选工具而卡住。
-# 注意 nextest 不执行 doctest —— 全量模式下面单独补一条 `cargo test --doc`。
-run_tests() {
-    if command -v cargo-nextest >/dev/null 2>&1; then
-        cargo nextest run "$@"
-    else
-        cargo test "$@"
-    fi
-}
 
 step "python3 scripts/check-docs.py"
 python3 scripts/check-docs.py
@@ -57,21 +60,29 @@ step "cargo clippy --workspace --all-targets -D warnings"
 cargo clippy --workspace --all-targets -- -D warnings
 elapsed
 
-if [ "$mode" != "quick" ]; then
-    step "run_tests -p rg-http -p rg-core"
-    run_tests -p rg-http -p rg-core
-    elapsed
-fi
+if [[ "$mode" != quick ]]; then
+    if [[ "$mode" == full ]]; then
+        scope=(--workspace)
+    else
+        scope=(-p rg-http -p rg-core)
+    fi
 
-if [ "$mode" = "full" ]; then
-    step "run_tests --workspace"
-    run_tests --workspace
-    elapsed
+    if command -v cargo-nextest >/dev/null 2>&1; then
+        step "cargo nextest run ${scope[*]}"
+        cargo nextest run "${scope[@]}"
+        elapsed
 
-    # nextest 跳过 doctest，这里补上，否则文档示例失去编译校验。
-    step "cargo test --doc --workspace"
-    cargo test --doc --workspace
-    elapsed
+        # Nextest excludes doctests. Cargo's normal test run already includes them.
+        if [[ "$mode" == full ]]; then
+            step "cargo test --doc --workspace"
+            cargo test --doc --workspace
+            elapsed
+        fi
+    else
+        step "cargo test ${scope[*]}"
+        cargo test "${scope[@]}"
+        elapsed
+    fi
 fi
 
 printf '\n==> checks passed in %ss (%s)\n' "$((SECONDS - started))" "$mode"
