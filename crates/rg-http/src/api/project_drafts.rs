@@ -41,6 +41,7 @@ pub struct UpdateDraft {
     pub body: Option<Option<String>>,
     pub archived: Option<bool>,
     pub status: Option<String>,
+    /// Values keyed by field key. Number values are decimal strings. Null clears a field.
     #[serde(default)]
     pub field_values: BTreeMap<String, Option<String>>,
     #[serde(default, deserialize_with = "nullable_id")]

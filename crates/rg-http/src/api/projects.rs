@@ -236,6 +236,7 @@ pub struct ProjectItemResponse {
     /// Built-in project status: `todo`, `in_progress` or `done`.
     pub status: String,
     pub note: Option<String>,
+    /// Custom values by key, with number values encoded as exact decimal strings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub field_values: Option<std::collections::BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -685,7 +686,7 @@ pub async fn reopen_project(
     tag = "Projects",
     params(
         ("search" = Option<String>, Query, description = "Match titles, notes and field values of visible items"),
-        ("query" = Option<String>, Query, description = "Combine item filters with AND and quoted values. Negation and OR are rejected. Counts reflect matches."),
+        ("query" = Option<String>, Query, description = "Combine predicates with OR, implicit or explicit AND, and prefix negation (-). Negation binds first, then AND, then OR. Use field:KEY:VALUE for number comparisons, inclusive ranges or empty. Maximum 1000 characters and 32 terms and operators for advanced queries. Counts reflect visible matches before pagination."),
         ("organization_id" = Option<i64>, Query, description = "Organization namespace"),
         ("id" = i64, Path, description = "Project id"),
         ("status" = Option<String>, Query, description = "todo, in_progress or done"),

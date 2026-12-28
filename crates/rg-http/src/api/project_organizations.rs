@@ -28,6 +28,10 @@ pub struct ProjectCapabilities {
     pub project_lifecycle: bool,
     pub project_presentation: bool,
     pub project_item_query: bool,
+    /// Number planning fields with exact decimal string values.
+    pub project_number_fields: bool,
+    /// OR, prefix negation, explicit AND and numeric conditions in item queries.
+    pub project_item_boolean_query: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub organization_id: Option<i64>,
 }
@@ -72,6 +76,8 @@ pub async fn capabilities(
         project_lifecycle: true,
         project_presentation: true,
         project_item_query: true,
+        project_number_fields: true,
+        project_item_boolean_query: true,
         organization_id,
     }))
 }

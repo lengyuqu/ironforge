@@ -121,7 +121,17 @@
 
 ## 条目组合查询
 
-`project_item_query` 表示支持 `query`。例如 `is:issue is:open status:"In Progress" label:"needs review"`。条件之间使用 AND。支持 `is:issue`、`is:pr`、`is:open`、`is:closed`、`is:merged`，以及 `status:`、`assignee:`、`label:`、`source-repo:`、`archived:`。用引号保留值里的空格。裸词合并成连续短语搜索标题、备注和已有规划字段值。未知参数、否定、OR 和互相冲突的同类条件返回 400。
+`project_item_query` 支持隐式 AND 查询，例如 `is:issue is:open status:"In Progress" label:"needs review"`。条件包括 `is:issue`、`is:pr`、`is:open`、`is:closed`、`is:merged`，以及 `status:`、`assignee:`、`label:`、`source-repo:`、`archived:`。隐式 AND 的旧语法将裸词合并成短语，并拒绝互相冲突的同类条件。
+
+`project_item_boolean_query` 增加大写 `OR`、显式 `AND`、单条件否定 `-` 和数值比较。例如 `status:done OR is:issue -label:"needs review" field:estimate:>=-2.5`。先应用否定，再应用隐式或显式 AND，最后应用 OR。括号没有分组含义。单引号和双引号保留空格，反斜杠转义下一个字符。布尔查询的裸词分别在标题、备注和规划字段值中搜索，可用引号指定短语。布尔查询最多 32 个条件及运算符，所有查询最多 1000 个字符。空条件、未知条件、缺少操作数和不闭合的引号返回 400。
+
+源仓可靠性与可见性检查先执行。独立的 `archived` 参数先限制候选条目，OR 分支中的 `archived:` 再限制该分支。未指定归档条件时保留归档和未归档条目。其他独立筛选参数对整条查询结果生效。分页和各状态计数使用可见且匹配的条目，匹配多个分支的条目只计一次。
+
+### 数值字段
+
+`project_number_fields` 支持字段类型 `number`。在规划与草稿接口的 `field_values` 中使用十进制 JSON 字符串，保留原有 JSON 对象和字符串值结构。支持可选负号、最多 18 位整数和 9 位小数。负零保存为 `"0"`，前导零与小数末尾的零会规范化。超限、指数、非有限值和带空白的数字返回错误。JSON `null` 清空字段。模板复制保留字段类型，复制草稿或将草稿转为 Issue 会保留数值。
+
+用 `field:KEY:2.5` 精确匹配数值，或者使用 `=`、`<`、`<=`、`>`、`>=`。例如 `field:estimate:-2.5..10` 是含端点的闭区间。字段未填写时，所有比较均返回假，`field:KEY:empty` 返回真，否定则反转该结果。零属于已填写。未定义字段、其他字段类型或非法范围返回 400。
 
 ## 后续
 

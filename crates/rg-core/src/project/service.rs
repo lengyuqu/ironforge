@@ -559,86 +559,102 @@ pub async fn list_items(
 ) -> ProjectResult<ItemPage> {
     access::get(db, actor, project_id, Role::Viewer).await?;
     let visible = collect_visible_items(db, actor, project_id).await?;
-    let legacy_counts = count_statuses(&visible);
+    let query = filter.query.as_ref();
+    let prepared = if let Some(query) = query {
+        Some(query.prepare(db, project_id, actor.id).await?)
+    } else {
+        None
+    };
+    let advanced = filter.matching_counts
+        || query.is_some()
+        || filter.assignee.is_some()
+        || filter.label.is_some()
+        || filter.object_state.is_some()
+        || filter.archived.is_some()
+        || filter.search.is_some();
+    let legacy_counts = if advanced {
+        StatusCounts::default()
+    } else {
+        count_statuses(&visible)
+    };
     let basic: Vec<VisibleItem> = visible
         .into_iter()
         .filter(|entry| {
             filter
-                .status
-                .as_deref()
-                .is_none_or(|status| entry.item.status == status)
+                .archived
+                .is_none_or(|archived| entry.item.archived == archived)
+                && query.is_none_or(|query| query.includes_archive(entry.item.archived))
         })
         .filter(|entry| {
             filter
-                .object_type
-                .as_deref()
-                .is_none_or(|kind| entry.item.object_type == kind)
+                .status
+                .as_ref()
+                .is_none_or(|status| entry.item.status == *status)
+                && filter
+                    .object_type
+                    .as_ref()
+                    .is_none_or(|kind| entry.item.object_type == *kind)
+                && filter
+                    .object_state
+                    .as_ref()
+                    .is_none_or(|state| entry.object_state == *state)
         })
         .filter(|entry| match &filter.repo {
             None => true,
             Some((owner, name)) => entry.repo.owner == *owner && entry.repo.name == *name,
         })
         .collect();
-    let advanced = filter.matching_counts
-        || filter.assignee.is_some()
-        || filter.label.is_some()
-        || filter.object_state.is_some()
-        || filter.archived.is_some()
-        || filter.search.is_some();
-    let assignee = match filter.assignee.as_deref() {
-        None => None,
-        Some("@me") => Some(actor.id),
-        Some(name) => match user_ops::find_by_username(db, name)
-            .await
-            .map_err(ProjectError::Internal)?
-        {
-            Some(user) => Some(user.id),
+    let assignee = if let Some(name) = &filter.assignee {
+        match super::query::resolve_assignee(db, actor.id, name).await? {
+            Some(id) => Some(id),
             None => {
                 return Ok(ItemPage {
                     items: Vec::new(),
                     total: 0,
                     status_counts: StatusCounts::default(),
-                })
+                });
             }
-        },
+        }
+    } else {
+        None
     };
     let search = filter.search.as_deref().map(str::to_lowercase);
-    let planning = if search.is_some() {
+    let planning = if search.is_some() || query.is_some_and(|query| query.needs_planning()) {
         super::planning::for_visible_items(db, &basic).await?
     } else {
         HashMap::new()
     };
+    let load_assignees = assignee.is_some() || query.is_some_and(|query| query.needs_assignees());
+    let load_labels = filter.label.is_some() || query.is_some_and(|query| query.needs_labels());
     let mut filtered = Vec::new();
     for entry in basic {
-        if filter.archived.is_some_and(|v| entry.item.archived != v)
-            || filter
-                .object_state
-                .as_ref()
-                .is_some_and(|v| entry.object_state != *v)
-        {
-            continue;
-        }
-        if (assignee.is_some() || filter.label.is_some())
-            && !super::filters::matches_source(db, &entry, assignee, filter.label.as_deref())
-                .await?
-        {
-            continue;
-        }
-        if let Some(needle) = search.as_deref() {
-            let matches = contains_folded(&entry.object_title, needle)
-                || entry
-                    .item
-                    .note
+        let source = if load_assignees || load_labels {
+            let Some(source) =
+                super::filters::load_source(db, &entry, load_assignees, load_labels).await?
+            else {
+                continue;
+            };
+            if assignee.is_some_and(|id| !source.assigned_to(id))
+                || filter
+                    .label
                     .as_deref()
-                    .is_some_and(|note| contains_folded(note, needle))
-                || planning.get(&entry.item.id).is_some_and(|data| {
-                    data.field_values
-                        .values()
-                        .any(|value| contains_folded(value, needle))
-                });
-            if !matches {
+                    .is_some_and(|label| !source.has_label(label))
+            {
                 continue;
             }
+            Some(source)
+        } else {
+            None
+        };
+        let metadata = planning.get(&entry.item.id);
+        if search
+            .as_deref()
+            .is_some_and(|needle| !super::query::search_matches(&entry, metadata, needle))
+            || prepared
+                .as_ref()
+                .is_some_and(|query| !query.matches(&entry, metadata, source.as_ref()))
+        {
+            continue;
         }
         filtered.push(entry);
     }

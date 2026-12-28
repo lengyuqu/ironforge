@@ -23,6 +23,7 @@ pub enum FieldKind {
     Text,
     SingleSelect,
     Date,
+    Number,
 }
 
 impl From<FieldKind> for planning::FieldKind {
@@ -31,6 +32,7 @@ impl From<FieldKind> for planning::FieldKind {
             FieldKind::Text => Self::Text,
             FieldKind::SingleSelect => Self::SingleSelect,
             FieldKind::Date => Self::Date,
+            FieldKind::Number => Self::Number,
         }
     }
 }
@@ -57,6 +59,7 @@ pub struct FieldDefinition {
     pub project_id: i64,
     pub key: String,
     pub name: String,
+    /// Field type: text, single_select, date or number.
     pub kind: String,
     pub options: Value,
 }
@@ -104,6 +107,8 @@ impl From<rg_db::entities::project_iteration::Model> for IterationDefinition {
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct UpdateItemPlanning {
+    /// Values keyed by field key. Number values are decimal strings (up to 18 integer
+    /// digits and 9 fractional digits). Null clears a field.
     #[serde(default)]
     pub field_values: BTreeMap<String, Option<String>>,
     #[serde(default, deserialize_with = "nullable_id")]
