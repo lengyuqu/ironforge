@@ -164,6 +164,7 @@ mod m20261227_210001_repository_merge_policy;
 pub mod m20261227_410001_issue_lifecycle;
 pub mod m20261227_510001_project_presentation;
 pub mod m20261227_520001_issue_artifacts;
+pub mod m20261228_610001_issue_artifact_lifecycle;
 
 use sea_orm_migration::prelude::*;
 
@@ -321,6 +322,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261227_410001_issue_lifecycle::Migration),
             Box::new(m20261227_510001_project_presentation::Migration),
             Box::new(m20261227_520001_issue_artifacts::Migration),
+            Box::new(m20261228_610001_issue_artifact_lifecycle::Migration),
         ]
     }
 }

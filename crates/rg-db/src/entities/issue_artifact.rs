@@ -10,6 +10,7 @@ pub struct Model {
     pub kind: String,
     pub title: String,
     pub version: i64,
+    pub deleted: bool,
     pub created_by: Option<i64>,
     pub updated_by: Option<i64>,
     pub created_at: DateTimeUtc,

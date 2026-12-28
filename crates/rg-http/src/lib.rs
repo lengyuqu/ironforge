@@ -1094,7 +1094,21 @@ fn build_routes(
         )
         .route(
             "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}",
-            get(api::issue_artifacts::view).patch(api::issue_artifacts::edit),
+            get(api::issue_artifacts::view)
+                .patch(api::issue_artifacts::edit)
+                .delete(api::issue_artifacts::delete),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}/history",
+            get(api::issue_artifacts::history),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}/restore",
+            post(api::issue_artifacts::restore),
+        )
+        .route(
+            "/repos/{owner}/{name}/issues/{number}/artifacts/{artifact_id}/restore-version",
+            post(api::issue_artifacts::restore_version),
         )
         .route(
             "/repos/{owner}/{name}/issues/{number}/assets",

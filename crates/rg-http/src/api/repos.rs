@@ -165,6 +165,8 @@ pub struct RepoResponse {
     /// Old issue URLs remain reserved and project links follow a transfer.
     pub supports_issue_transfer_identity: Option<bool>,
     pub supports_issue_artifacts: Option<bool>,
+    /// Issue artifacts support type filters, history, deletion and recovery.
+    pub supports_issue_artifact_lifecycle: Option<bool>,
     pub supports_issue_type: Option<bool>,
     /// Issue development branches may have a separate branch repository.
     pub supports_issue_branch_repo: Option<bool>,
@@ -626,6 +628,7 @@ pub async fn get_repo(
             response["supports_release_ref_changes"] = serde_json::json!(true);
             response["supports_issue_transfer_identity"] = serde_json::json!(true);
             response["supports_issue_artifacts"] = serde_json::json!(true);
+            response["supports_issue_artifact_lifecycle"] = serde_json::json!(true);
             response["supports_issue_type"] = serde_json::json!(true);
             response["supports_issue_branch_repo"] = serde_json::json!(true);
             response["supports_ci_scopes"] = serde_json::json!(true);

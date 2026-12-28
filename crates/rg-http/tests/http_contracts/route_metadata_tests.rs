@@ -261,6 +261,7 @@ mod legacy {
                 // Artifact replay requires a currently authorized issue and a durable version.
                 | ["repos", _, _, "issues", _, "artifacts"]
                 | ["repos", _, _, "issues", _, "artifacts", _]
+                | ["repos", _, _, "issues", _, "artifacts", _, "history" | "restore" | "restore-version"]
                 | ["repos", _, _, "issues", _, "lifecycle"]
                 // The binding itself is idempotent. Its reply reflects the
                 // live tag rather than an HTTP idempotency cache.
