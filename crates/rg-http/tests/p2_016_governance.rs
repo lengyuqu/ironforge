@@ -187,7 +187,7 @@ async fn repository_features_and_effective_governance_are_enforced() {
     );
     let (status, issue_blocked) = read(&format!("{repo}/issues/{}", issue["number"])).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{issue_blocked}");
-    assert_eq!(issue_blocked["code"], "ISSUES_DISABLED");
+    assert_eq!(issue_blocked["error"]["code"], "ISSUES_DISABLED");
     let (status, wiki_blocked) = write(
         Method::POST,
         &format!("{repo}/wiki"),
@@ -195,7 +195,7 @@ async fn repository_features_and_effective_governance_are_enforced() {
     )
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{wiki_blocked}");
-    assert_eq!(wiki_blocked["code"], "WIKI_DISABLED");
+    assert_eq!(wiki_blocked["error"]["code"], "WIKI_DISABLED");
     let (_, disabled) = read(repo).await;
     let (status, reenabled) = write(Method::PATCH, repo, feature_patch(&disabled, true)).await;
     assert_eq!(status, StatusCode::OK, "{reenabled}");

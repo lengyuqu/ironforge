@@ -27,6 +27,7 @@
 | [design/issue-lifecycle.md](design/issue-lifecycle.md) | Issue 类型、软删除、恢复及审计 |
 | [design/code-intelligence.md](design/code-intelligence.md) | 仓库地图、符号索引、PR 上下文包 |
 | [design/repository-merge-policy.md](design/repository-merge-policy.md) | 仓库默认合并方式、允许的方式与合并后源分支清理 |
+| [design/repository-governance.md](design/repository-governance.md) | 组织规则继承、Issue 和 Wiki 开关、Fork PR 授权以及升级恢复 |
 | [design/projects.md](design/projects.md) | 个人跨仓项目：数据模型、条目可见性、并发版本、删除语义与 API |
 
 ## 指南与基线
