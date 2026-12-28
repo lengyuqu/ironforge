@@ -125,6 +125,9 @@ pub struct UpdateBranchRequest {
     /// header).
     #[serde(default)]
     pub dry_run: Option<bool>,
+    /// Use the explicit fork permission for this PR. Requires rebase.
+    #[serde(default)]
+    pub maintainer_edit: bool,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq, utoipa::ToSchema)]
@@ -183,6 +186,10 @@ pub async fn update_branch(
         Err(e) => return AppError::from(e).into_response(),
     };
 
+    if req.maintainer_edit && req.strategy != UpdateBranchStrategy::Rebase {
+        return AppError::bad_request("maintainer_edit requires the rebase update strategy")
+            .into_response();
+    }
     if req.strategy == UpdateBranchStrategy::Rebase {
         return rebase::run(&state, &headers, &owner, &repo, pr, req)
             .await

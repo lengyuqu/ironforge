@@ -313,6 +313,9 @@ pub async fn transfer_issue(
     // simultaneous A -> B and B -> A moves. Do this before any blob I/O.
     let txn = super::relations::begin_graph_write(db, source.id.min(target.id)).await?;
     super::relations::lock_repository(&txn, source.id.max(target.id)).await?;
+    use crate::repo::features::{self, Feature};
+    features::require(&txn, source.id, Feature::Issues).await?;
+    features::require(&txn, target.id, Feature::Issues).await?;
     let existing = issue_ops::find_by_repo_and_number(&txn, source.id, number)
         .await?
         .filter(|i| i.deleted_at.is_none())

@@ -558,9 +558,10 @@ pub async fn get_pr(
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: axum::http::HeaderMap,
 ) -> impl IntoResponse {
-    if let Err(e) = require_read(&state, &headers, &owner, &repo).await {
-        return e.into_response();
-    }
+    let base = match require_read(&state, &headers, &owner, &repo).await {
+        Ok(base) => base,
+        Err(e) => return e.into_response(),
+    };
 
     match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
         Ok(pr) => {
@@ -572,6 +573,16 @@ pub async fn get_pr(
             body["supports_expected_head_binding"] = serde_json::json!(true);
             body["supports_merge_message"] = serde_json::json!(true);
             body["supports_update_branch_rebase"] = serde_json::json!(true);
+            body["supports_fork_maintainer_edit"] = serde_json::json!(true);
+            match super::fork_pr_edit::setting(&state, &pr, &base).await {
+                Ok(setting) => {
+                    body["maintainer_can_modify"] =
+                        serde_json::json!(setting.maintainer_can_modify);
+                    body["maintainer_edit_version"] =
+                        serde_json::json!(setting.maintainer_edit_version);
+                }
+                Err(e) => return e.into_response(),
+            }
             let locked = match rg_db::entities::pull_discussion_lock::Entity::find_by_id(pr.id)
                 .one(&state.db)
                 .await

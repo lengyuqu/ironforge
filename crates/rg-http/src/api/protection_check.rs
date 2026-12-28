@@ -28,7 +28,7 @@ use axum::Json;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use rg_core::branch_protection::service as protection;
+use rg_core::branch_protection::{organization, service as protection};
 use rg_db::entities::protected_branch::Model as ProtectedBranch;
 use rg_db::entities::protected_tag::Model as ProtectedTag;
 
@@ -227,11 +227,18 @@ async fn evaluate(
         rg_core::repo::service::write_permission_repo(&state.db, &repo, actor_id).await?;
     let can_admin = rg_core::repo::service::can_admin_repo(&state.db, &repo, actor_id).await?;
 
-    let branch_rules: Vec<ProtectedBranch> = if kind == "branch" {
-        rg_db::ops::protected_branch_ops::list_by_repo(&state.db, repo.id).await?
+    let scoped_rules = if kind == "branch" {
+        Some(organization::Rules::load(&state.db, repo.id).await?)
     } else {
-        Vec::new()
+        None
     };
+    let branch_rules = scoped_rules
+        .as_ref()
+        .map(|rules| rules.all(repo.id))
+        .unwrap_or_default();
+    let repository_rules = scoped_rules
+        .as_ref()
+        .map_or(0, |rules| rules.repository.len());
     let tag_rules: Vec<ProtectedTag> = if kind == "tag" {
         rg_db::ops::protected_tag_ops::list_by_repo(&state.db, repo.id).await?
     } else {
@@ -252,12 +259,11 @@ async fn evaluate(
     let mut any_allowlisted = false;
 
     if kind == "branch" {
-        let matching: Vec<&ProtectedBranch> = branch_rules
+        for (index, rule) in branch_rules
             .iter()
-            .filter(|rule| protection::rule_matches_ref(rule, &full_ref))
-            .collect();
-
-        for rule in &matching {
+            .enumerate()
+            .filter(|(_, rule)| protection::rule_matches_ref(rule, &full_ref))
+        {
             let allowlisted = protection::is_push_allowlisted(rule, actor_id);
             any_allowlisted |= allowlisted;
             let mut raw = serde_json::to_value(rule)
@@ -267,6 +273,10 @@ async fn evaluate(
                 object.insert("model".into(), json!("ironforge_branch_protection"));
                 object.insert("github_ruleset_equivalent".into(), json!(false));
                 object.insert("allowlisted".into(), json!(allowlisted));
+                if index >= repository_rules {
+                    object.insert("source".into(), json!("organization"));
+                    object.insert("org_id".into(), json!(repo.org_id));
+                }
             }
             matched_rules.push(raw);
 
@@ -414,22 +424,26 @@ async fn evaluate(
             // rules are skipped by direct_push_rejections and
             // tag_protection_rejected_refs.
             if kind == "branch" {
-                for (pattern, message) in
-                    protection::direct_push_rejections(&branch_rules, actor_id)
+                for (index, rule) in branch_rules
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, rule)| protection::rule_matches_ref(rule, &full_ref))
                 {
-                    if !protection::ref_matches_pattern(&full_ref, &pattern) {
-                        continue;
+                    for (_, message) in
+                        protection::direct_push_rejections(std::slice::from_ref(rule), actor_id)
+                    {
+                        let mut rejection = reason(
+                            "branch_protection",
+                            "branch_protection",
+                            message,
+                            Some(rule.id),
+                            Some(&rule.branch_name),
+                        );
+                        if index >= repository_rules {
+                            rejection["rule_source"] = json!("organization");
+                        }
+                        reasons.push(rejection);
                     }
-                    let rule = branch_rules
-                        .iter()
-                        .find(|rule| protection::protection_ref_pattern(rule) == pattern);
-                    reasons.push(reason(
-                        "branch_protection",
-                        "branch_protection",
-                        message,
-                        rule.map(|rule| rule.id),
-                        rule.map(|rule| rule.branch_name.as_str()),
-                    ));
                 }
                 // Draft namespaces are part of the same receive-pack rejection list.
                 let namespaces =
@@ -646,10 +660,11 @@ async fn evaluate(
         },
     });
 
-    if kind == "branch" {
-        let first_match = branch_rules
-            .iter()
-            .find(|rule| protection::rule_matches_ref(rule, &full_ref));
+    if let Some(rules) = scoped_rules {
+        let first_match = rules.merge(repo.id, ref_name);
+        let inherited = rules.inherited.iter().any(|rule| {
+            protection::rule_matches_ref(&organization::for_repo(rule, repo.id), &full_ref)
+        });
         let mut merge_requirements: Vec<Value> = Vec::new();
         let mut merge_unknowns: Vec<Value> = vec![reason(
             "pr_readiness_not_evaluated",
@@ -658,7 +673,7 @@ async fn evaluate(
             None,
             None,
         )];
-        if let Some(rule) = first_match {
+        if let Some(rule) = &first_match {
             if rule.require_signed_commits {
                 merge_requirements.push(json!({
                     "requirement": "require_signed_commits",
@@ -737,7 +752,7 @@ async fn evaluate(
         body["merge"] = json!({
             "evaluated": false,
             "decision": "unknown",
-            "rule_matching": "first_matching_rule",
+            "rule_matching": if inherited { "first_repository_rule_and_all_organization_rules" } else { "first_matching_rule" },
             "rule": first_match.map(|rule| json!({
                 "id": rule.id,
                 "pattern": rule.branch_name,
@@ -746,6 +761,12 @@ async fn evaluate(
             "unknowns": merge_unknowns,
             "reason": "PR merge gates depend on the pull request; run `ifg pr readiness <number>` for a PR. This check does not evaluate PR readiness or replace it.",
         });
+        if inherited {
+            let effective = rules.effective(&state.db, repo.id, ref_name).await?;
+            body["semantics"]["merge"] = json!("the first repository rule and all matching organization rules contribute to merge gates");
+            body["merge"]["rules"] = effective["rules"].clone();
+            body["merge"]["effective"] = effective["effective"].clone();
+        }
     }
 
     Ok(body)

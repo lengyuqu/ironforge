@@ -79,6 +79,12 @@ async fn require_card_on<C: ConnectionTrait>(
     match rg_db::ops::board_ops::find_column_by_id(db, card.column_id).await? {
         Some(column) if column.board_id == board_id => {
             if let Some(id) = card.issue_id {
+                if !crate::repo::features::get(db, repo_id)
+                    .await?
+                    .issues_enabled
+                {
+                    return Err(CoreError::not_found("card not found"));
+                }
                 if !rg_db::ops::issue_ops::find_by_id(db, id)
                     .await?
                     .is_some_and(|issue| issue.repo_id == repo_id)
@@ -108,6 +114,7 @@ async fn ensure_issue_in_repo(
     repo_id: i64,
     issue_id: i64,
 ) -> CoreResult<()> {
+    crate::repo::features::require(db, repo_id, crate::repo::features::Feature::Issues).await?;
     match rg_db::ops::issue_ops::find_by_id(db, issue_id).await? {
         Some(issue) if issue.repo_id == repo_id => Ok(()),
         _ => Err(CoreError::invalid_input(format!(
@@ -216,6 +223,9 @@ pub async fn create_board(
 
 /// Get a board of the given repository with all columns and cards.
 pub async fn get_board(db: &DatabaseConnection, repo_id: i64, id: i64) -> CoreResult<BoardFull> {
+    let issues_enabled = crate::repo::features::get(db, repo_id)
+        .await?
+        .issues_enabled;
     let board = require_board(db, repo_id, id).await?;
 
     let columns = rg_db::ops::board_ops::list_columns_by_board(db, board.id).await?;
@@ -226,8 +236,10 @@ pub async fn get_board(db: &DatabaseConnection, repo_id: i64, id: i64) -> CoreRe
         let mut cards_full = Vec::with_capacity(cards.len());
         for card in cards {
             let issue = match card.issue_id {
-                Some(issue_id) => rg_db::ops::issue_ops::find_by_id(db, issue_id).await?,
-                None => None,
+                Some(issue_id) if issues_enabled => {
+                    rg_db::ops::issue_ops::find_by_id(db, issue_id).await?
+                }
+                _ => None,
             };
             if card.issue_id.is_none()
                 || issue.as_ref().is_some_and(|issue| issue.repo_id == repo_id)

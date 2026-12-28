@@ -750,6 +750,7 @@ async fn search_issues(
     push_repository_facets(&mut where_, filters, backend);
     refinements::items(&mut where_, backend, filters, Kind::Issues, project_ids);
     push_state_issue(&mut where_, filters);
+    where_.push("NOT EXISTS (SELECT 1 FROM repository_features rf WHERE rf.repo_id = i.repo_id AND rf.issues_enabled = FALSE)");
     push_label_issue(&mut where_, filters);
     push_milestone(&mut where_, filters, "i.milestone_id", "i.repo_id");
     if let Some(user) = &filters.mentions {
@@ -1181,6 +1182,7 @@ async fn search_wiki(
         "w.updated_at",
     );
     push_author(&mut where_, filters, "w.author_id");
+    where_.push("NOT EXISTS (SELECT 1 FROM repository_features rf WHERE rf.repo_id = w.repo_id AND rf.wiki_enabled = FALSE)");
     let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);

@@ -346,6 +346,18 @@ pub(crate) async fn project_repo_access<C: ConnectionTrait>(
     Ok(true)
 }
 
+/// Check the current read grant when an operation crosses a repository boundary.
+pub async fn require_current_read<C: ConnectionTrait>(
+    db: &C,
+    repo: &rg_db::entities::repository::Model,
+    actor: i64,
+) -> CoreResult<()> {
+    if project_repo_access(db, repo, actor, false).await? {
+        return Ok(());
+    }
+    Err(CoreError::forbidden("repository read access denied"))
+}
+
 /// Verify the current write grant without consulting or populating the process
 /// cache, including the agent's owner cap and repository archive state.
 pub async fn require_current_write<C: ConnectionTrait>(
@@ -2165,7 +2177,7 @@ pub async fn sync_fork(
 
     // Branch protection on the fork (the target branch being updated): the
     // same verdict as a direct push by this actor.
-    let rules = rg_db::ops::protected_branch_ops::list_by_repo(db, target.id).await?;
+    let rules = crate::branch_protection::organization::all_for_repo(db, target.id).await?;
     let refname = format!("refs/heads/{branch}");
     let matching: Vec<_> = rules
         .into_iter()

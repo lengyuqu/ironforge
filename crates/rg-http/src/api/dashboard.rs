@@ -508,7 +508,7 @@ fn work_section_query(
                  NULL AS head_sha, NULL AS event_type, \
                  CAST(i.updated_at AS TEXT) AS updated_at, CAST(i.created_at AS TEXT) AS created_at",
                 "FROM issues i \
-                 JOIN repositories r ON r.id = i.repo_id \
+                 JOIN repositories r ON r.id = i.repo_id AND NOT EXISTS (SELECT 1 FROM repository_features rf WHERE rf.repo_id = i.repo_id AND rf.issues_enabled = FALSE) \
                  LEFT JOIN organizations o ON o.id = r.org_id \
                  LEFT JOIN users u ON u.id = r.owner_id",
                 "ORDER BY i.updated_at DESC, i.id DESC",

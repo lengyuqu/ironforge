@@ -413,6 +413,7 @@ pub const ROUTES: &[RouteMeta] = &[
     // limited to some branches is refused by default (the handler also calls
     // `ensure_token_may_write_branch`, so relaxing this row later stays safe).
     repo("/repos/{owner}/{name}/pulls/{number}/update-branch").idem(),
+    repo("/repos/{owner}/{name}/pulls/{number}/maintainer-edit").idem(),
     repo("/repos/{owner}/{name}/pulls/{number}/auto-merge").idem(),
     repo("/repos/{owner}/{name}/merge-queue"),
     repo("/repos/{owner}/{name}/pulls/{number}/merge-queue").idem(),
@@ -513,6 +514,10 @@ pub const ROUTES: &[RouteMeta] = &[
     repo("/repos/{owner}/{name}/archive/{archive}"),
     repo("/repos/{owner}/{name}/branches/protection").idem(),
     repo("/repos/{owner}/{name}/branches/protection/{id}").idem(),
+    repo("/repos/{owner}/{name}/branches/protection/effective"),
+    repo("/repos/{owner}/{name}/branches/protection/inherited"),
+    repo("/orgs/{name}/branches/protection"),
+    repo("/orgs/{name}/branches/protection/{id}"),
     repo("/repos/{owner}/{name}/protection/check"),
     repo("/repos/{owner}/{name}/tags/protection"),
     repo("/repos/{owner}/{name}/tags/protection/{id}"),

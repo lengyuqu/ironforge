@@ -149,7 +149,9 @@ pub async fn delete_branch_locked(
     if branch == repo.default_branch {
         return Err(DeleteBranchError::DefaultBranch);
     }
-    let rules = rg_db::ops::protected_branch_ops::list_by_repo(db, repo.id).await?;
+    let rules = crate::branch_protection::organization::all_for_repo(db, repo.id)
+        .await
+        .map_err(|error| DeleteBranchError::Other(error.into()))?;
     if let Some(rule) = rules.iter().find(|rule| rule_matches_ref(rule, &refname)) {
         return Err(DeleteBranchError::Protected(rule.branch_name.clone()));
     }

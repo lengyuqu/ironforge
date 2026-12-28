@@ -11,7 +11,7 @@ use crate::AppState;
 
 // ── Request / Response types ──────────────────────────────────────────
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct CreateProtectionRequest {
     pub branch_name: String,
     #[serde(default)]
@@ -32,7 +32,7 @@ pub struct CreateProtectionRequest {
     pub allowed_push_user_ids: Option<Vec<i64>>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, utoipa::ToSchema)]
 pub struct UpdateProtectionRequest {
     #[serde(default)]
     pub require_pr: Option<bool>,

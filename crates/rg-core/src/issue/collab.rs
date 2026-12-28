@@ -311,6 +311,8 @@ pub async fn create_issue_with_receipt(
                 return Err(error);
             }
         }
+        crate::repo::features::require(&txn, repo_id, crate::repo::features::Feature::Issues)
+            .await?;
         if receipt.is_some() || issue_type.is_some() {
             let writer = crate::repo::service::discussion_access(&txn, repo_id, author_id).await?;
             if !writer

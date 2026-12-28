@@ -61,6 +61,10 @@ pub async fn receipt(
     let operation = Operation::parse(&operation)
         .filter(|_| write_receipt::valid_id(&id))
         .ok_or_else(|| AppError::bad_request("invalid operation or recovery ID"))?;
+    if matches!(operation, Operation::IssueCreate) {
+        use rg_core::repo::features::{self, Feature};
+        features::require(&state.db, repo.id, Feature::Issues).await?;
+    }
     let receipt = write_receipt::lookup(&state.db, repo.id, actor, operation, &id)
         .await?
         .map(|row| serde_json::json!({"id": row.object_id, "number": row.object_number}));

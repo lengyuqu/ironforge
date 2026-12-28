@@ -422,32 +422,14 @@ pub async fn check_push_allowed(
     branch_name: &str,
     user_id: Option<i64>,
 ) -> CoreResult<()> {
-    let rules = protected_branch_ops::list_by_repo(db, repo_id).await?;
+    let rules = super::organization::all_for_repo(db, repo_id).await?;
     let refname = format!("refs/heads/{branch_name}");
-
-    let Some(rule) = rules.iter().find(|rule| rule_matches_ref(rule, &refname)) else {
-        // Not protected, push is allowed
-        return Ok(());
-    };
-
-    if is_push_allowlisted(rule, user_id) {
-        return Ok(());
+    if let Some((_, reason)) = direct_push_rejections(&rules, user_id)
+        .into_iter()
+        .find(|(pattern, _)| ref_matches_pattern(&refname, pattern))
+    {
+        return Err(CoreError::forbidden(reason));
     }
-
-    if rule.require_pr {
-        return Err(CoreError::forbidden(format!(
-            "push to protected branch '{}' is not allowed; open a pull request instead",
-            branch_name
-        )));
-    }
-
-    if !rule.allow_force_push {
-        return Err(CoreError::forbidden(format!(
-            "force push to protected branch '{}' is not allowed",
-            branch_name
-        )));
-    }
-
     Ok(())
 }
 
@@ -464,7 +446,7 @@ pub async fn check_direct_commit_allowed(
     branch_name: &str,
     user_id: Option<i64>,
 ) -> CoreResult<()> {
-    let rules = protected_branch_ops::list_by_repo(db, repo_id).await?;
+    let rules = super::organization::all_for_repo(db, repo_id).await?;
 
     if let Some(reason) = direct_commit_rejection(&rules, branch_name, user_id) {
         return Err(CoreError::forbidden(reason));

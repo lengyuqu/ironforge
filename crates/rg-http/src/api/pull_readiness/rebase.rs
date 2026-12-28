@@ -32,7 +32,7 @@ pub(super) async fn run(
         .as_deref()
         .map(normalize_expected_head)
         .transpose()?;
-    if !dry_run && expected_base.is_none() {
+    if (!dry_run || request.maintainer_edit) && expected_base.is_none() {
         return Err(AppError::bad_request(
             "rebasing requires expected_base_sha; read the PR merge readiness first",
         ));
@@ -73,8 +73,13 @@ pub(super) async fn run(
     // Match branch deletion and receive-pack: ref guard, then lifecycle guard.
     let safety = rg_core::repo::ref_safety::lock_repositories(&[pr.repo_id, source_id]).await;
     let (target_repo, user) = resolve_and_check_write_access(state, headers, owner, name).await?;
-    let (source_repo, _) =
-        resolve_and_check_write_access(state, headers, &source_owner, &source_name).await?;
+    let source_repo = if request.maintainer_edit {
+        crate::api::repo_access::resolve_repo(state, &source_owner, &source_name).await?
+    } else {
+        resolve_and_check_write_access(state, headers, &source_owner, &source_name)
+            .await?
+            .0
+    };
     let live_pr = get_pr(&state.db, owner, name, pr.number).await?;
     if target_repo.id != pr.repo_id
         || source_repo.id != source_id
@@ -88,25 +93,40 @@ pub(super) async fn run(
         ));
     }
 
-    for claims in [
-        extract_claims(headers, &state.jwt_secret),
-        extract_bearer_claims(headers, &state.jwt_secret),
-    ]
-    .into_iter()
-    .flatten()
-    {
-        ensure_token_may_write_branch(&state.db, &claims, &live_pr.head_branch).await?;
-        if let Some(token) = session_access_token(&state.db, &claims).await? {
-            if !has_scope(&token.scopes, "repo:write")
-                || token.repo_allowlist.as_deref().is_some_and(|stored| {
-                    let allow = parse_repo_allowlist(stored);
-                    !repo_in_allowlist(&base_owner, &base_name, &allow)
-                        || !repo_in_allowlist(&source_owner, &source_name, &allow)
-                })
-            {
-                return Err(AppError::forbidden(
-                    "access token must grant write scope to both PR repositories",
-                ));
+    if request.maintainer_edit {
+        crate::api::fork_pr_edit::require(state, &live_pr, &target_repo, &source_repo, user.id)
+            .await?;
+        crate::api::fork_pr_edit::check_credentials(
+            state,
+            headers,
+            user.id,
+            &live_pr.head_branch,
+            &[(&base_owner, &base_name), (&source_owner, &source_name)],
+        )
+        .await?;
+        super::super::repo_refs::check_draft_reference(state, source_id, &live_pr.head_branch)
+            .await?;
+    } else {
+        for claims in [
+            extract_claims(headers, &state.jwt_secret),
+            extract_bearer_claims(headers, &state.jwt_secret),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            ensure_token_may_write_branch(&state.db, &claims, &live_pr.head_branch).await?;
+            if let Some(token) = session_access_token(&state.db, &claims).await? {
+                if !has_scope(&token.scopes, "repo:write")
+                    || token.repo_allowlist.as_deref().is_some_and(|stored| {
+                        let allow = parse_repo_allowlist(stored);
+                        !repo_in_allowlist(&base_owner, &base_name, &allow)
+                            || !repo_in_allowlist(&source_owner, &source_name, &allow)
+                    })
+                {
+                    return Err(AppError::forbidden(
+                        "access token must grant write scope to both PR repositories",
+                    ));
+                }
             }
         }
     }
@@ -160,6 +180,7 @@ pub(super) async fn run(
                 "before": outcome.before,
                 "after": outcome.after,
                 "strategy": "rebase",
+                "maintainer_edit": request.maintainer_edit,
             }),
         )
         .await;
@@ -171,6 +192,7 @@ pub(super) async fn run(
             (true, false) => "updated",
         },
         "strategy": "rebase",
+        "maintainer_edit": request.maintainer_edit,
         "dry_run": dry_run,
         "head_branch": live_pr.head_branch,
         "head_sha_before": outcome.before,

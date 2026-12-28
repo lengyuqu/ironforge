@@ -255,6 +255,7 @@ mod legacy {
             segments.as_slice(),
             ["repos", _, _, "pulls", "compare"]
                 | ["repos", _, _, "pulls" | "releases", _, "pipelines"]
+                | ["repos", _, _, "branches", "protection", "inherited" | "effective"]
                 // Transferring an issue changes repository/number and must not
                 // be replayed from the source URL.
                 | ["repos", _, _, "issues", _, "transfer"]
