@@ -122,7 +122,7 @@ fn a_qualifier_another_type_owns_is_rejected() {
     // Silently treating `state:` as a word would answer a different question.
     let error = SearchFilters::parse("state:open", Kind::Repos).unwrap_err();
     assert!(error.0.contains("does not filter"), "{error}");
-    assert!(SearchFilters::parse("language:rust", Kind::Issues).is_err());
+    assert!(SearchFilters::parse("language:rust", Kind::Wiki).is_err());
     assert!(SearchFilters::parse("label:bug", Kind::Wiki).is_err());
 }
 
@@ -196,7 +196,14 @@ fn visibility_is_a_repository_filter() {
         parse("visibility:private", Kind::Repos).visibility,
         Some(Visibility::Private)
     );
-    assert!(SearchFilters::parse("visibility:public", Kind::Issues).is_err());
+    for kind in [Kind::Issues, Kind::Pulls] {
+        let filters = parse("visibility:public language:Rust", kind);
+        assert_eq!(filters.visibility, Some(Visibility::Public));
+        assert_eq!(filters.language.as_deref(), Some("rust"));
+        assert!(SearchFilters::parse("visibility:private visibility:public", kind).is_err());
+        assert!(SearchFilters::parse("language:rust language:go", kind).is_err());
+    }
+    assert!(SearchFilters::parse("visibility:public", Kind::Wiki).is_err());
 }
 
 #[test]

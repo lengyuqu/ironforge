@@ -2,3 +2,4 @@
 
 pub mod codeowners;
 pub mod service;
+pub mod team_requests;

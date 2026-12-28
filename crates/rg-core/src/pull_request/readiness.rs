@@ -421,13 +421,17 @@ fn protection_json(evaluation: &ProtectionEvaluation) -> Value {
         .iter()
         .filter(|gate| gate.result == GateResult::Warn)
         .count();
-    json!({
+    let mut value = json!({
         "protected": evaluation.rule.is_some(),
         "rule": evaluation.rule,
         "blocked": blockers > 0,
         "blockers": blockers,
         "warnings": warnings,
-    })
+    });
+    if !evaluation.organization_rules.is_empty() {
+        value["organization_rules"] = json!(evaluation.organization_rules);
+    }
+    value
 }
 
 /// The merge section of the answer plus the few facts the verdict needs from it.

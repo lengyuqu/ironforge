@@ -52,13 +52,26 @@ pub struct RequestReviewerRequest {
     pub username: String,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct RequestedReviewerResponse {
     pub id: i64,
     pub reviewer_id: i64,
     pub username: String,
     pub requested_by_id: i64,
     pub created_at: chrono::DateTime<chrono::Utc>,
+}
+
+#[derive(Deserialize)]
+pub struct RequestedReviewersQuery {
+    #[serde(default)]
+    include_teams: bool,
+}
+
+#[derive(Serialize, ToSchema)]
+#[serde(untagged)]
+pub enum ReviewerListEntry {
+    Person(RequestedReviewerResponse),
+    Team(super::team_reviewers::TeamReviewerResponse),
 }
 
 #[derive(Deserialize)]
@@ -119,7 +132,7 @@ fn is_unique_violation(error: &anyhow::Error) -> bool {
         })
 }
 
-async fn require_pr_manager(
+pub(super) async fn require_pr_manager(
     state: &AppState,
     headers: &axum::http::HeaderMap,
     owner: &str,
@@ -615,9 +628,10 @@ pub async fn get_review_timeline(
     headers: axum::http::HeaderMap,
     Query(query): Query<TimelineQuery>,
 ) -> impl IntoResponse {
-    if let Err(error) = require_read(&state, &headers, &owner, &repo).await {
-        return error.into_response();
-    }
+    let repo_model = match require_read(&state, &headers, &owner, &repo).await {
+        Ok(repo) => repo,
+        Err(error) => return error.into_response(),
+    };
     let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
         Ok(pr) => pr,
         Err(error) => return AppError::from(error).into_response(),
@@ -635,12 +649,38 @@ pub async fn get_review_timeline(
         Ok(events) => events,
         Err(error) => return AppError::from(error).into_response(),
     };
+    let can_read_review_teams = match repo_model.org_id {
+        Some(org_id)
+            if persisted_events.iter().any(|event| {
+                matches!(
+                    event.event_type.as_str(),
+                    "review_team_requested" | "review_team_removed"
+                )
+            }) =>
+        {
+            let actor = super::auth::extract_user_id(&headers, &state.jwt_secret);
+            match rg_core::org::can_read_org(&state.db, org_id, actor).await {
+                Ok(true) => Some(org_id),
+                Ok(false) => None,
+                Err(error) => return AppError::from(error).into_response(),
+            }
+        }
+        _ => None,
+    };
     let persisted_events = persisted_events
         .into_iter()
-        .map(|event| {
-            let metadata =
+        .filter_map(|event| {
+            let metadata: serde_json::Value =
                 serde_json::from_str(&event.metadata).unwrap_or_else(|_| serde_json::json!({}));
-            (event, metadata)
+            if matches!(
+                event.event_type.as_str(),
+                "review_team_requested" | "review_team_removed"
+            ) && !can_read_review_teams
+                .is_some_and(|id| metadata["organization_id"].as_i64() == Some(id))
+            {
+                return None;
+            }
+            Some((event, metadata))
         })
         .collect::<Vec<_>>();
     let reviews = match rg_db::ops::pr_review_ops::list_by_pr(&state.db, pr.id).await {
@@ -1306,17 +1346,20 @@ pub async fn delete_pr_comment(
         ("owner" = String, Path),
         ("name" = String, Path),
         ("number" = i64, Path),
+        ("include_teams" = Option<bool>, Query, description = "Include team requests visible to the caller"),
     ),
-    responses((status = 200, body = serde_json::Value))
+    responses((status = 200, body = Vec<ReviewerListEntry>))
 )]
 pub async fn list_requested_reviewers(
     State(state): State<AppState>,
     Path((owner, repo, number)): Path<(String, String, i64)>,
     headers: axum::http::HeaderMap,
+    Query(query): Query<RequestedReviewersQuery>,
 ) -> impl IntoResponse {
-    if let Err(error) = require_read(&state, &headers, &owner, &repo).await {
-        return error.into_response();
-    }
+    let repo_model = match require_read(&state, &headers, &owner, &repo).await {
+        Ok(repo) => repo,
+        Err(error) => return error.into_response(),
+    };
     let pr = match rg_core::pull_request::get_pr(&state.db, &owner, &repo, number).await {
         Ok(pr) => pr,
         Err(error) => return AppError::from(error).into_response(),
@@ -1334,13 +1377,26 @@ pub async fn list_requested_reviewers(
             Ok(None) => continue,
             Err(error) => return AppError::from(error).into_response(),
         };
-        response.push(RequestedReviewerResponse {
+        response.push(ReviewerListEntry::Person(RequestedReviewerResponse {
             id: request.id,
             reviewer_id: request.reviewer_id,
             username,
             requested_by_id: request.requested_by_id,
             created_at: request.created_at,
-        });
+        }));
+    }
+    if query.include_teams {
+        let actor = super::auth::extract_user_id(&headers, &state.jwt_secret);
+        match rg_core::review::team_requests::list(&state.db, &repo_model, &pr, actor).await {
+            Ok(teams) => {
+                response.extend(
+                    teams
+                        .into_iter()
+                        .map(|team| ReviewerListEntry::Team(team.into())),
+                );
+            }
+            Err(error) => return AppError::from(error).into_response(),
+        }
     }
     (StatusCode::OK, Json(response)).into_response()
 }

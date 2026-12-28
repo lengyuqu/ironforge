@@ -247,9 +247,8 @@ pub async fn rebase_branch(
     if let Some(refusal) = state_gate(pr).state_refusal() {
         return Err(refusal.into());
     }
-    let rules = rg_db::ops::protected_branch_ops::list_by_repo(db, request.source_repo_id)
-        .await
-        .map_err(CoreError::from)?;
+    let rules =
+        crate::branch_protection::organization::all_for_repo(db, request.source_repo_id).await?;
     let actor = Some(request.actor_id);
     use crate::branch_protection::service as protection;
     if let Some(reason) = protection::direct_commit_rejection(&rules, &pr.head_branch, actor) {

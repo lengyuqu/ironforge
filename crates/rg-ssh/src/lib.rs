@@ -521,7 +521,7 @@ impl Handler for SshHandler {
                     .await?
                     .ok_or_else(|| anyhow::anyhow!("repository not found"))?;
                 let protection_rules =
-                    rg_db::ops::protected_branch_ops::list_by_repo(db, repo.id).await?;
+                    rg_core::branch_protection::organization::all_for_repo(db, repo.id).await?;
                 let tag_protection_rules =
                     rg_db::ops::protected_tag_ops::list_by_repo(db, repo.id).await?;
                 Some((

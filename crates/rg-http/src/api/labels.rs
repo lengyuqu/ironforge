@@ -82,7 +82,12 @@ pub async fn list_labels(
 
     let repo = require_read(&state, &headers, &owner, &name).await?;
     let labels = label_ops::list_by_repo(&state.db, repo.id).await?;
-    let counts = if query.include_counts && !labels.is_empty() {
+    let counts = if query.include_counts
+        && !labels.is_empty()
+        && rg_core::repo::features::get(&state.db, repo.id)
+            .await?
+            .issues_enabled
+    {
         label_ops::issue_counts_by_label(&state.db, repo.id).await?
     } else {
         Default::default()

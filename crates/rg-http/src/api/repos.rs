@@ -148,6 +148,10 @@ pub struct RepoResponse {
     pub upstream: Option<ForkUpstream>,
     /// Repository settings accept a versioned homepage update.
     pub supports_repo_homepage: Option<bool>,
+    pub issues_enabled: Option<bool>,
+    pub wiki_enabled: Option<bool>,
+    /// Version for an update that changes Issues or Wiki.
+    pub feature_settings_version: Option<i64>,
     /// Issue creation and updates accept relationship changes atomically.
     pub supports_issue_relation_writes: Option<bool>,
     /// A create may carry an operation ID and a durable receipt.
@@ -156,6 +160,8 @@ pub struct RepoResponse {
     pub supports_recoverable_attachments: Option<bool>,
     /// Top-level pull-request reviews and general comments can own assets.
     pub supports_pr_review_attachments: Option<bool>,
+    /// Pull requests accept team review requests.
+    pub supports_pr_team_reviewers: Option<bool>,
     /// The authenticated actor for scoping a local recovery record.
     pub recovery_actor_id: Option<i64>,
     /// The release API accepts explicit latest selection and clearing.
@@ -608,7 +614,11 @@ pub async fn get_repo(
                 Ok(policy) => policy,
                 Err(error) => return AppError::from(error).into_response(),
             };
-            let mut response = repo_with_merge_policy(&repo, policy);
+            let features = match rg_core::repo::features::get(&state.db, repo.id).await {
+                Ok(features) => features,
+                Err(error) => return AppError::from(error).into_response(),
+            };
+            let mut response = repo_with_governance(&repo, policy, features);
             response["viewer_can_write"] =
                 serde_json::json!(can_write && grant.as_deref().is_none_or(|g| g.can_write));
             response["supports_org_fork"] = serde_json::json!(true);
@@ -622,6 +632,7 @@ pub async fn get_repo(
             response["supports_write_recovery"] = serde_json::json!(true);
             response["supports_recoverable_attachments"] = serde_json::json!(true);
             response["supports_pr_review_attachments"] = serde_json::json!(true);
+            response["supports_pr_team_reviewers"] = serde_json::json!(true);
             response["recovery_actor_id"] = serde_json::json!(actor);
             response["supports_issue_relation_writes"] = serde_json::json!(true);
             response["supports_release_latest"] = serde_json::json!(true);
@@ -657,13 +668,17 @@ fn repo_with_settings_version(repo: &rg_db::entities::repository::Model) -> serd
     value
 }
 
-fn repo_with_merge_policy(
+fn repo_with_governance(
     repo: &rg_db::entities::repository::Model,
     policy: rg_core::repo::merge_policy::MergePolicy,
+    features: rg_core::repo::features::Features,
 ) -> serde_json::Value {
     let mut value = repo_with_settings_version(repo);
     value["merge_policy"] = serde_json::json!(policy);
     value["supports_repo_merge_policy"] = serde_json::json!(true);
+    value["issues_enabled"] = serde_json::json!(features.issues_enabled);
+    value["wiki_enabled"] = serde_json::json!(features.wiki_enabled);
+    value["feature_settings_version"] = serde_json::json!(features.version);
     value
 }
 
@@ -689,6 +704,10 @@ pub struct UpdateRepoSettingsRequest {
     pub merge_policy: Option<rg_core::repo::merge_policy::MergePolicyPatch>,
     /// Required together with merge_policy, from the repository detail response.
     pub expected_merge_policy_version: Option<i64>,
+    pub issues_enabled: Option<bool>,
+    pub wiki_enabled: Option<bool>,
+    /// Required when changing Issues or Wiki. Obtain it from repository detail.
+    pub expected_feature_settings_version: Option<i64>,
 }
 
 /// Change the bare repository's symbolic HEAD with a compare-and-swap.
@@ -854,9 +873,11 @@ pub async fn update_repo_settings(
     Json(body): Json<UpdateRepoSettingsRequest>,
 ) -> impl IntoResponse {
     match update_repo_settings_inner(&state, &headers, &owner, &name, body).await {
-        Ok((repo, policy)) => {
-            (StatusCode::OK, Json(repo_with_merge_policy(&repo, policy))).into_response()
-        }
+        Ok((repo, policy, features)) => (
+            StatusCode::OK,
+            Json(repo_with_governance(&repo, policy, features)),
+        )
+            .into_response(),
         Err(err) => err.into_response(),
     }
 }
@@ -900,6 +921,7 @@ async fn update_repo_settings_inner(
     (
         rg_db::entities::repository::Model,
         rg_core::repo::merge_policy::MergePolicy,
+        rg_core::repo::features::Features,
     ),
     AppError,
 > {
@@ -909,6 +931,13 @@ async fn update_repo_settings_inner(
     if body.merge_policy.is_some() != body.expected_merge_policy_version.is_some() {
         return Err(AppError::bad_request(
             "merge_policy and expected_merge_policy_version must be provided together",
+        ));
+    }
+    if (body.issues_enabled.is_some() || body.wiki_enabled.is_some())
+        != body.expected_feature_settings_version.is_some()
+    {
+        return Err(AppError::bad_request(
+            "feature changes and expected_feature_settings_version must be provided together",
         ));
     }
     if let Some(Some(description)) = &body.description {
@@ -1014,6 +1043,21 @@ async fn update_repo_settings_inner(
     } else {
         rg_core::repo::merge_policy::get(&txn, current.id).await?
     };
+    let features = if let Some(version) = body.expected_feature_settings_version {
+        if !rg_core::repo::service::can_admin_repo(&txn, &current, Some(actor_id)).await? {
+            return Err(AppError::forbidden("repository admin access required"));
+        }
+        rg_core::repo::features::update_locked(
+            &txn,
+            current.id,
+            version,
+            body.issues_enabled,
+            body.wiki_enabled,
+        )
+        .await?
+    } else {
+        rg_core::repo::features::get(&txn, current.id).await?
+    };
     let old_branch = current.default_branch.clone();
     let new_branch = body
         .default_branch
@@ -1062,7 +1106,7 @@ async fn update_repo_settings_inner(
         return Err(AppError::from(error));
     }
     rg_core::repo::service::invalidate_perm_cache_repo(repo.id);
-    Ok((updated, policy))
+    Ok((updated, policy, features))
 }
 
 // ── Star/Watch/Delete handlers ───────────────────────────────────────────────

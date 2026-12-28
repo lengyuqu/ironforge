@@ -1219,6 +1219,10 @@ fn build_routes(
             get(api::pull_readiness::get_merge_readiness),
         )
         .route(
+            "/repos/{owner}/{name}/pulls/{number}/maintainer-edit",
+            patch(api::fork_pr_edit::update),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls/{number}/update-branch",
             post(api::pull_readiness::update_branch),
         )
@@ -1296,6 +1300,14 @@ fn build_routes(
         .route(
             "/repos/{owner}/{name}/pulls/{number}/reviewers/{username}",
             delete(api::reviews::remove_requested_reviewer),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/team-reviewers",
+            post(api::team_reviewers::request_team_reviewer),
+        )
+        .route(
+            "/repos/{owner}/{name}/pulls/{number}/team-reviewers/{organization}/{team}",
+            delete(api::team_reviewers::remove_team_reviewer),
         )
         // Wiki
         .route(
@@ -1768,6 +1780,24 @@ fn build_routes(
             "/repos/{owner}/{name}/branches/protection",
             get(api::branch_protection::list_protections)
                 .post(api::branch_protection::create_protection),
+        )
+        .route(
+            "/repos/{owner}/{name}/branches/protection/inherited",
+            get(api::org_branch_rules::inherited),
+        )
+        .route(
+            "/repos/{owner}/{name}/branches/protection/effective",
+            get(api::org_branch_rules::effective),
+        )
+        .route(
+            "/orgs/{name}/branches/protection",
+            get(api::org_branch_rules::list).post(api::org_branch_rules::create),
+        )
+        .route(
+            "/orgs/{name}/branches/protection/{id}",
+            get(api::org_branch_rules::get)
+                .patch(api::org_branch_rules::update)
+                .delete(api::org_branch_rules::delete),
         )
         .route(
             "/repos/{owner}/{name}/branches/protection/{id}",
@@ -2521,6 +2551,10 @@ fn build_routes(
     let api_v1 = api_v1.layer(axum::middleware::from_fn_with_state(
         state.clone(),
         idempotency::idempotency_middleware,
+    ));
+    let api_v1 = api_v1.layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        api::repo_features::guard,
     ));
     // Archived repositories are read-only: refuse REST writes before handlers
     // (including handlers that only require read permission, such as issue
@@ -3780,20 +3814,24 @@ async fn handle_git_receive_pack(
             );
         }
     };
-    let protection_rules =
-        match rg_db::ops::protected_branch_ops::list_by_repo(&state.db, repo_model.id).await {
-            Ok(rules) => rules,
-            Err(e) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    [(
-                        header::CONTENT_TYPE,
-                        "application/x-git-receive-pack-result",
-                    )],
-                    Body::from(format!("failed to load branch protections: {:#}", e)),
-                );
-            }
-        };
+    let protection_rules = match rg_core::branch_protection::organization::all_for_repo(
+        &state.db,
+        repo_model.id,
+    )
+    .await
+    {
+        Ok(rules) => rules,
+        Err(e) => {
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                [(
+                    header::CONTENT_TYPE,
+                    "application/x-git-receive-pack-result",
+                )],
+                Body::from(format!("failed to load branch protections: {:#}", e)),
+            );
+        }
+    };
     let tag_protection_rules =
         match rg_db::ops::protected_tag_ops::list_by_repo(&state.db, repo_model.id).await {
             Ok(rules) => rules,

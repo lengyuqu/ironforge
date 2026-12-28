@@ -106,7 +106,19 @@ pub async fn search(
     let project_ids = refinements::project_ids(db, filters.refinements.project, actor_id).await?;
     let mut merged: Vec<SearchResult> = Vec::new();
     let mut total = 0i64;
+    // In the legacy "all" search visibility has always selected repository
+    // rows only. Issue/PR scopes, including their union, opt into item facets.
+    let legacy_items = (kinds.contains(&Kind::Repos) && filters.visibility.is_some()).then(|| {
+        let mut items = filters.clone();
+        items.visibility = None;
+        items
+    });
     for kind in kinds {
+        let filters = if kind.has_state() {
+            legacy_items.as_ref().unwrap_or(filters)
+        } else {
+            filters
+        };
         let TypeRows { rows, total: count } =
             search_one(db, *kind, filters, &readers, &project_ids, want).await?;
         total += count;
@@ -411,6 +423,35 @@ async fn count_rows(db: &DatabaseConnection, sql: String, params: Vec<Value>) ->
         .unwrap_or(0))
 }
 
+// Count and page the same rows. EXISTS keeps a repository with several
+// indexed files in the requested language from duplicating matching items.
+fn push_repository_facets(
+    where_: &mut Where,
+    filters: &SearchFilters,
+    backend: sea_orm::DatabaseBackend,
+) {
+    if let Some(visibility) = filters.visibility {
+        match visibility {
+            Visibility::Public => where_.push("NOT r.is_private"),
+            Visibility::Private => where_.push("r.is_private"),
+        }
+    }
+    if let Some(language) = &filters.language {
+        // MySQL's default collation also folds accents and can ignore trailing
+        // spaces. Compare the lowercased bytes to keep indexed labels distinct.
+        let comparison = match backend {
+            sea_orm::DatabaseBackend::MySql => {
+                "CAST(LOWER(cf.language) AS BINARY) = CAST(LOWER(?) AS BINARY)"
+            }
+            _ => "LOWER(cf.language) = LOWER(?)",
+        };
+        where_.bind(
+            format!("EXISTS (SELECT 1 FROM code_fts cf WHERE cf.repo_id = r.id AND {comparison})"),
+            Value::from(language.clone()),
+        );
+    }
+}
+
 async fn search_repos(
     db: &DatabaseConnection,
     filters: &SearchFilters,
@@ -433,18 +474,10 @@ async fn search_repos(
     if let Some(range) = &filters.refinements.topics {
         refinements::topic_count(&mut where_, backend, range);
     }
-    if let Some(visibility) = filters.visibility {
-        match visibility {
-            Visibility::Public => where_.push("NOT r.is_private"),
-            Visibility::Private => where_.push("r.is_private"),
-        }
-    }
+    push_repository_facets(&mut where_, filters, backend);
     if let Some(stars) = &filters.stars {
         where_.bind("r.stars_count >= ?", Value::from(stars.min));
         where_.bind("r.stars_count <= ?", Value::from(stars.max));
-    }
-    if let Some(language) = &filters.language {
-        where_.bind("EXISTS (SELECT 1 FROM code_fts cf WHERE cf.repo_id = r.id AND LOWER(cf.language) = LOWER(?))", Value::from(language.clone()));
     }
     if let Some(topic) = &filters.topic {
         // Topics use a JSON string array today; older rows may be comma-separated.
@@ -714,8 +747,10 @@ async fn search_issues(
         "i.created_at",
         "i.updated_at",
     );
+    push_repository_facets(&mut where_, filters, backend);
     refinements::items(&mut where_, backend, filters, Kind::Issues, project_ids);
     push_state_issue(&mut where_, filters);
+    where_.push("NOT EXISTS (SELECT 1 FROM repository_features rf WHERE rf.repo_id = i.repo_id AND rf.issues_enabled = FALSE)");
     push_label_issue(&mut where_, filters);
     push_milestone(&mut where_, filters, "i.milestone_id", "i.repo_id");
     if let Some(user) = &filters.mentions {
@@ -922,6 +957,7 @@ async fn search_pulls(
         "p.created_at",
         "p.updated_at",
     );
+    push_repository_facets(&mut where_, filters, backend);
     refinements::items(&mut where_, backend, filters, Kind::Pulls, project_ids);
     push_state_pull(&mut where_, filters);
     push_label_pull(&mut where_, filters);
@@ -1146,6 +1182,7 @@ async fn search_wiki(
         "w.updated_at",
     );
     push_author(&mut where_, filters, "w.author_id");
+    where_.push("NOT EXISTS (SELECT 1 FROM repository_features rf WHERE rf.repo_id = w.repo_id AND rf.wiki_enabled = FALSE)");
     let (visibility_clause, visibility_params) = visibility_clause(readers);
     where_.push(visibility_clause);
     where_.params.extend(visibility_params);

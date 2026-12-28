@@ -33,9 +33,8 @@ use serde_json::{json, Value};
 
 use rg_db::entities::protected_branch::Model as ProtectedBranch;
 use rg_db::entities::pull_request::{self, Model as PullRequest};
-use rg_db::ops::{pipeline_ops, pr_review_ops, protected_branch_ops};
+use rg_db::ops::{pipeline_ops, pr_review_ops};
 
-use crate::branch_protection::service::rule_matches_ref;
 use crate::error::{CoreContext, CoreError, CoreResult};
 
 /// The outcome of one gate.
@@ -199,6 +198,8 @@ pub struct RuleRef {
     pub id: i64,
     /// The rule's branch pattern as stored (`main`, `release/*`).
     pub pattern: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub org_id: Option<i64>,
 }
 
 /// One required check and where it stands on the pull request's head commit.
@@ -243,6 +244,7 @@ pub struct ProtectionEvaluation {
     /// `None`: no rule covers the target branch. Gates that do not depend on a
     /// rule — the head-drift check — can still be present and fail.
     pub rule: Option<RuleRef>,
+    pub organization_rules: Vec<RuleRef>,
     pub gates: Vec<Gate>,
     pub required_checks: RequiredChecks,
     /// The first failing gate's refusal text, in the order and wording the merge
@@ -255,6 +257,7 @@ impl ProtectionEvaluation {
     fn empty() -> Self {
         Self {
             rule: None,
+            organization_rules: Vec::new(),
             gates: Vec::new(),
             required_checks: RequiredChecks::none(),
             refusal: None,
@@ -288,12 +291,9 @@ async fn protection_for_target(
     repo_id: i64,
     target_branch: &str,
 ) -> CoreResult<Option<ProtectedBranch>> {
-    // As with push protection, the first matching rule (including wildcards) wins.
-    let rules = protected_branch_ops::list_by_repo(db, repo_id).await?;
-    let refname = format!("refs/heads/{target_branch}");
-    Ok(rules
-        .into_iter()
-        .find(|rule| rule_matches_ref(rule, &refname)))
+    Ok(super::organization::Rules::load(db, repo_id)
+        .await?
+        .merge(repo_id, target_branch))
 }
 
 async fn approval_gate(
@@ -395,13 +395,38 @@ pub async fn evaluate_protection(
         return Ok(eval);
     }
 
-    let Some(protection) = protection_for_target(db, repo_id, target_branch).await? else {
+    let policies = super::organization::Rules::load(db, repo_id).await?;
+    let Some(protection) = policies.merge(repo_id, target_branch) else {
         return Ok(eval);
     };
-
+    let reference = format!("refs/heads/{target_branch}");
+    eval.organization_rules = policies
+        .inherited
+        .iter()
+        .filter(|rule| {
+            super::service::rule_matches_ref(
+                &super::organization::for_repo(rule, repo_id),
+                &reference,
+            )
+        })
+        .map(|rule| RuleRef {
+            id: rule.id,
+            pattern: rule.branch_name.clone(),
+            org_id: Some(rule.org_id),
+        })
+        .collect();
+    let has_repo_rule = policies
+        .repository
+        .iter()
+        .any(|rule| super::service::rule_matches_ref(rule, &reference));
     eval.rule = Some(RuleRef {
         id: protection.id,
         pattern: protection.branch_name.clone(),
+        org_id: if has_repo_rule {
+            None
+        } else {
+            eval.organization_rules.first().and_then(|rule| rule.org_id)
+        },
     });
 
     // ── signed commits ─────────────────────────────────────────────────

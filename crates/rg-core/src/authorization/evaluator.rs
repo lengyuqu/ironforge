@@ -23,10 +23,7 @@
 //! collaboration member may hold only `read`.
 
 use rg_db::entities::repository::Model as Repository;
-use rg_db::ops::{
-    ci_environment_ops, pipeline_ops, pr_reviewer_request_ops, protected_branch_ops,
-    pull_request_ops,
-};
+use rg_db::ops::{ci_environment_ops, pipeline_ops, pr_reviewer_request_ops, pull_request_ops};
 use sea_orm::DatabaseConnection;
 
 use super::action::Action;
@@ -165,24 +162,36 @@ pub async fn evaluate(
                     "subject of a push authorization must be a full ref",
                 ));
             }
-            let rules = protected_branch_ops::list_by_repo(db, repo.id)
-                .await
-                .map_err(CoreError::internal)?;
-            let rule = rules
+            let rules = crate::branch_protection::organization::Rules::load(db, repo.id).await?;
+            let matching = rules.all(repo.id);
+            let matching: Vec<_> = matching
                 .iter()
-                .find(|rule| crate::branch_protection::service::rule_matches_ref(rule, &subject))
-                .ok_or_else(|| {
-                    CoreError::invalid_input("no protected branch rule covers this ref")
-                })?;
-            // `allowed_push_user_ids` is the only bypass the push path has; it
-            // deliberately does not grant merge approvals (see
-            // `entities/protected_branch.rs`), and this rule keeps it that way.
+                .filter(|rule| crate::branch_protection::service::rule_matches_ref(rule, &subject))
+                .collect();
+            let first = matching.first().ok_or_else(|| {
+                CoreError::invalid_input("no protected branch rule covers this ref")
+            })?;
+            // Preserve the old approval-set representation for repository-only
+            // rules. Where an organization rule applies, every restriction
+            // contributes its exemptions.
+            let inherited = rules.inherited.iter().any(|rule| {
+                let rule = crate::branch_protection::organization::for_repo(rule, repo.id);
+                crate::branch_protection::service::rule_matches_ref(&rule, &subject)
+            });
+            let explicit = if inherited {
+                crate::branch_protection::organization::push_exemptions(matching.iter().copied())
+                    .unwrap_or_default()
+                    .into_iter()
+                    .collect()
+            } else {
+                environment_approvers(first.allowed_push_user_ids.as_deref())
+            };
             Ok(build(
                 repo,
                 action,
                 &subject,
                 RuleParts {
-                    explicit: environment_approvers(rule.allowed_push_user_ids.as_deref()),
+                    explicit,
                     admins: false,
                     writers: false,
                     collaborators: false,
@@ -287,13 +296,9 @@ async fn merge_required_approvals(
     repo_id: i64,
     branch: &str,
 ) -> CoreResult<u32> {
-    let refname = format!("refs/heads/{branch}");
-    let rules = protected_branch_ops::list_by_repo(db, repo_id)
-        .await
-        .map_err(CoreError::internal)?;
+    let rules = crate::branch_protection::organization::Rules::load(db, repo_id).await?;
     let required = rules
-        .iter()
-        .find(|rule| crate::branch_protection::service::rule_matches_ref(rule, &refname))
+        .merge(repo_id, branch)
         .and_then(|rule| rule.required_approvals)
         .unwrap_or(1);
     Ok(required_or_one(required))

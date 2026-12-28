@@ -82,6 +82,7 @@ pub(crate) async fn insert_open_issue(
     labels_json: Option<String>,
     milestone_id: Option<i64>,
 ) -> CoreResult<(Issue, serde_json::Value)> {
+    crate::repo::features::require(txn, repo_id, crate::repo::features::Feature::Issues).await?;
     let number = issue_ops::next_number(txn, repo_id).await?;
 
     let model = issue::ActiveModel {
@@ -561,7 +562,9 @@ async fn resolve_repo(
     owner: &str,
     repo_name: &str,
 ) -> CoreResult<rg_db::entities::repository::Model> {
-    crate::repo::service::find_repo_by_owner_name(db, owner, repo_name)
+    let repo = crate::repo::service::find_repo_by_owner_name(db, owner, repo_name)
         .await?
-        .ok_or_else(|| CoreError::not_found("repository not found"))
+        .ok_or_else(|| CoreError::not_found("repository not found"))?;
+    crate::repo::features::require(db, repo.id, crate::repo::features::Feature::Issues).await?;
+    Ok(repo)
 }

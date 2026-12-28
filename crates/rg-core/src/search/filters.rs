@@ -652,7 +652,7 @@ impl SearchFilters {
             "head" if kind == Kind::Pulls => {
                 set_once(&mut self.head, value.to_string(), "head")?;
             }
-            "visibility" if kind == Kind::Repos => {
+            "visibility" if kind == Kind::Repos || kind.has_state() => {
                 let parsed = Visibility::parse(value)?;
                 set_once(&mut self.visibility, parsed, "visibility")?;
             }
@@ -672,7 +672,14 @@ impl SearchFilters {
             "merged" | "merged-at" if kind == Kind::Pulls => {
                 set_once(&mut self.merged, DateRange::parse(value)?, "merged")?;
             }
-            "language" if matches!(kind, Kind::Code | Kind::Repos) => {
+            "language" if matches!(kind, Kind::Code | Kind::Repos) || kind.has_state() => {
+                if kind.has_state()
+                    && (value.len() > 255
+                        || value.chars().any(char::is_control)
+                        || value.trim().is_empty())
+                {
+                    return Err(invalid("language requires a value of 1-255 bytes"));
+                }
                 set_once(&mut self.language, value.to_ascii_lowercase(), "language")?;
             }
             "topic" if kind == Kind::Repos => {
@@ -859,9 +866,9 @@ fn known_elsewhere(key: &str, kind: Kind) -> bool {
             "state" | "is" => !kind.has_state(),
             "label" => !kind.has_labels(),
             "draft" | "base" | "head" | "merged" | "merged-at" => kind != Kind::Pulls,
-            "visibility" => kind != Kind::Repos,
+            "visibility" => kind != Kind::Repos && !kind.has_state(),
             "archived" => kind != Kind::Repos && !kind.has_state(),
-            "language" => !matches!(kind, Kind::Code | Kind::Repos),
+            "language" => !matches!(kind, Kind::Code | Kind::Repos) && !kind.has_state(),
             "filename" => kind != Kind::Code,
             "stars" => kind != Kind::Repos,
             "topic" => kind != Kind::Repos,

@@ -220,6 +220,8 @@ mod legacy {
                 | ["pulls", _, "reviews"]
                 | ["pulls", _, "reviewers"]
                 | ["pulls", _, "reviewers", _]
+                | ["pulls", _, "team-reviewers"]
+                | ["pulls", _, "team-reviewers", _, _]
                 | ["contents", _, ..]
                 | ["commits"]
                 // Added with the cherry-pick / revert routes: their handlers
@@ -253,6 +255,7 @@ mod legacy {
             segments.as_slice(),
             ["repos", _, _, "pulls", "compare"]
                 | ["repos", _, _, "pulls" | "releases", _, "pipelines"]
+                | ["repos", _, _, "branches", "protection", "inherited" | "effective"]
                 // Transferring an issue changes repository/number and must not
                 // be replayed from the source URL.
                 | ["repos", _, _, "issues", _, "transfer"]

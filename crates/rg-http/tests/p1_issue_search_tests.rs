@@ -1165,3 +1165,91 @@ async fn search_requests_without_text_or_with_only_filters_work_across_backends(
         assert!(applied.contains(&key), "{key} missing: {applied:?}");
     }
 }
+
+#[tokio::test]
+async fn repository_facets_restrict_item_counts_before_mixed_pagination() {
+    use sea_orm::{ConnectionTrait, Statement};
+    let (base, db) = spawn_test_app_on_env_db().await;
+    let owner = suffix("facets");
+    let (token, owner_id) = register_full(&base, &owner, &format!("{owner}@example.com")).await;
+    for (repo, private, languages) in [
+        ("visible", false, &["Rust", "Rust"][..]),
+        ("other", false, &["Go", "Rúst"][..]),
+        ("unknown", false, &[][..]),
+        ("secret", true, &["Rust"][..]),
+    ] {
+        let id = create_org_repo(&base, &token, &owner, repo, None, private).await;
+        post_issue(&base, &token, &owner, repo, json!({"title":"issue"})).await;
+        insert_pr(&db, id, 1, "pull", None, owner_id, None, None).await;
+        let backend = db.get_database_backend();
+        let sql=rg_db::prepare_sql(backend,"INSERT INTO code_fts (repo_id,file_path,file_name,content,language) VALUES (?, ?, ?, ?, ?)");
+        for (idx, language) in languages.iter().enumerate() {
+            let file = format!("source{idx}");
+            db.execute_raw(Statement::from_sql_and_values(
+                backend,
+                &sql,
+                [
+                    id.into(),
+                    file.clone().into(),
+                    file.into(),
+                    "example".into(),
+                    (*language).into(),
+                ],
+            ))
+            .await
+            .unwrap();
+        }
+    }
+    for kind in ["issues", "prs"] {
+        let query = format!("owner={owner}&type={kind}&language=rUsT&visibility=private");
+        let hidden = search(&base, None, &query).await;
+        assert_eq!(hidden["total"], 0, "{hidden}");
+        let found = search(&base, Some(&token), &query).await;
+        assert_eq!(found["total"], 1, "{found}");
+        assert_eq!(found["results"][0]["repo_name"], "secret");
+        for key in ["visibility", "repo_language"] {
+            assert!(found["applied_filters"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == key));
+        }
+    }
+    // Legacy combined search filters repository rows only. The owner can
+    // still read their private issue, while anonymous readers cannot.
+    let legacy = format!("owner={owner}&type=all&visibility=public");
+    for (actor, expected) in [(Some(token.as_str()), true), (None, false)] {
+        let page = search(&base, actor, &legacy).await;
+        let rows = page["results"].as_array().unwrap();
+        assert_eq!(
+            rows.iter()
+                .any(|row| row["repo_name"] == "secret" && row["result_type"] == "issue"),
+            expected
+        );
+        assert!(!rows
+            .iter()
+            .any(|row| row["repo_name"] == "secret" && row["result_type"] == "repo"));
+    }
+    let mut types = std::collections::HashSet::new();
+    for page in [1, 2] {
+        let query=format!("owner={owner}&type=issues&include_prs=true&q=language:rust%20visibility:public&per_page=1&page={page}");
+        let both = search(&base, Some(&token), &query).await;
+        assert_eq!(both["total"], 2, "{both}");
+        let rows = both["results"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["repo_name"], "visible");
+        assert!(types.insert(rows[0]["result_type"].as_str().unwrap().to_string()));
+    }
+    for query in [
+        "type=issues&visibility=internal",
+        "type=prs&language=rust&q=language:go",
+        "type=issues&language=",
+    ] {
+        let response = Client::new()
+            .get(format!("{base}/api/v1/search?{query}"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{query}");
+    }
+}

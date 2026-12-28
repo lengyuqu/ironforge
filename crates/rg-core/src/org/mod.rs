@@ -267,8 +267,8 @@ pub async fn is_org_member(db: &DatabaseConnection, org_id: i64, user_id: i64) -
 /// Membership with the agent owner cap applied: an agent counts as a member
 /// only if its owner is one too (and the owner is an active person). A person
 /// is a member exactly when the row exists.
-pub async fn is_effective_org_member(
-    db: &DatabaseConnection,
+pub async fn is_effective_org_member<C: sea_orm::ConnectionTrait>(
+    db: &C,
     org_id: i64,
     user_id: i64,
 ) -> CoreResult<bool> {
@@ -343,8 +343,8 @@ pub async fn can_admin_org<C: sea_orm::ConnectionTrait>(
 /// Public organizations are readable by anyone (including anonymous callers);
 /// private organizations are visible only to members. `actor_id` is `None`
 /// for unauthenticated requests.
-pub async fn can_read_org(
-    db: &DatabaseConnection,
+pub async fn can_read_org<C: sea_orm::ConnectionTrait>(
+    db: &C,
     org_id: i64,
     actor_id: Option<i64>,
 ) -> CoreResult<bool> {
