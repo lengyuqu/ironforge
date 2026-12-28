@@ -108,6 +108,7 @@ pub mod skills;
 pub mod ssh_keys;
 pub mod sso;
 pub mod tag_protection;
+pub mod team_reviewers;
 pub mod time_tracking;
 pub mod users;
 pub mod validation;
