@@ -166,6 +166,7 @@ pub mod m20261227_510001_project_presentation;
 pub mod m20261227_520001_issue_artifacts;
 pub mod m20261228_610001_issue_artifact_lifecycle;
 mod m20261228_730001_repository_governance;
+mod m20261228_730002_fork_pr_edit_grants;
 
 use sea_orm_migration::prelude::*;
 
@@ -325,6 +326,7 @@ impl MigratorTrait for Migrator {
             Box::new(m20261227_520001_issue_artifacts::Migration),
             Box::new(m20261228_610001_issue_artifact_lifecycle::Migration),
             Box::new(m20261228_730001_repository_governance::Migration),
+            Box::new(m20261228_730002_fork_pr_edit_grants::Migration),
         ]
     }
 }

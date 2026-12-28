@@ -287,6 +287,7 @@ pub async fn archived_repo_guard(
     let allowed = matches!(
         (method.as_str(), rest),
         ("DELETE", [])
+            | ("PATCH", ["pulls", _, "maintainer-edit"])
             | (
                 "POST",
                 ["fork"] | ["archive"] | ["unarchive"] | ["rename"] | ["transfer"],

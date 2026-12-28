@@ -1219,6 +1219,10 @@ fn build_routes(
             get(api::pull_readiness::get_merge_readiness),
         )
         .route(
+            "/repos/{owner}/{name}/pulls/{number}/maintainer-edit",
+            patch(api::fork_pr_edit::update),
+        )
+        .route(
             "/repos/{owner}/{name}/pulls/{number}/update-branch",
             post(api::pull_readiness::update_branch),
         )

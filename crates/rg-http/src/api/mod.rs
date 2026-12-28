@@ -56,6 +56,7 @@ pub mod dashboard;
 pub mod deploy_keys;
 pub mod device;
 pub mod drafts;
+pub mod fork_pr_edit;
 pub mod gitea_compat;
 pub mod imports;
 pub mod issue_artifacts;

@@ -248,6 +248,7 @@ pub struct PaginatedRepoResponse {
         crate::api::pulls::merge_pr,
         crate::api::pull_readiness::get_merge_readiness,
         crate::api::pull_readiness::update_branch,
+        crate::api::fork_pr_edit::update,
         crate::api::pulls::enable_auto_merge,
         crate::api::pulls::disable_auto_merge,
         crate::api::pulls::list_merge_queue,

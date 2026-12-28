@@ -56,6 +56,7 @@ pub mod collab_task_usage;
 pub mod collab_work_package;
 pub mod commit_status;
 pub mod deploy_key;
+pub mod fork_pr_edit_grant;
 pub mod idempotency_key;
 pub mod import_task;
 pub mod issue;
