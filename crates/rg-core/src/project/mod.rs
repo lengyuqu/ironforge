@@ -10,6 +10,7 @@ pub mod drafts;
 mod filters;
 pub mod lifecycle;
 pub mod planning;
+pub mod query;
 pub mod service;
 
 use serde::{Deserialize, Serialize};
@@ -134,6 +135,7 @@ pub struct ItemFilter {
     pub archived: Option<bool>,
     /// Count matches even when only legacy basic predicates were supplied.
     pub matching_counts: bool,
+    pub query: Option<query::ItemQuery>,
 }
 
 /// One page of visible items plus the visible totals.

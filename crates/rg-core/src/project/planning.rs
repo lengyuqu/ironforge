@@ -1,5 +1,9 @@
 //! Planning definitions and values, serialized with other project writes.
 
+mod number;
+
+pub use number::PlanningNumber;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{NaiveDate, Utc};
@@ -27,6 +31,7 @@ pub enum FieldKind {
     Text,
     SingleSelect,
     Date,
+    Number,
 }
 
 impl FieldKind {
@@ -35,6 +40,7 @@ impl FieldKind {
             Self::Text => "text",
             Self::SingleSelect => "single_select",
             Self::Date => "date",
+            Self::Number => "number",
         }
     }
 }
@@ -85,7 +91,7 @@ fn date(raw: &str) -> ProjectResult<NaiveDate> {
         .ok_or_else(|| invalid("use a calendar date in YYYY-MM-DD format"))
 }
 
-fn field_key(key: &str) -> ProjectResult<()> {
+pub(super) fn field_key(key: &str) -> ProjectResult<()> {
     const BUILT_INS: &[&str] = &[
         "id",
         "project_id",
@@ -487,8 +493,14 @@ pub(super) async fn apply_values(
             .await?
             .ok_or_else(|| missing("project field not found"))?;
         match value {
-            Some(value) => {
+            Some(mut value) => {
                 match definition.kind.as_str() {
+                    "number" => {
+                        value = value
+                            .parse::<PlanningNumber>()
+                            .map_err(invalid)?
+                            .to_string();
+                    }
                     "text" if value.chars().count() <= 2_000 => {}
                     "date" => {
                         date(&value)?;
