@@ -85,6 +85,11 @@ pub struct Refinements {
     pub forks: Option<StarRange>,
     pub topics: Option<StarRange>,
     pub size: Option<StarRange>,
+    pub hash: Option<String>,
+    pub tree: Option<String>,
+    pub author_name: Option<String>,
+    pub committer_name: Option<String>,
+    pub committer_email: Option<String>,
     pub author_email: Option<String>,
     pub committer: Option<String>,
     pub author_date: Option<Days>,
@@ -177,23 +182,32 @@ impl Refinements {
                 set_once(&mut self.topics, StarRange::parse_named(value, &key)?, &key)?
             }
             "size" if repo => set_once(&mut self.size, StarRange::parse_named(value, &key)?, &key)?,
+            "author-name" if commit => set_once(&mut self.author_name, string()?, &key)?,
+            "committer-name" if commit => set_once(&mut self.committer_name, string()?, &key)?,
+            "committer-email" if commit => set_once(&mut self.committer_email, string()?, &key)?,
             "author-email" if commit => set_once(&mut self.author_email, string()?, &key)?,
             "committer" if commit => set_once(&mut self.committer, string()?, &key)?,
             "author-date" if commit => set_once(&mut self.author_date, Days::parse(value)?, &key)?,
             "committer-date" if commit => {
                 set_once(&mut self.committer_date, Days::parse(value)?, &key)?
             }
-            "parent" if commit => {
+            "hash" | "tree" | "parent" if commit => {
                 let sha = value.to_ascii_lowercase();
                 if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|c| c.is_ascii_hexdigit()) {
-                    return Err(invalid("parent requires a full commit SHA"));
+                    return Err(invalid(format!("{key} requires a full SHA")));
                 }
-                set_once(&mut self.parent, sha, &key)?;
+                let target = match key.as_str() {
+                    "hash" => &mut self.hash,
+                    "tree" => &mut self.tree,
+                    _ => &mut self.parent,
+                };
+                set_once(target, sha, &key)?;
             }
             "merge" if commit => set_once(&mut self.merge, parse_bool(value, &key)?, &key)?,
             "project" | "no-project" | "locked" | "commenter" | "comments" | "closed" | "match"
             | "team-mentions" | "team-mention" | "interactions" | "reactions" | "license"
             | "forks" | "topics" | "size" | "author-email" | "committer" | "author-date"
+            | "hash" | "tree" | "author-name" | "committer-name" | "committer-email"
             | "committer-date" | "parent" | "merge" => {
                 return Err(invalid(format!(
                     "{key} does not filter {} search",
@@ -227,6 +241,11 @@ impl Refinements {
             ("forks", self.forks.is_some()),
             ("topics", self.topics.is_some()),
             ("size", self.size.is_some()),
+            ("hash", self.hash.is_some()),
+            ("tree", self.tree.is_some()),
+            ("author_name", self.author_name.is_some()),
+            ("committer_name", self.committer_name.is_some()),
+            ("committer_email", self.committer_email.is_some()),
             ("author_email", self.author_email.is_some()),
             ("committer", self.committer.is_some()),
             ("author_date", self.author_date.is_some()),

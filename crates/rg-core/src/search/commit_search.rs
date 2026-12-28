@@ -151,6 +151,22 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
             .unwrap_or_default();
         let extra = &query.refinements;
         if extra
+            .hash
+            .as_ref()
+            .is_some_and(|hash| hash != &id.to_string())
+            || !exact_name(&author_name, extra.author_name.as_deref())
+        {
+            continue;
+        }
+        if let Some(tree) = &extra.tree {
+            let Some(actual) = read_history_value(commit.tree_id(), guarded)? else {
+                continue;
+            };
+            if &actual.to_string() != tree {
+                continue;
+            }
+        }
+        if extra
             .author_email
             .as_ref()
             .is_some_and(|email| !author_email.eq_ignore_ascii_case(email))
@@ -170,6 +186,16 @@ pub fn search_commits(repo_path: &Path, query: &CommitQuery) -> CoreResult<Commi
         let committer_time = committer.and_then(|s| parse_time(s.time));
         if guarded && committer_time.is_none() {
             return Err(incomplete_history());
+        }
+        if !exact_name(
+            committer_name.as_deref().unwrap_or_default(),
+            extra.committer_name.as_deref(),
+        ) || extra.committer_email.as_deref().is_some_and(|email| {
+            !committer_email
+                .as_deref()
+                .is_some_and(|actual| actual.eq_ignore_ascii_case(email))
+        }) {
+            continue;
         }
         if let Some(wanted) = &extra.committer {
             let wanted = wanted.to_lowercase();
@@ -311,6 +337,10 @@ pub fn resolve_ref(repo_path: &Path, git_ref: &str) -> CoreResult<String> {
         .map_err(|error| CoreError::not_found(format!("unknown ref '{git_ref}': {error}")))
 }
 
+fn exact_name(actual: &str, expected: Option<&str>) -> bool {
+    expected.is_none_or(|name| actual.to_lowercase() == name.to_lowercase())
+}
+
 fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
     DateTime::from_timestamp(raw.split_whitespace().next()?.parse().ok()?, 0)
 }
@@ -318,6 +348,106 @@ fn parse_time(raw: &str) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exact_commit_filters_select_before_counting_and_paging() {
+        use crate::search::filters::{Kind, SearchFilters};
+        let dir = tempfile::tempdir().unwrap();
+        let repo = gix::init_bare(dir.path()).unwrap();
+        let tree = repo
+            .write_object(gix::objs::Tree::empty())
+            .unwrap()
+            .detach();
+        let author = gix::actor::SignatureRef {
+            name: "Jane Doe".into(),
+            email: "author@example.invalid".into(),
+            time: "1700000000 +0000",
+        };
+        let committer = gix::actor::SignatureRef {
+            name: "Ann Lee".into(),
+            email: "committer@example.invalid".into(),
+            time: "1700000001 +0000",
+        };
+        let first = repo
+            .new_commit_as(
+                committer,
+                author,
+                "first",
+                tree,
+                Vec::<gix::hash::ObjectId>::new(),
+            )
+            .unwrap()
+            .id()
+            .detach();
+        let tip = repo
+            .new_commit_as(author, committer, "second", tree, [first])
+            .unwrap()
+            .id()
+            .detach();
+        let run = |refinements| {
+            search_commits(
+                dir.path(),
+                &CommitQuery {
+                    git_ref: tip.to_string(),
+                    path: None,
+                    text: String::new(),
+                    author: None,
+                    created: None,
+                    refinements,
+                    sort: None,
+                    order: Order::Desc,
+                    limit: 1,
+                    offset: 0,
+                    max_examined: Some(MAX_WALK),
+                },
+            )
+            .unwrap()
+        };
+        let filters = SearchFilters::parse(
+            &format!("tree:{}", tree.to_string().to_uppercase()),
+            Kind::Commits,
+        )
+        .unwrap();
+        assert_eq!(run(filters.refinements.clone()).total, 2);
+        let mut extra = filters.refinements;
+        for (name, value) in [
+            ("hash", first.to_string().as_str()),
+            ("author-name", "JANE DOE"),
+            ("committer_name", "Ann Lee"),
+            ("committer-email", "COMMITTER@example.invalid"),
+        ] {
+            assert!(extra.apply(Kind::Commits, name, value).unwrap());
+        }
+        assert_eq!(extra.applied().len(), 5);
+        let page = run(extra.clone());
+        assert_eq!(page.total, 1);
+        assert_eq!(page.commits[0].sha, first.to_string());
+        for (key, bad) in [
+            ("hash", tip.to_string()),
+            ("tree", first.to_string()),
+            ("author_name", "Jane".into()),
+            ("committer_name", "Ann".into()),
+            ("committer_email", "example.invalid".into()),
+        ] {
+            let mut unmatched = extra.clone();
+            match key {
+                "hash" => unmatched.hash = Some(bad),
+                "tree" => unmatched.tree = Some(bad),
+                "author_name" => unmatched.author_name = Some(bad),
+                "committer_name" => unmatched.committer_name = Some(bad),
+                _ => unmatched.committer_email = Some(bad),
+            }
+            assert_eq!(run(unmatched).total, 0, "{key}");
+        }
+        for invalid in [
+            "tree:abc",
+            "hash:main",
+            "hash:012345678901234567890123456789012345678g",
+        ] {
+            assert!(SearchFilters::parse(invalid, Kind::Commits).is_err());
+        }
+        assert!(SearchFilters::parse("author-name:Ann", Kind::Issues).is_err());
+    }
 
     #[test]
     fn guarded_search_fails_if_a_git_parent_is_unreadable() {
