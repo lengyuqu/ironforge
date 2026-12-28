@@ -318,8 +318,8 @@ fn openapi_documents_artifact_lifecycle_contracts() {
         .unwrap();
     let entry = spec.pointer(reference).unwrap();
     assert_eq!(
-        entry["properties"]["data"]["items"]["$ref"],
-        "#/components/schemas/ArtifactHistoryEntry"
+        entry["properties"]["data"]["items"],
+        schemas["ArtifactHistoryEntry"]
     );
     assert_eq!(
         schemas["ArtifactHistoryEntry"]["properties"]["version"]["type"],
