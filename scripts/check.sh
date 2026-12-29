@@ -11,11 +11,16 @@ usage() {
     echo "default: rg-http and rg-core tests, --quick: static checks, --full: workspace tests and doctests"
 }
 
+use_cargoy() { [[ -z "${CARGOY_DISABLE:-}" ]] && command -v cargoy >/dev/null 2>&1; }
+
 case "${1:-}" in
     -p|--package)
         if [[ -z "${2:-}" || "$2" == -* ]]; then
             usage >&2
             exit 2
+        fi
+        if use_cargoy; then
+            exec cargoy test --locked "$@"
         fi
         exec cargo test --locked "$@"
         ;;
@@ -57,7 +62,11 @@ cargo fmt --all --check
 elapsed
 
 step "cargo clippy --workspace --all-targets -D warnings"
-cargo clippy --workspace --all-targets -- -D warnings
+if use_cargoy; then
+    cargoy clippy --workspace --all-targets -- -D warnings
+else
+    cargo clippy --workspace --all-targets -- -D warnings
+fi
 elapsed
 
 if [[ "$mode" != quick ]]; then
@@ -69,18 +78,30 @@ if [[ "$mode" != quick ]]; then
 
     if command -v cargo-nextest >/dev/null 2>&1; then
         step "cargo nextest run ${scope[*]}"
-        cargo nextest run "${scope[@]}"
+        if use_cargoy; then
+            cargoy nextest "${scope[@]}"
+        else
+            cargo nextest run "${scope[@]}"
+        fi
         elapsed
 
         # Nextest excludes doctests. Cargo's normal test run already includes them.
         if [[ "$mode" == full ]]; then
             step "cargo test --doc --workspace"
-            cargo test --doc --workspace
+            if use_cargoy; then
+                cargoy test --doc --workspace
+            else
+                cargo test --doc --workspace
+            fi
             elapsed
         fi
     else
         step "cargo test ${scope[*]}"
-        cargo test "${scope[@]}"
+        if use_cargoy; then
+            cargoy test "${scope[@]}"
+        else
+            cargo test "${scope[@]}"
+        fi
         elapsed
     fi
 fi
