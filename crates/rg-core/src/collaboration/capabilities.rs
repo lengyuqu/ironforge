@@ -33,7 +33,7 @@ use serde::Serialize;
 /// and new optional enum values bump the minor; removals, semantic changes and
 /// new required request fields need a new major (or a new endpoint).
 pub const CONTRACT_MAJOR: u32 = 1;
-pub const CONTRACT_MINOR: u32 = 1;
+pub const CONTRACT_MINOR: u32 = 2;
 
 pub fn contract_version() -> String {
     format!("{CONTRACT_MAJOR}.{CONTRACT_MINOR}")
@@ -810,6 +810,17 @@ pub const REGISTRY: &[Capability] = &[
             CollabRead,
         )],
     },
+    Capability {
+        name: "group_list",
+        version: "1.0",
+        status: Stable,
+        mcp_tools: &["collab_list_groups"],
+        routes: &[r(
+            "GET",
+            "/repos/{owner}/{name}/collaboration/groups",
+            CollabRead,
+        )],
+    },
     // ↑ append new capabilities above this line ↑
 ];
 
@@ -926,7 +937,8 @@ mod tests {
     fn compatibility_rule_is_same_major_and_not_newer() {
         assert!(client_is_compatible("1.0"));
         assert!(client_is_compatible("1.1"));
-        assert!(!client_is_compatible("1.2"));
+        assert!(client_is_compatible("1.2"));
+        assert!(!client_is_compatible("1.3"));
         assert!(!client_is_compatible("2.0"));
         assert!(!client_is_compatible("1"));
         assert!(!client_is_compatible("1.0.0"));

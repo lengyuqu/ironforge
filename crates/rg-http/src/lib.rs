@@ -1542,7 +1542,7 @@ fn build_routes(
         )
         .route(
             "/repos/{owner}/{name}/collaboration/groups",
-            post(api::collab_groups::create_group),
+            get(api::collab_groups::list_groups).post(api::collab_groups::create_group),
         )
         .route(
             "/repos/{owner}/{name}/collaboration/groups/{group_id}",

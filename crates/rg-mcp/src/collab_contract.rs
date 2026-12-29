@@ -361,6 +361,13 @@ pub const TOOL_ROUTES: &[ToolRoute] = &[
         ],
     ),
     t(
+        "collab_list_groups",
+        "GET",
+        "/groups",
+        &["limit", "cursor"],
+        &[],
+    ),
+    t(
         "collab_create_group",
         "POST",
         "/groups",

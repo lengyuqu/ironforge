@@ -366,6 +366,7 @@ pub const TOOL_NAMES: [&str; 59] = [
     "collab_list_decisions",
     "collab_get_decision",
     "collab_change_decision",
+    "collab_list_groups",
     "collab_create_group",
     "collab_get_group",
     "collab_add_group_link",
@@ -833,6 +834,7 @@ fn plan(name: &str, args: &Value, own_session: Option<&str>) -> Result<Plan, Too
                 Some(Value::Object(body)),
             )
         }
+        "collab_list_groups" => get(format!("/groups{}", query(args, &["limit", "cursor"]))),
         "collab_create_group" => {
             require_str(args, "title")?;
             let mut body = pick(args, &["title", "description", "client_request_id"]);
@@ -1485,6 +1487,8 @@ pub fn tool_definitions() -> Vec<Value> {
                 "reason": {"type": "string", "minLength": 1, "maxLength": 4096},
                 "client_change_id": {"type": "string", "maxLength": 128, "description": "Idempotency key; generated if omitted."}
             }), &["decision_id", "kind", "reason"])),
+        def("collab_list_groups", format!("List group summaries owned by this anchor repository, including empty groups. Ordered by creation time and group id, newest first. Returns one page; pass next_cursor back unchanged until it is null. Requires collaboration read access to the anchor.{untrusted}"),
+            schema(json!({"limit": limit(), "cursor": {"type": "string"}}), &[])),
         def("collab_create_group", format!("Create a cross-repository coordination group owned by this repository (the anchor). WARNING: title and description are readable by everyone who can read this repository's collaboration data, including people who cannot read the repositories you later link; the server never copies content of linked repositories into them, so do not put confidential details of other repositories there. Needs write access and a session. Returns the group with its version (use it as expected_group_version).{untrusted}"),
             schema(json!({
                 "title": {"type": "string", "minLength": 1, "maxLength": 200},
