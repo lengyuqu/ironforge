@@ -23,10 +23,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{rejection::QueryRejection, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use rg_core::collaboration::{self, group as svc, Actor, CollabError};
 use rg_db::entities::{collab_coordination_link, repository};
 use serde::{Deserialize, Serialize};
@@ -81,6 +81,27 @@ pub struct RemoveLinkRequest {
 pub struct GroupQuery {
     /// Size of the embedded first page of links (default 50, max 100).
     pub limit: Option<u64>,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GroupListItem {
+    pub id: String,
+    pub anchor_repo_id: i64,
+    /// User content shared with all collaboration readers of the anchor.
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+    /// Always `user_content`.
+    pub origin: &'static str,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+pub struct GroupListPage {
+    pub items: Vec<GroupListItem>,
+    /// Pass this opaque value back unchanged to read the next page. `null` on the last page.
+    #[schema(required = true)]
+    pub next_cursor: Option<String>,
+    /// Time this page was observed, independent of preceding pages.
+    pub as_of: DateTime<Utc>,
 }
 
 #[derive(Debug, Serialize)]
@@ -286,6 +307,57 @@ fn is_task_row_id(id: &str) -> bool {
 }
 
 // ── endpoints ───────────────────────────────────────────────────────
+
+#[utoipa::path(
+    get,
+    path = "/repos/{owner}/{name}/collaboration/groups",
+    tag = "Collaboration",
+    params(
+        ("owner" = String, Path), ("name" = String, Path),
+        ("limit" = Option<u64>, Query, description = "Page size, default 50, clamped to 1–100"),
+        ("cursor" = Option<String>, Query, description = "Opaque continuation for this account and anchor repository")
+    ),
+    responses(
+        (status = 200, description = "Group summaries owned by this anchor, ordered by created_at DESC and id DESC, independent of link visibility", body = GroupListPage),
+        (status = 400, description = "Invalid pagination parameter or cursor"),
+        (status = 401, description = "Authentication required"),
+        (status = 403, description = "Collaboration read access to the anchor denied"),
+        (status = 404, description = "No such anchor repository")
+    )
+)]
+pub async fn list_groups(
+    State(state): State<AppState>,
+    Path((owner, name)): Path<(String, String)>,
+    query: Result<Query<ListQuery>, QueryRejection>,
+    headers: HeaderMap,
+) -> Result<Json<GroupListPage>, AppError> {
+    let (repo, user_id) = require_collab_read(&state, &headers, &owner, &name).await?;
+    let Query(query) = query.map_err(|_| AppError::bad_request("invalid pagination parameters"))?;
+    let page = svc::page_groups(
+        &state.db,
+        cursor_key(&state),
+        repo.id,
+        user_id,
+        query.limit,
+        query.cursor.as_deref(),
+    )
+    .await?;
+    Ok(Json(GroupListPage {
+        items: page
+            .items
+            .into_iter()
+            .map(|row| GroupListItem {
+                id: row.id,
+                anchor_repo_id: row.anchor_repo_id,
+                title: row.title,
+                created_at: row.created_at,
+                origin: collaboration::ORIGIN_USER_CONTENT,
+            })
+            .collect(),
+        next_cursor: page.next_cursor,
+        as_of: Utc::now(),
+    }))
+}
 
 #[utoipa::path(
     post,

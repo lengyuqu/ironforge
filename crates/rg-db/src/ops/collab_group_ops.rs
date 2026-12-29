@@ -56,6 +56,51 @@ pub async fn find_group_in_anchor<C: ConnectionTrait>(
         .context("db: find coordination group")
 }
 
+#[derive(Debug, FromQueryResult)]
+pub struct GroupSummary {
+    pub id: String,
+    pub anchor_repo_id: i64,
+    pub title: String,
+    pub created_at: DateTime<Utc>,
+}
+
+/// Keyset page of group metadata owned by one anchor, newest first.
+pub async fn list_groups_in_anchor<C: ConnectionTrait>(
+    db: &C,
+    anchor_repo_id: i64,
+    after: Option<(DateTime<Utc>, String)>,
+    limit: u64,
+) -> Result<Vec<GroupSummary>> {
+    let mut query = GroupEntity::find()
+        .select_only()
+        .columns([
+            group::Column::Id,
+            group::Column::AnchorRepoId,
+            group::Column::Title,
+            group::Column::CreatedAt,
+        ])
+        .filter(group::Column::AnchorRepoId.eq(anchor_repo_id));
+    if let Some((created_at, id)) = after {
+        query = query.filter(
+            Condition::any()
+                .add(group::Column::CreatedAt.lt(created_at))
+                .add(
+                    Condition::all()
+                        .add(group::Column::CreatedAt.eq(created_at))
+                        .add(group::Column::Id.lt(id)),
+                ),
+        );
+    }
+    query
+        .order_by_desc(group::Column::CreatedAt)
+        .order_by_desc(group::Column::Id)
+        .limit(limit)
+        .into_model::<GroupSummary>()
+        .all(db)
+        .await
+        .context("db: list coordination groups")
+}
+
 pub async fn create_group(
     db: &DatabaseConnection,
     model: group::ActiveModel,

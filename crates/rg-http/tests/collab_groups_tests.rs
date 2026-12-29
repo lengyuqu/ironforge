@@ -175,6 +175,11 @@ impl W {
         .await
     }
 
+    async fn groups(&self, repo: &str, token: &str, query: &str) -> (u16, Value) {
+        self.call(Method::GET, &self.gurl(repo, query), token, None, None)
+            .await
+    }
+
     async fn version_of(&self, gid: &str) -> i64 {
         use rg_db::entities::collab_coordination_group as g;
         g::Entity::find_by_id(gid.to_string())
@@ -211,6 +216,218 @@ fn names(page: &Value) -> Vec<String> {
         .iter()
         .map(|l| l["target_repo"]["name"].as_str().unwrap().to_string())
         .collect()
+}
+
+#[tokio::test]
+async fn group_list_paginates_same_time_rows_and_clamps_page_size() {
+    use chrono::{DateTime, Duration};
+    use rg_db::entities::collab_coordination_group as group;
+
+    let w = W::new().await;
+    let anchor_id = w.repo("anchor", true).await;
+    w.repo("other", true).await;
+    w.group("other", "same title").await;
+    let token = &w.env.owner_token;
+    let (status, page) = w.groups("anchor", token, "").await;
+    assert_eq!(status, 200, "{page}");
+    assert_eq!(page["items"], json!([]));
+    assert_eq!(page.get("next_cursor"), Some(&Value::Null));
+
+    // The 101 tied rows cross both the default and maximum page boundaries.
+    let at = DateTime::parse_from_rfc3339("2026-12-29T08:00:00Z")
+        .unwrap()
+        .to_utc();
+    let mut descending_ids: Vec<_> = (0..102).map(|_| key()).collect();
+    descending_ids.sort_unstable_by(|a, b| b.cmp(a));
+    let rows = descending_ids.iter().enumerate().rev().map(|(index, id)| {
+        let created_at = if index == 0 {
+            at - Duration::seconds(1)
+        } else {
+            at
+        };
+        group::ActiveModel {
+            id: Set(id.clone()),
+            anchor_repo_id: Set(anchor_id),
+            title: Set("same title".to_string()),
+            description: Set("not in a summary".to_string()),
+            created_by_user_id: Set(w.env.owner_id),
+            actor_kind: Set("user".to_string()),
+            actor_id: Set(w.env.owner_id.to_string()),
+            version: Set(1),
+            client_group_id: Set(id.clone()),
+            payload_hash: Set("fixture".to_string()),
+            created_at: Set(created_at),
+            updated_at: Set(created_at),
+        }
+    });
+    group::Entity::insert_many(rows)
+        .exec(&w.env.db)
+        .await
+        .unwrap();
+    let older_id = descending_ids.remove(0);
+    descending_ids.push(older_id);
+
+    let (status, default_page) = w.groups("anchor", token, "").await;
+    assert_eq!(status, 200, "{default_page}");
+    assert_eq!(default_page["items"].as_array().unwrap().len(), 50);
+    let (status, first) = w.groups("anchor", token, "?limit=101").await;
+    assert_eq!(status, 200, "{first}");
+    assert_eq!(first["items"].as_array().unwrap().len(), 100);
+    let cursor = first["next_cursor"].as_str().unwrap();
+    let (status, second) = w
+        .groups("anchor", token, &format!("?cursor={cursor}"))
+        .await;
+    assert_eq!(status, 200, "{second}");
+    assert_eq!(second.get("next_cursor"), Some(&Value::Null));
+    let actual: Vec<_> = first["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .chain(second["items"].as_array().unwrap())
+        .map(|item| item["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(actual, descending_ids);
+    assert_eq!(
+        first["items"][0],
+        json!({
+            "id": descending_ids[0], "anchor_repo_id": anchor_id, "title": "same title",
+            "created_at": "2026-12-29T08:00:00Z", "origin": "user_content"
+        })
+    );
+    assert_eq!(first.as_object().unwrap().len(), 3);
+    DateTime::parse_from_rfc3339(first["as_of"].as_str().unwrap()).unwrap();
+}
+
+#[tokio::test]
+async fn group_list_is_independent_of_hidden_links_and_preserves_group_detail() {
+    let w = W::new().await;
+    w.repo("anchor", true).await;
+    let target_id = w.repo("hidden-target", true).await;
+    let (reader, reader_id) = w.env.user("reader").await;
+    w.grant("anchor", reader_id, "read").await;
+    let (group_id, version) = w.group("anchor", "shared title").await;
+    let (empty_id, _) = w.group("anchor", "empty group").await;
+    let (status, before) = w.groups("anchor", &reader, "?limit=1").await;
+    assert_eq!(status, 200, "{before}");
+    let cursor = before["next_cursor"].as_str().unwrap();
+    let continuation = format!("?limit=1&cursor={cursor}");
+    let (status, before_second) = w.groups("anchor", &reader, &continuation).await;
+    assert_eq!(status, 200, "{before_second}");
+    let task_id = w.task("hidden-target", "hidden task").await;
+    let (link_id, current_version) = w
+        .link_task("anchor", &group_id, version, target_id, &task_id)
+        .await;
+    let (status, after) = w.groups("anchor", &reader, "?limit=1").await;
+    assert_eq!(status, 200, "{after}");
+    let (status, after_second) = w.groups("anchor", &reader, &continuation).await;
+    assert_eq!(status, 200, "{after_second}");
+    assert_eq!(after["items"], before["items"]);
+    assert_eq!(after["next_cursor"], before["next_cursor"]);
+    assert_eq!(after_second["items"], before_second["items"]);
+    assert_eq!(after_second["next_cursor"], before_second["next_cursor"]);
+
+    for id in [&group_id, &empty_id] {
+        let (status, detail) = w
+            .call(
+                Method::GET,
+                &w.gurl("anchor", &format!("/{id}")),
+                &reader,
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(status, 200, "{detail}");
+        assert_eq!(detail["id"], id.as_str());
+        assert_eq!(detail["links"]["items"], json!([]));
+        assert!(detail.get("version").is_none());
+    }
+    let (status, removed) = w
+        .call(
+            Method::DELETE,
+            &w.gurl("anchor", &format!("/{group_id}/links/{link_id}")),
+            &w.env.owner_token,
+            None,
+            Some(json!({"client_request_id": key(), "expected_group_version": current_version})),
+        )
+        .await;
+    assert_eq!(status, 200, "{removed}");
+    let (status, removed_page) = w.groups("anchor", &reader, "?limit=1").await;
+    assert_eq!(status, 200, "{removed_page}");
+    assert_eq!(removed_page["items"], before["items"]);
+    assert_eq!(removed_page["next_cursor"], before["next_cursor"]);
+    let (status, writer_page) = w.groups("anchor", &w.env.owner_token, "?limit=1").await;
+    assert_eq!(status, 200, "{writer_page}");
+    assert_eq!(writer_page["items"], before["items"]);
+}
+
+#[tokio::test]
+async fn group_list_checks_anchor_access_and_cursor_scope_each_page() {
+    let w = W::new().await;
+    w.repo("anchor", true).await;
+    w.repo("another-anchor", true).await;
+    let (reader, reader_id) = w.env.user("reader").await;
+    w.grant("anchor", reader_id, "read").await;
+    w.grant("another-anchor", reader_id, "read").await;
+    let (group_id, _) = w.group("anchor", "group A").await;
+    w.group("anchor", "group B").await;
+
+    let minted = w
+        .env
+        .send(
+            Method::POST,
+            &format!("{}/api/v1/users/tokens", w.env.base),
+            Some(&reader),
+            None,
+            Some(json!({"name": "group-list-reader", "scopes": "repo:read"})),
+        )
+        .await;
+    assert_eq!(minted.status(), 201);
+    let token: Value = minted.json().await.unwrap();
+    let pat = token["token"].as_str().unwrap();
+    let (status, capabilities) = w
+        .call(
+            Method::GET,
+            &w.env.url_in("anchor", "/capabilities"),
+            pat,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(status, 200, "{capabilities}");
+    assert!(capabilities["capabilities"]
+        .as_array()
+        .unwrap()
+        .contains(&json!({
+            "name": "group_list", "version": "1.0", "status": "stable",
+            "requires": ["repo_collab_read"], "mcp_tools": ["collab_list_groups"]
+        })));
+    let (status, page) = w.groups("anchor", pat, "?limit=1").await;
+    assert_eq!(status, 200, "{page}");
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let query = format!("?cursor={cursor}");
+    // A replacement token for the same account is accepted.
+    assert_eq!(w.groups("anchor", &reader, &query).await.0, 200);
+    for (repo, token, mismatched_query) in [
+        ("anchor", w.env.owner_token.as_str(), query.as_str()),
+        ("another-anchor", pat, query.as_str()),
+        ("anchor", pat, "?cursor=invalid"),
+        ("anchor", pat, "?limit=invalid"),
+    ] {
+        let (status, body) = w.groups(repo, token, mismatched_query).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["error"]["code"], "BAD_REQUEST");
+    }
+    assert_eq!(w.links("anchor", &group_id, pat, &query).await.0, 400);
+    let unauthenticated = w
+        .env
+        .send(Method::GET, &w.gurl("anchor", ""), None, None, None)
+        .await;
+    assert_eq!(unauthenticated.status(), 401);
+    assert_eq!(w.groups("missing", pat, "").await.0, 404);
+    w.revoke("anchor", reader_id).await;
+    let (status, body) = w.groups("anchor", pat, &query).await;
+    assert_eq!(status, 403, "{body}");
+    assert_eq!(body["error"]["code"], "FORBIDDEN");
 }
 
 // ------------------------------------------------------------------ M01

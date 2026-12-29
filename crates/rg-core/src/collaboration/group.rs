@@ -32,7 +32,7 @@ use rg_db::entities::{
     collab_coordination_group as group_entity, collab_coordination_link as link_entity,
 };
 use rg_db::ops::collab_group_ops::{
-    self, AddLinkOutcome, CreateGroupOutcome, RemoveInfo, RemoveLinkOutcome,
+    self, AddLinkOutcome, CreateGroupOutcome, GroupSummary, RemoveInfo, RemoveLinkOutcome,
 };
 use sea_orm::{DatabaseConnection, Set};
 use serde::Serialize;
@@ -42,7 +42,7 @@ use std::future::Future;
 use super::cursor::{self, KeysetPosition};
 use super::error::{CollabError, CollabResult};
 use super::message::normalize_commit_sha;
-use super::{validation, Actor, ORIGIN_USER_CONTENT};
+use super::{clamp_limit, validation, Actor, Page, ORIGIN_USER_CONTENT};
 
 pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_DESCRIPTION_BYTES: usize = 16 * 1024;
@@ -170,6 +170,39 @@ pub struct LinkPage {
 }
 
 // ── groups ──────────────────────────────────────────────────────────
+
+/// The caller has already verified collaboration read access to the anchor.
+/// All group summaries belong to the anchor regardless of link visibility.
+pub async fn page_groups(
+    db: &DatabaseConnection,
+    cursor_key: &[u8],
+    anchor_repo_id: i64,
+    principal_id: i64,
+    limit: Option<u64>,
+    cursor_token: Option<&str>,
+) -> CollabResult<Page<GroupSummary>> {
+    let limit = clamp_limit(limit);
+    let scope = format!("group_list:v1:created_at_desc:id_desc:{anchor_repo_id}:{principal_id}");
+    let after = cursor_token
+        .map(|token| cursor::decode(cursor_key, &scope, token))
+        .transpose()?
+        .map(|position| (position.at, position.id));
+    let mut items =
+        collab_group_ops::list_groups_in_anchor(db, anchor_repo_id, after, limit + 1).await?;
+    let has_more = items.len() as u64 > limit;
+    items.truncate(limit as usize);
+    let next_cursor = items.last().filter(|_| has_more).map(|last| {
+        cursor::encode(
+            cursor_key,
+            &scope,
+            &KeysetPosition {
+                at: last.created_at,
+                id: last.id.clone(),
+            },
+        )
+    });
+    Ok(Page { items, next_cursor })
+}
 
 #[derive(Debug, Clone)]
 pub struct NewGroup {

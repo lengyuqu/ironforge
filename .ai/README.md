@@ -219,6 +219,7 @@ AI Agent **必须**在阅读代码前先读取以下文件：
 | `collab_set_completion_conditions` | 用新的不可变版本整体替换条件（最多 20 条；带 `id` 保持条件身份，不带则新增）。类型：`question_answered{question_id}`、`work_package_present{work_package_id}`、`ci_passed_for_commit{commit_sha}`、`manual_confirmation{}`（只有登录账号经用户界面确认，且**不是**合并审批）。`expected_version` 填你读到的版本（没有填 0），并发编辑返回 `VERSION_CONFLICT` |
 | `collab_get_dependencies` / `collab_add_dependency` / `collab_remove_dependency` | 任务依赖（A 等待 B）。读取返回直接依赖及其**声明的**状态、`graph_version` 与派生的 `blocked_by`（依赖状态非 `done`）；增删必须带读到的 `expected_graph_version`（0 = 尚无任何边）：过期返回 `VERSION_CONFLICT`+`current_version`，成环返回 `DEPENDENCY_CYCLE`（`cycle_path`），图过大或单任务超过 100 条直接依赖返回 `GRAPH_LIMIT_EXCEEDED`（`details.limit`）。删除不存在的边成功且 `removed:false`。只是声明：不阻塞、不启动、不完成任何任务 |
 | `collab_create_group` / `collab_get_group` | 建跨仓协调组（归**锚仓**所有，需锚仓写权限 + 会话）/ 读组及第一页可见关联。**警告**：`title`、`description` 对所有能读锚仓协作数据的人可见（包括读不到被关联仓库的人）；服务端从不把其他仓库的内容复制进去，别在里面写其他仓库的机密。`version` 仅锚仓写者可见，用作 `expected_group_version` |
+| `collab_list_groups` | 读锚仓协调组摘要，包括空组和仅含不可见关联的组。按创建时间和组 ID 倒序，使用返回的 `next_cursor` 续页。每页重新检查锚仓协作读权限，无需会话 |
 | `collab_add_group_link` / `collab_remove_group_link` | 向组里关联/移除**别的仓库**的任务和/或提交（按仓库 id；提交须是完整 SHA 且当前存在于目标仓）。**锚仓和目标仓都要写权限**；必须带 `expected_group_version`（`VERSION_CONFLICT`）；重复目标 `LINK_ALREADY_EXISTS`；移除是软删除并审计。关联不授予任何 Git/CI/合并/审批权 |
 | `collab_list_group_links` | 分页列出你**有权看**的关联：先鉴权、再排序分页，每页都重新鉴权；没有总数、没有“有 N 项被隐藏”提示；`has_more` 仅由可见集合决定；目标仓名称在读取时解析；提交被 GC 后 `commit_state=unavailable`（SHA 不变） |
 | `collab_create_template` / `collab_list_templates` / `collab_get_template` | 任务模板（创建/追加新版本仅仓库管理员；版本不可变，已建任务保留原版本）/ 列表 / 单个 |
@@ -242,13 +243,17 @@ AI Agent **必须**在阅读代码前先读取以下文件：
 | `POST /tasks/{id}/messages` · `GET /tasks/{id}/messages?after_seq=` | 同会话同 `client_message_id` 同体重试返回 200 原消息，异体 409 |
 | `PUT /tasks/{id}/read` | 已读水位 |
 | `GET /search?kind=message&q=...` | 单仓实时子串搜索；`kind` 为 `task`、`question`、`decision`、`handoff`、`message` 或 `work_package`，分页游标绑定查询及仓库。结果不含正文、片段或总数；跨页无快照保证，大小写取决于数据库排序规则。 |
+| `GET /groups?limit=&cursor=` | 协调组摘要。`items` 每项仅有 `id`、`anchor_repo_id`、`title`、`created_at`、`origin`。默认 50 项，最多 100 项。`as_of` 为本页观察时间，`next_cursor` 为 `null` 表示最后一页 |
 | `POST /tasks/{id}/handoffs` · `GET /tasks/{id}/handoffs` · `POST /handoffs/{id}/accept\|cancel` | 交接 |
 
 会话相关请求需**同时**带账号凭据（JWT/PAT，PAT 至少需 `repo:collab` scope；只读工具用 `repo:read` 即可）和两个请求头：`X-Ironforge-Session`、`X-Ironforge-Session-Secret`。读取需要认证 + 仓库读权限（公开仓库也要登录）；写入需要仓库写权限；权限撤销在下一次协作请求即生效（绕过 30 秒权限缓存）。错误体复用 `{error: {code, message, request_id}}`，协作错误另有稳定 `code` 和可选 `details`（例如 `{"current_version": 3}`）。
 
+`GET /groups` 支持有锚仓协作读权限的普通 `repo:read` PAT。配置了仓库允许列表的 PAT 继续受既有策略限制，无法访问 `/collaboration/groups` 路由族。游标绑定账号、稳定锚仓 ID 和查询类型，不提供跨页快照。翻页期间新建的组可能排在已读位置之前，可刷新首页查看。
+
 ### 能力发现与契约版本
 
 * `GET /api/v1/collaboration/capabilities`（已登录即可，不含仓库信息）与 `GET /api/v1/repos/{owner}/{name}/collaboration/capabilities`（需协作读权限，另返回调用者的 `repo_write`）返回 `{contract_version, server_version, capabilities[{name,version,status,requires,mcp_tools}], limits, auth_modes, mcp_transport, deprecations}`。**只广告构建里实际存在的能力**；MCP 经 `tools/list` 发现工具，应用契约版本不是 MCP 协议版本。
+* 协作契约 `1.2` 新增 `group_list` 能力。旧服务端即使发布 `groups` 能力，也可能只提供已知 ID 的组详情与关联查询。普通仓库令牌可通过仓库级能力端点检查 `group_list`。
 * 版本 `major.minor`：新增可选响应字段/能力/可选枚举值升 minor；删除字段、改变语义、新增必填请求字段升 major 或换端点。客户端同 major 且自身 minor ≤ 服务 minor 即兼容。
 * **读宽写严**：客户端忽略未知响应字段与未知的非关键枚举值；未知的、会改变授权或终态的值按 `unknown` fail closed（不要默认成功）。服务端**拒绝**写请求里的未知字段（400 `UNKNOWN_FIELD`，`details.field`）和未知安全关键枚举值（400 `UNKNOWN_ENUM_VALUE`，`details.allowed`）；非法体是 400 `INVALID_JSON` / `INVALID_REQUEST_BODY`，不再是 422。
 * 废弃策略（建议）：在 `capabilities::DEPRECATIONS` 追加 `{capability, what, replacement, announced, earliest_removal}`，`earliest_removal` 至少晚于 `announced` 90 天；窗口内旧行为保持并有回归测试，同时升 minor。

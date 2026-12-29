@@ -218,6 +218,14 @@ async fn a_limited_token_reaches_only_the_listed_repository() {
 
 #[tokio::test]
 async fn a_limited_token_cannot_use_routes_that_are_not_tied_to_a_listed_repository() {
+    let groups = rg_core::auth::route_meta::lookup("/repos/o/r/collaboration/groups").unwrap();
+    assert!(
+        groups.other_repos,
+        "GET must preserve the shared POST restriction"
+    );
+    assert_eq!(groups.scope.required(true), Some("repo:read"));
+    assert_eq!(groups.scope.required(false), Some("repo:collab"));
+
     let f = fixture().await;
     let t = &f.limited;
     let base = &f.base;
@@ -249,6 +257,11 @@ async fn a_limited_token_cannot_use_routes_that_are_not_tied_to_a_listed_reposit
             Method::GET,
             f.api("allowed-repo", "/collaboration/groups"),
             None,
+        ),
+        (
+            Method::POST,
+            f.api("allowed-repo", "/collaboration/groups"),
+            Some(json!({"client_request_id": "limited-group", "title": "blocked"})),
         ),
     ] {
         assert_eq!(

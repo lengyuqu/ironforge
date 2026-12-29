@@ -146,6 +146,46 @@ fn every_registered_operation_is_in_the_openapi_document() {
     );
 }
 
+#[test]
+fn group_list_openapi_requires_only_the_discovery_fields() {
+    let doc = openapi();
+    let path = &doc["paths"]["/repos/{owner}/{name}/collaboration/groups"];
+    let response = &path["get"]["responses"]["200"]["content"]["application/json"]["schema"];
+    let mut refs = BTreeSet::new();
+    referenced_schemas(response, &doc, &mut refs);
+    assert_eq!(
+        refs,
+        BTreeSet::from(["GroupListItem".into(), "GroupListPage".into()])
+    );
+    let schemas = &doc["components"]["schemas"];
+    for (name, fields) in [
+        ("GroupListPage", &["as_of", "items", "next_cursor"][..]),
+        (
+            "GroupListItem",
+            &["anchor_repo_id", "created_at", "id", "origin", "title"][..],
+        ),
+    ] {
+        let schema = &schemas[name];
+        let required: BTreeSet<&str> = schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        let properties: BTreeSet<&str> = schema["properties"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(required, fields.iter().copied().collect());
+        assert_eq!(properties, required);
+    }
+    let cursor_type = &schemas["GroupListPage"]["properties"]["next_cursor"]["type"];
+    assert!(cursor_type.as_array().unwrap().contains(&json!("null")));
+    assert!(path["post"]["responses"]["201"].is_object());
+}
+
 /// Every `$ref`ed component schema reachable from `value`.
 fn referenced_schemas(value: &Value, doc: &Value, seen: &mut BTreeSet<String>) {
     match value {
