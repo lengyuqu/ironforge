@@ -1437,6 +1437,7 @@ fn x02_group_tools_map_to_the_rest_api() {
         .map(|t| t["name"].as_str().unwrap())
         .collect();
     for expected in [
+        "collab_list_groups",
         "collab_create_group",
         "collab_get_group",
         "collab_add_group_link",
@@ -1569,6 +1570,35 @@ fn x02_group_tools_map_to_the_rest_api() {
         assert!(err, "{tool} should be rejected: {out}");
     }
     assert_eq!(stub.requests().len(), before);
+    mcp.stop();
+}
+
+#[test]
+fn group_list_proxies_one_page_without_session_headers() {
+    let page = json!({
+        "items": [{"id": "group-id", "anchor_repo_id": 9, "title": "a group", "created_at": "2026-12-29T08:00:00Z", "origin": "user_content"}],
+        "as_of": "2026-12-29T08:00:02Z", "next_cursor": null
+    });
+    let response = page.to_string();
+    let stub = Stub::spawn(Box::new(move |_| (200, response.clone())));
+    let mut mcp = Mcp::start(&stub.url, None);
+    let (err, result) = mcp.tool_json(
+        "collab_list_groups",
+        json!({"owner": "o", "repo": "r", "limit": 4, "cursor": "c.d"}),
+    );
+    assert!(!err, "{result}");
+    assert_eq!(result, page);
+    let requests = stub.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].method, "GET");
+    assert_eq!(
+        requests[0].path,
+        "/api/v1/repos/o/r/collaboration/groups?limit=4&cursor=c.d"
+    );
+    assert!(!requests[0].headers.contains_key("x-ironforge-session"));
+    assert!(!requests[0]
+        .headers
+        .contains_key("x-ironforge-session-secret"));
     mcp.stop();
 }
 
