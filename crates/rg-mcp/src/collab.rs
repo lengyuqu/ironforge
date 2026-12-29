@@ -330,7 +330,7 @@ struct Plan {
 }
 
 /// Which tools exist, in the order they are advertised.
-pub const TOOL_NAMES: [&str; 59] = [
+pub const TOOL_NAMES: [&str; 60] = [
     "collab_start_session",
     "collab_list_sessions",
     "collab_heartbeat",
