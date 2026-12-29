@@ -23,7 +23,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use axum::extract::{Path, Query, State};
+use axum::extract::{rejection::QueryRejection, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::Json;
 use chrono::{DateTime, Utc};
@@ -328,10 +328,11 @@ fn is_task_row_id(id: &str) -> bool {
 pub async fn list_groups(
     State(state): State<AppState>,
     Path((owner, name)): Path<(String, String)>,
-    Query(query): Query<ListQuery>,
+    query: Result<Query<ListQuery>, QueryRejection>,
     headers: HeaderMap,
 ) -> Result<Json<GroupListPage>, AppError> {
     let (repo, user_id) = require_collab_read(&state, &headers, &owner, &name).await?;
+    let Query(query) = query.map_err(|_| AppError::bad_request("invalid pagination parameters"))?;
     let page = svc::page_groups(
         &state.db,
         cursor_key(&state),
