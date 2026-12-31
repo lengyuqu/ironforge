@@ -70,13 +70,26 @@ const chrome = spawn(CHROME_PATH, [
 
 const cdpRoot = `http://localhost:${CDP_PORT}`;
 
-function cleanup() {
-  try { chrome.kill('SIGKILL'); } catch {}
-  try { rmSync(profileDir, { recursive: true, force: true }); } catch {}
+let launchError;
+chrome.once('error', error => { launchError = error; });
+const stopped = new Promise(resolve => chrome.once('close', resolve));
+
+async function cleanup() {
+  // Wait for our browser to release its profile before removing it.
+  const fallback = setTimeout(() => chrome.kill('SIGKILL'), 3000);
+  try {
+    chrome.kill('SIGTERM');
+    await stopped;
+  } finally {
+    clearTimeout(fallback);
+    rmSync(profileDir, { recursive: true, force: true, maxRetries: 3 });
+  }
 }
 
 async function waitDebugger() {
   for (let i = 0; i < 60; i++) {
+    if (launchError) throw launchError;
+    if (chrome.exitCode !== null || chrome.signalCode !== null) throw new Error('Chrome exited before startup');
     try {
       const res = await fetch(`${cdpRoot}/json/version`);
       if (res.ok) return;
@@ -158,7 +171,7 @@ function createSession(tabId, wsUrl) {
           pending.delete(id);
           rejectSend(new Error(`cdp timeout: ${method}`));
         }
-      }, WAIT_MS);
+      }, WAIT_MS).unref();
     });
 
     const waitForLoad = async () => new Promise((r) => {
@@ -294,14 +307,13 @@ try {
 
   if (failed > 0) {
     console.log(`\n❌ ${failed} check(s) failed`);
-    process.exit(1);
+    process.exitCode = 1;
+  } else {
+    console.log('\n✅ browser-admin smoke passed');
   }
-
-  console.log('\n✅ browser-admin smoke passed');
-  process.exit(0);
 } catch (e) {
   console.log(`❌ browser-admin smoke failed to start: ${e.message}`);
-  process.exit(1);
+  process.exitCode = 1;
 } finally {
-  cleanup();
+  await cleanup();
 }
