@@ -251,9 +251,9 @@ ironforge/
 
 ## Status and limitations
 
-Current release: **0.12.0**. See [CHANGELOG.md](CHANGELOG.md) for the version history.
+Current release: **0.12.1**. See [CHANGELOG.md](CHANGELOG.md) for the version history.
 
-Pair with ifg 0.17.0 to discover collaboration groups, manage issue document history, request team reviews and configure repository governance. Upgrading from 0.11.0 applies four forward migrations. Back up the database, repositories, attachments, blob storage, configuration and keys together. See the [upgrade guide](docs/operations.md).
+This patch fixes an intermittent SQLite lock error when indexing code immediately after a push. No new migrations are required from 0.12.0. Continue using ifg 0.17.0. See the [upgrade guide](docs/operations.md) for earlier versions.
 
 - **Single instance only.** Multi-instance deployment and rolling upgrades are not supported: the database, repository storage, startup migrations and periodic jobs are not externalised. See [docs/operations.md](docs/operations.md).
 - **Repository permissions are still three-tier** (read / write / admin). Unit-level permissions are designed but not implemented (see [docs/design/authorization.md](docs/design/authorization.md) §9).

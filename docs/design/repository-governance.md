@@ -1,7 +1,7 @@
 # Repository governance
 
 
-> 状态（0.12.0）.
+> 状态（0.12.1）.
 
 Organization branch rules apply to matching branches in every repository owned by the organization. A repository reader can inspect inherited rules and the effective policy for a branch. Organization administrators manage organization rules.
 

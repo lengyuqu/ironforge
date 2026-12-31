@@ -1,6 +1,6 @@
 # 代码智能：仓库地图与符号索引
 
-> 状态（0.12.0）：已实现。事实来源：`crates/rg-core/src/search/`、`crates/rg-http/src/api/ai.rs`、`crates/rg-db/src/entities/symbol_*.rs`。
+> 状态（0.12.1）：已实现。事实来源：`crates/rg-core/src/search/`、`crates/rg-http/src/api/ai.rs`、`crates/rg-db/src/entities/symbol_*.rs`。
 > 设计结论见 git 历史中的符号图设计文档；这里只写当前行为。
 
 ## 1. 提供的接口
@@ -18,6 +18,8 @@
 MCP 侧对应 `repo_map`、`find_definition`、`get_pr_context` 等工具，参数与 REST 一致。
 
 ## 2. 符号索引
+
+SQLite 在 Git 快照采集完成后、读取符号提交记录前先取得写锁，避免延迟事务从读转写时立即失败。等待受连接的忙超时限制，长时间占锁仍可能导致索引失败。PostgreSQL 和 MySQL 继续使用原有事务路径。
 
 - 只存**定义**，不存逐次引用：`symbol_definitions` 每个 `(repo, commit)` 一份，`symbol_commits` 记录已索引的 commit。
 - 索引是**按 commit** 的：查询必须命中已索引的 commit，否则返回 `SYMBOLS_NOT_INDEXED` 并提示先索引，绝不用别的 commit 静默回答。

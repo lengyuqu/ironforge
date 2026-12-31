@@ -3,6 +3,15 @@
 本文件记录 IronForge 的版本演进。格式基于 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)，
 版本号遵循 [Semantic Versioning](https://semver.org/lang/zh-CN/)（0.x 阶段以 minor 为 breaking 粒度）。
 
+## [0.12.1] - 2026-12-31
+
+修复 SQLite 在 Git 推送后立即建立符号索引时偶发的 HTTP 500。从 0.12.0 升级没有新增迁移，继续配合 ifg 0.17.0 使用。
+
+### 修复
+
+- 在读取符号提交记录前取得 SQLite 写锁，使首次索引和重复索引均能等待短暂的并发写入结束。保留连接原有的等待超时。
+- 增加独立连接持有写锁的回归测试，核对释放锁后索引完成、同一提交的记录 ID 稳定且定义不重复。
+
 ## [0.12.0] - 2026-12-31
 
 ### 新增

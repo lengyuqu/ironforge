@@ -1,6 +1,6 @@
 # 个人与组织跨仓项目
 
-状态：已实现（MVP，0.12.0） ｜ 可信度：确认 ｜ 来源：`crates/rg-http/src/api/projects.rs`、`crates/rg-core/src/project/`、`crates/rg-db/src/migrations/m20261224_120001_create_projects.rs`
+状态：已实现（MVP，0.12.1） ｜ 可信度：确认 ｜ 来源：`crates/rg-http/src/api/projects.rs`、`crates/rg-core/src/project/`、`crates/rg-db/src/migrations/m20261224_120001_create_projects.rs`
 
 ## 目标
 

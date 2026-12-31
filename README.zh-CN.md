@@ -251,9 +251,9 @@ ironforge/
 
 ## 状态与边界
 
-当前版本：**0.12.0**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本：**0.12.1**。版本历史见 [CHANGELOG.md](CHANGELOG.md)。
 
-配合 ifg 0.17.0 可发现协作组、管理 Issue 文档历史、请求团队评审和配置仓库治理。从 0.11.0 升级涉及四条前向迁移，请先成套备份数据库、仓库、附件、Blob 存储、配置和密钥。详见[升级指南](docs/operations.md)。
+本版修复 SQLite 在推送后立即索引代码时偶发的写锁冲突。从 0.12.0 升级无需新增迁移，可继续使用 ifg 0.17.0。更早版本请参阅[升级指南](docs/operations.md)。
 
 - **只支持单实例。** 多实例部署与滚动升级不支持：数据库、仓库存储、启动迁移和周期任务都没有外置。见 [docs/operations.md](docs/operations.md)。
 - **仓库权限仍是三档**（read / write / admin）。Unit 级权限已设计但未实现（见 [docs/design/authorization.md](docs/design/authorization.md) §9）。
