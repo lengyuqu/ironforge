@@ -285,6 +285,44 @@ async fn a_row_without_stats_stays_partial_and_says_why() {
     assert!(!joined.contains("failed to parse"), "{joined}");
 }
 
+/// A deferred SQLite transaction cannot upgrade its read snapshot to a
+/// writer while another connection holds the write lock, even with a busy
+/// timeout. Exercise both the initial insert and the idempotent refresh.
+#[tokio::test]
+async fn sqlite_index_waits_for_an_unrelated_writer_before_reading() {
+    use sea_orm::TransactionTrait;
+    use tokio::time::{timeout, Duration};
+
+    let (db, _db_dir, repo_id) = seed_database().await;
+    let repo = TestRepo::new();
+    let sha = repo.commit(&[("src/lib.rs", "pub fn indexed() {}\n")], "initial");
+    let mut first_id = None;
+    for _ in 0..2 {
+        let writer = db.begin().await.unwrap();
+        writer
+            .execute_unprepared("UPDATE repositories SET id = id WHERE 0")
+            .await
+            .unwrap();
+
+        let indexing = index_commit(&db, repo.path(), repo_id, &sha, "main");
+        tokio::pin!(indexing);
+        if let Ok(result) = timeout(Duration::from_millis(200), &mut indexing).await {
+            panic!("indexing completed before the writer released its lock: {result:?}");
+        }
+        writer.commit().await.unwrap();
+        let report = timeout(Duration::from_secs(5), indexing)
+            .await
+            .expect("indexing should resume after the writer commits")
+            .expect("indexing must not fail with SQLITE_BUSY");
+        assert_eq!(*first_id.get_or_insert(report.commit_id), report.commit_id);
+        assert_eq!(report.definitions_written, 1);
+    }
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM symbol_definitions").await,
+        1
+    );
+}
+
 /// Re-indexing the same commit does not duplicate rows, and `impl` rows are
 /// persisted (they are excluded by the query side, not by the writer).
 #[tokio::test]

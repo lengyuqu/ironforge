@@ -214,6 +214,18 @@ pub async fn index_commit(
         .await
         .map_err(|error| CoreError::internal(format!("db: begin symbol index: {error}")))?;
 
+    if txn.get_database_backend() == sea_orm::DatabaseBackend::Sqlite {
+        // Reserve the writer before reading the current commit row. A deferred
+        // read-to-write upgrade can fail immediately with SQLITE_BUSY when a
+        // post-push job writes concurrently. This touches no rows and lets
+        // SQLite use the connection's busy timeout for the initial write.
+        txn.execute_unprepared("UPDATE symbol_commits SET id = id WHERE 0")
+            .await
+            .map_err(|error| {
+                CoreError::internal(format!("db: reserve symbol index writer: {error}"))
+            })?;
+    }
+
     let commit_id = upsert_commit(&txn, repo_id, &snapshot.commit_sha, snapshot.stats).await?;
 
     // Idempotency: drop this commit's previous rows before writing the new ones.
