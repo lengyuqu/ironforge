@@ -110,15 +110,27 @@ pub struct VersionListResponse {
     pub versions: Vec<rg_core::package_registry::VersionDetail>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct RegistryListResponse {
     pub registries: Vec<RegistryEntry>,
 }
 
-#[derive(Serialize)]
+#[derive(Serialize, ToSchema)]
 pub struct RegistryEntry {
     pub package_type: String,
     pub enabled: bool,
+    pub capabilities: RegistryCapabilities,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RegistryCapabilities {
+    /// Whether this package format supports withdrawing and restoring versions.
+    pub yank: bool,
+}
+
+fn supports_yank(package_type: &str) -> bool {
+    rg_core::package_registry::adapter::get_adapter(package_type)
+        .is_some_and(|adapter| adapter.supports_yank())
 }
 
 /// Helper: generate a standardized JSON error response via AppError.
@@ -397,7 +409,7 @@ pub async fn list_npm_packages(
         ("name" = String, Path, description = "repo name"),
     ),
     responses(
-        (status = 200, description = "Success", body = serde_json::Value),
+        (status = 200, description = "Registries and supported operations", body = RegistryListResponse),
         (status = 404, description = "Repository not found", body = serde_json::Value),
         (status = 500, description = "Server error", body = serde_json::Value),
     ),
@@ -417,6 +429,9 @@ pub async fn list_registries(
             registries: registries
                 .into_iter()
                 .map(|r| RegistryEntry {
+                    capabilities: RegistryCapabilities {
+                        yank: supports_yank(&r.package_type),
+                    },
                     package_type: r.package_type,
                     enabled: r.enabled,
                 })
@@ -664,10 +679,7 @@ pub async fn yank_version(
 
     // Q4.1: yank only applies to package types whose protocol gives the
     // flag real semantics (e.g. cargo sparse index); reject others with 400.
-    let supported = rg_core::package_registry::adapter::get_adapter(&pkg_type)
-        .map(|a| a.supports_yank())
-        .unwrap_or(false);
-    if !supported {
+    if !supports_yank(&pkg_type) {
         return err(
             StatusCode::BAD_REQUEST,
             &format!("yank is not supported for package type '{pkg_type}'"),

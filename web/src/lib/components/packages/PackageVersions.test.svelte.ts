@@ -7,6 +7,7 @@ vi.mock('$lib/i18n', () => ({
 }));
 
 const packagesDelete = vi.fn();
+const packagesYank = vi.fn();
 const packagesDownloadUrl = vi.fn(
   (owner: string, repo: string, format: string, name: string, ver: string, filename: string) =>
     `/api/v1/repos/${owner}/${repo}/packages/${format}/${name}/${ver}/${filename}`
@@ -14,6 +15,7 @@ const packagesDownloadUrl = vi.fn(
 vi.mock('$lib/api/client.svelte', () => ({
   packages: {
     delete: (...a: unknown[]) => packagesDelete(...a),
+    yank: (...a: unknown[]) => packagesYank(...a),
     downloadUrl: (
       owner: string,
       repo: string,
@@ -52,6 +54,7 @@ function renderIt(props: Record<string, unknown> = {}) {
 describe('PackageVersions.svelte', () => {
   beforeEach(() => {
     packagesDelete.mockReset();
+    packagesYank.mockReset();
     packagesDownloadUrl.mockClear();
   });
 
@@ -70,10 +73,42 @@ describe('PackageVersions.svelte', () => {
     expect(screen.getByText('512 B')).toBeInTheDocument();
   });
 
+  it('shows read-only controls when the viewer cannot write, even for a yank-capable package', () => {
+    renderIt({ supportsYank: true });
+
+    expect(screen.queryByRole('button', { name: 'common.delete' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'packages.yank' })).toBeNull();
+    expect(screen.getByRole('link', { name: 'v1.2.0' })).toBeInTheDocument();
+  });
+
+  it('offers deletion alone when the format cannot yank', () => {
+    renderIt({ canWrite: true });
+
+    expect(screen.getByRole('button', { name: 'common.delete' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'packages.yank' })).toBeNull();
+  });
+
+  it.each([false, true])('toggles the server yank flag from %s when permitted', async (isYanked) => {
+    packagesYank.mockResolvedValue(undefined);
+    const onRefresh = vi.fn();
+    renderIt({
+      format: 'cargo',
+      name: 'mypkg',
+      versions: [{ ...versions[0], is_yanked: isYanked }],
+      canWrite: true,
+      supportsYank: true,
+      onRefresh,
+    });
+
+    await fireEvent.click(screen.getByRole('button', { name: isYanked ? 'packages.unyank' : 'packages.yank' }));
+    expect(packagesYank).toHaveBeenCalledWith('alice', 'demo', 'cargo', 'mypkg', '1.2.0', !isYanked);
+    expect(onRefresh).toHaveBeenCalledTimes(1);
+  });
+
   it('deletes a version after confirmation and refreshes', async () => {
     packagesDelete.mockResolvedValue(undefined);
     const onRefresh = vi.fn().mockResolvedValue(undefined);
-    renderIt({ onRefresh });
+    renderIt({ onRefresh, canWrite: true });
 
     // Two delete buttons pre-confirm; click the header one to arm confirm.
     await fireEvent.click(screen.getAllByText('common.delete')[0]);
@@ -87,7 +122,7 @@ describe('PackageVersions.svelte', () => {
   });
 
   it('cancelling the confirm keeps the version', async () => {
-    renderIt();
+    renderIt({ canWrite: true });
 
     await fireEvent.click(screen.getAllByText('common.delete')[0]);
     await fireEvent.click(screen.getByText('common.cancel'));
@@ -96,7 +131,7 @@ describe('PackageVersions.svelte', () => {
 
   it('shows the error banner when deletion fails', async () => {
     packagesDelete.mockRejectedValue(new Error('still referenced'));
-    renderIt();
+    renderIt({ canWrite: true });
 
     await fireEvent.click(screen.getAllByText('common.delete')[0]);
     await fireEvent.click(screen.getAllByText('common.delete')[1]);

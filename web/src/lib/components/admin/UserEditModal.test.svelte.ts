@@ -57,13 +57,26 @@ describe('UserEditModal.svelte', () => {
     await waitFor(() =>
       expect(updateUser).toHaveBeenCalledWith(5, {
         display_name: 'Bobby Tables',
-        bio: undefined,
+        bio: null,
         is_admin: true,
         is_active: true,
       })
     );
     await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
+  });
+
+  it('omits unchanged profile fields', async () => {
+    updateUser.mockResolvedValue(undefined);
+    render(UserEditModal, { user, onClose: () => {}, onSaved: () => {} });
+
+    await fireEvent.click(screen.getByText('common.save'));
+    expect(updateUser).toHaveBeenCalledWith(5, {
+      display_name: undefined,
+      bio: undefined,
+      is_admin: false,
+      is_active: true,
+    });
   });
 
   it('shows the inline error and stays open on failure', async () => {

@@ -67,8 +67,8 @@ interface AdminPackageQuery {
 }
 
 export interface UpdateUserData {
-  display_name?: string;
-  bio?: string;
+  display_name?: string | null;
+  bio?: string | null;
   is_admin?: boolean;
   is_active?: boolean;
 }

@@ -1,4 +1,4 @@
-import { qs, request } from './_base.svelte';
+import { downloadApiFile, qs, request, withApiBase } from './_base.svelte';
 
 /** A publisher's claim, never a verified statement about who controls the name. */
 export const USER_CONTENT = 'user_content';
@@ -179,6 +179,10 @@ export interface McpPublishOutcome {
   ownership: string;
 }
 
+function skillArchivePath(owner: string, repo: string, skill: string, version: string): string {
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/skills/${encodeURIComponent(skill)}/versions/${encodeURIComponent(version)}/archive`;
+}
+
 /** Cross-repository discovery of published skills. */
 export const skillRegistry = {
   discover: (params: { q?: string; limit?: number; cursor?: string } = {}) =>
@@ -212,7 +216,9 @@ export const skillRegistry = {
       `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/resolve${qs({ constraint })}`,
     ),
   archiveUrl: (owner: string, repo: string, skill: string, version: string) =>
-    `/repos/${owner}/${repo}/skills/${encodeURIComponent(skill)}/versions/${encodeURIComponent(version)}/archive`,
+    withApiBase(skillArchivePath(owner, repo, skill, version)),
+  downloadArchive: (owner: string, repo: string, skill: string, version: string) =>
+    downloadApiFile(skillArchivePath(owner, repo, skill, version), `${skill}-${version}.tar.gz`),
   publish: (owner: string, repo: string, body: { path?: string; ref: string; version?: string }) =>
     request<SkillPublishOutcome>(`/repos/${owner}/${repo}/skills/publish`, {
       method: 'POST',

@@ -334,16 +334,38 @@ async fn protected_environment_requires_authorized_approval_before_release() {
 /// by name, forging CI results. It must require write access.
 #[tokio::test]
 async fn external_ci_webhook_requires_write_access() {
-    let (base, _db) = spawn_test_app_with_db().await;
+    let (base, _db) = common::spawn_test_app_on_env_db().await;
     let client = reqwest::Client::new();
     let (owner_token, _owner_id) =
         register_full(&base, "extci_owner", "extci_owner@example.com").await;
     let (other_token, _other_id) =
         register_full(&base, "extci_other", "extci_other@example.com").await;
-    let _ = create_private_repo(&base, &owner_token, "external-ci").await;
+    client
+        .post(format!("{base}/api/v1/repos"))
+        .bearer_auth(&owner_token)
+        .json(&serde_json::json!({"name": "external-ci", "is_private": true, "auto_init": true}))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    let log = client
+        .get(format!(
+            "{base}/api/v1/repos/extci_owner/external-ci/log?limit=1"
+        ))
+        .bearer_auth(&owner_token)
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    let sha = log["commits"][0]["sha"].as_str().unwrap();
 
     let payload = serde_json::json!({
-        "sha": "0123456789abcdef0123456789abcdef01234567",
+        "sha": sha,
         "context": "jenkins/forge",
         "state": "success",
         "description": "forged"

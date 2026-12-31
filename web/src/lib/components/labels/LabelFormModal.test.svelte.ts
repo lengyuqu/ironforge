@@ -86,6 +86,20 @@ describe('LabelFormModal.svelte', () => {
     );
   });
 
+  it.each([['old', undefined], ['', null]])('sends the expected PATCH value for description %j', async (input, expected) => {
+    labelsUpdate.mockResolvedValue(undefined);
+    const label: Label = { id: 9, name: 'bug', color: '#ff0000', description: 'old' };
+    render(LabelFormModal, { owner: 'alice', repo: 'demo', label, onClose: () => {}, onSaved: () => {} });
+
+    await fireEvent.input(screen.getByLabelText('settings.label_desc'), { target: { value: input } });
+    await fireEvent.click(screen.getByText('settings.save_label'));
+    expect(labelsUpdate).toHaveBeenCalledWith('alice', 'demo', 9, {
+      name: 'bug',
+      color: '#ff0000',
+      description: expected,
+    });
+  });
+
   it('blocks submission when the name is blank', async () => {
     render(LabelFormModal, { owner: 'alice', repo: 'demo', label: null, onClose: () => {}, onSaved: () => {} });
 

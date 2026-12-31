@@ -16,6 +16,8 @@
     packageName,
     versions,
     onRefresh,
+    canWrite = false,
+    supportsYank = false,
   }: {
     owner: string;
     repo: string;
@@ -26,6 +28,8 @@
     packageName: string;
     versions: PackageVersionResponse[];
     onRefresh: () => void | Promise<void>;
+    canWrite?: boolean;
+    supportsYank?: boolean;
   } = $props();
 
   let deletingVersion = $state<string | null>(null);
@@ -77,6 +81,7 @@
   }
 
   async function handleDeleteVersion(version: string) {
+    if (!canWrite || deletingVersion) return;
     deletingVersion = version;
     error = '';
     try {
@@ -94,6 +99,7 @@
    * exact version but is hidden from resolution, which is why it is a
    * separate action from deleting it. */
   async function handleYank(version: PackageVersionResponse) {
+    if (!canWrite || !supportsYank || yankingVersion) return;
     const next = !version.is_yanked;
     try {
       yankingVersion = version.version;
@@ -130,27 +136,25 @@
               {t('common.copy')} {t('packages.install')}
             </button>
           {/if}
-          <button
-            type="button"
-            class="copy-btn"
-            disabled={yankingVersion === version.version}
-            onclick={() => handleYank(version)}
-          >
-            {yankingVersion === version.version
-              ? t('packages.yanking')
-              : version.is_yanked
-                ? t('packages.unyank')
-                : t('packages.yank')}
-          </button>
-          <button
-            class="danger-btn"
-            onclick={() => {
-              deletingVersion = version.version;
-              confirmDelete = version.version;
-            }}
-          >
-            {t('common.delete')}
-          </button>
+          {#if canWrite && supportsYank}
+            <button
+              type="button"
+              class="copy-btn"
+              disabled={yankingVersion !== null}
+              onclick={() => handleYank(version)}
+            >
+              {yankingVersion === version.version
+                ? t('packages.yanking')
+                : version.is_yanked
+                  ? t('packages.unyank')
+                  : t('packages.yank')}
+            </button>
+          {/if}
+          {#if canWrite}
+            <button type="button" class="danger-btn" onclick={() => (confirmDelete = version.version)}>
+              {t('common.delete')}
+            </button>
+          {/if}
         </div>
       </div>
 
@@ -172,21 +176,20 @@
         </div>
       {/if}
 
-      {#if confirmDelete === version.version}
+      {#if canWrite && confirmDelete === version.version}
         <div class="delete-confirm">
           <span>
             {t('packages.delete_confirm', { name: packageName, version: version.version }) ||
               `Delete ${packageName} ${version.version}?`}
           </span>
-          <button class="danger-btn" onclick={() => handleDeleteVersion(version.version)}>
+          <button type="button" class="danger-btn" disabled={deletingVersion !== null} onclick={() => handleDeleteVersion(version.version)}>
             {t('common.delete')}
           </button>
           <button
+            type="button"
             class="secondary-btn"
-            onclick={() => {
-              confirmDelete = null;
-              deletingVersion = null;
-            }}
+            disabled={deletingVersion !== null}
+            onclick={() => (confirmDelete = null)}
           >
             {t('common.cancel')}
           </button>
