@@ -43,6 +43,76 @@ pub async fn create(
     .await
 }
 
+/// Close every active reservation for this agent in the account transaction.
+pub async fn close_for_agent(
+    tx: &DatabaseTransaction,
+    agent_id: i64,
+    agent_username: &str,
+) -> Result<u64, DbErr> {
+    // The registrant may be the agent's owner. Resolve the first agent segment
+    // instead, including nested directories and legacy numeric aliases.
+    let candidates = Entity::find()
+        .select_only()
+        .column(agent_draft_namespace::Column::Id)
+        .column(agent_draft_namespace::Column::Prefix)
+        .filter(agent_draft_namespace::Column::State.eq(STATE_ACTIVE))
+        .into_tuple::<(i64, String)>()
+        .all(tx)
+        .await?;
+
+    let mut ids = Vec::new();
+    for (id, prefix) in candidates {
+        let Some((segment, _)) = prefix
+            .strip_prefix("agent/")
+            .and_then(|p| p.split_once('/'))
+        else {
+            continue;
+        };
+        let matches = if let Ok(segment_id) = segment.parse::<i64>() {
+            segment_id == agent_id
+        } else if segment == agent_username {
+            true
+        } else if segment.eq_ignore_ascii_case(agent_username) {
+            // A case variant was accepted only when the username lookup uses
+            // a case-insensitive collation.
+            crate::entities::user::Entity::find_by_id(agent_id)
+                .filter(crate::entities::user::Column::Username.eq(segment))
+                .one(tx)
+                .await?
+                .is_some()
+        } else {
+            false
+        };
+        if matches {
+            ids.push(id);
+        }
+    }
+
+    let now = Utc::now();
+    let mut closed = 0;
+    for ids in ids.chunks(500) {
+        let result = Entity::update_many()
+            .col_expr(
+                agent_draft_namespace::Column::State,
+                Expr::value(STATE_EXPIRING),
+            )
+            .col_expr(
+                agent_draft_namespace::Column::ExpiresAt,
+                Expr::case(
+                    Expr::col(agent_draft_namespace::Column::ExpiresAt).gt(now),
+                    now,
+                )
+                .finally(Expr::col(agent_draft_namespace::Column::ExpiresAt)),
+            )
+            .filter(agent_draft_namespace::Column::State.eq(STATE_ACTIVE))
+            .filter(agent_draft_namespace::Column::Id.is_in(ids.iter().copied()))
+            .exec(tx)
+            .await?;
+        closed += result.rows_affected;
+    }
+    Ok(closed)
+}
+
 pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<Model>, DbErr> {
     Entity::find_by_id(id).one(db).await
 }
