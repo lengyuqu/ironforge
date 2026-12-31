@@ -72,7 +72,9 @@
         await labels.update(owner, repo, label.id, {
           name: formData.name.trim(),
           color: formData.color,
-          description: formData.description.trim() || undefined
+          description: formData.description === (label.description ?? '')
+            ? undefined
+            : formData.description.trim() || null,
         });
         toast.success(t('settings.save_label', 'Label saved'));
       } else {

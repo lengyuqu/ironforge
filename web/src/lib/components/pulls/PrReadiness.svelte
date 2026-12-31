@@ -2,7 +2,7 @@
   // Merge-readiness panel: the structured answer to "what stands between this
   // pull request and a merge" — conflicts, branch-protection gates, required
   // checks — plus the one action that clears the common "base moved on" case.
-  import { pulls, type MergeReadiness } from '$lib/api/pulls';
+  import { pulls, type GateResult, type MergeReadiness } from '$lib/api/pulls';
   import { createT } from '$lib/i18n';
   import { toast } from '$lib/components/toast.svelte';
   import { createLatest } from '$lib/utils/latest';
@@ -26,6 +26,13 @@
   }: Props = $props();
 
   const t = createT();
+  const gateOrder: Record<GateResult, number> = {
+    FAIL: 0,
+    UNKNOWN: 1,
+    WARN: 2,
+    PASS: 3,
+    NOT_APPLICABLE: 4,
+  };
 
   let readiness = $state<MergeReadiness | null>(null);
   let loading = $state(true);
@@ -71,13 +78,13 @@
     }
   }
 
-  const failing = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'fail'));
-  const unknown = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'unknown'));
-  const passed = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'pass'));
+  const gates = $derived([...(readiness?.gates ?? [])].sort(
+    (a, b) => gateOrder[a.result] - gateOrder[b.result],
+  ));
   const canUpdateBranch = $derived(
-    Boolean(readiness?.head?.sha) &&
-      readiness?.merge?.head_contains_base === false &&
-      readiness?.state === 'open',
+    !!readiness?.head?.sha && readiness.actions?.some(
+      (action) => action.method === 'POST' && action.path.endsWith('/update-branch'),
+    ) === true,
   );
 </script>
 
@@ -115,10 +122,15 @@
       </ul>
     {/if}
 
-    {#if failing.length || unknown.length || passed.length}
+    {#if gates.length}
       <ul class="gate-list">
-        {#each [...failing, ...unknown, ...passed] as gate (gate.code + gate.gate)}
-          <li class="gate" class:fail={gate.result === 'fail'} class:unknown={gate.result === 'unknown'}>
+        {#each gates as gate (`${gate.gate}:${gate.code}`)}
+          <li
+            class="gate"
+            class:fail={gate.result === 'FAIL'}
+            class:unknown={gate.result === 'UNKNOWN'}
+            class:warn={gate.result === 'WARN'}
+          >
             <span class="gate-code"><code>{gate.code}</code></span>
             {#if gate.detail}<span class="gate-detail">{gate.detail}</span>{/if}
           </li>
@@ -215,7 +227,8 @@
     color: var(--red);
   }
 
-  .gate.unknown .gate-code code {
+  .gate.unknown .gate-code code,
+  .gate.warn .gate-code code {
     color: var(--yellow, #d29922);
   }
 

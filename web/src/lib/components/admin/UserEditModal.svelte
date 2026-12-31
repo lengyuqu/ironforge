@@ -31,8 +31,8 @@
     error = '';
     try {
       await admin.updateUser(user.id, {
-        display_name: editDisplayName || undefined,
-        bio: editBio || undefined,
+        display_name: editDisplayName === (user.display_name ?? '') ? undefined : editDisplayName || null,
+        bio: editBio === (user.bio ?? '') ? undefined : editBio || null,
         is_admin: editIsAdmin,
         is_active: editIsActive,
       });

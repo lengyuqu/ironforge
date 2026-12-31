@@ -15,6 +15,7 @@ export interface PackageSummaryResponse {
 interface PackageRegistry {
   package_type: string;
   enabled: boolean;
+  capabilities?: { yank: boolean };
 }
 
 interface PackageListByTypeResponse {
@@ -109,6 +110,8 @@ function filterPackagesByQuery(packages: PackageSummaryResponse[], query?: strin
 }
 
 export const packages = {
+  registries: (owner: string, repo: string) =>
+    request<RegistryListResponse>(`/repos/${owner}/${repo}/packages`),
   containerTags: (owner: string, repo: string, signal?: AbortSignal) =>
     request<{ image: string; tags: string[] }>(`/repos/${owner}/${repo}/packages/container-tags`, { signal }),
   list: async (owner: string, repo: string, pkg_type?: string, page?: number, perPage?: number, query?: string) => {
@@ -126,7 +129,7 @@ export const packages = {
       };
     }
 
-    const reg = await request<RegistryListResponse>(`/repos/${owner}/${repo}/packages`);
+    const reg = await packages.registries(owner, repo);
     const regTypes = reg.registries.filter((r) => r.enabled).map((r) => r.package_type);
 
     if (regTypes.length === 0) {

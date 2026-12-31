@@ -4,6 +4,7 @@
   import EmptyState from '$lib/components/EmptyState.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
   import Modal from '$lib/components/Modal.svelte';
+  import { toast } from '$lib/components/toast.svelte';
   import {
     skillRegistry,
     type SkillDetail,
@@ -43,6 +44,7 @@
   let openedFile = $state<SkillTextFile | null>(null);
   let openedPath = $state<string | null>(null);
   let fileLoading = $state(false);
+  let downloading = $state(false);
 
   let constraint = $state('');
   let resolved = $state<ResolvedSkill | null>(null);
@@ -141,6 +143,18 @@
       detailError = toErrorMessage(e, t('registry.file_failed'));
     } finally {
       fileLoading = false;
+    }
+  }
+
+  async function downloadArchive(version: string) {
+    if (!detail || downloading) return;
+    downloading = true;
+    try {
+      await skillRegistry.downloadArchive(owner, repo, detail.name, version);
+    } catch (e) {
+      toast.error(toErrorMessage(e, t('repo.download_failed')));
+    } finally {
+      downloading = false;
     }
   }
 
@@ -269,9 +283,14 @@
                 <button type="button" class="btn btn-sm btn-secondary" onclick={() => openVersion(version.version)}>
                   {t('common.view')}
                 </button>
-                <a class="btn btn-sm btn-outline" href={skillRegistry.archiveUrl(owner, repo, detail.name, version.version)}>
+                <button
+                  type="button"
+                  class="btn btn-sm btn-outline"
+                  disabled={downloading}
+                  onclick={() => downloadArchive(version.version)}
+                >
                   {t('registry.download_archive')}
-                </a>
+                </button>
               </td>
             </tr>
           {/each}

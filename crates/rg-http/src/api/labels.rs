@@ -37,7 +37,7 @@ pub struct UpdateLabelRequest {
     pub color: Option<String>,
     /// Tri-state: absent leaves the stored description alone, JSON `null`
     /// clears it, a string replaces it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "crate::api::issues::de_clearable_str")]
     pub description: Option<Option<String>>,
 }
 
@@ -212,7 +212,7 @@ pub async fn create_label(
         ("name" = String, Path, description = "name"),
         ("id" = i64, Path, description = "id"),
     ),
-    request_body(content = serde_json::Value),
+    request_body = UpdateLabelRequest,
     responses(
         (status = 200, description = "Updated", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),

@@ -13,9 +13,13 @@
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
   import { packageFormatLabel } from '$lib/packageFormats';
+  import { getRepoContext } from '$lib/stores/repoContext.svelte';
+  import { isLoggedIn } from '$lib/stores/auth.svelte';
 
   const t = createT();
   const latest = createLatest();
+  const repoContext = getRepoContext();
+  const canWrite = $derived(isLoggedIn() && repoContext?.repoInfo?.viewer_can_write === true);
 
   let owner = $derived(page.params.owner!);
   let repo = $derived(page.params.repo!);
@@ -25,12 +29,14 @@
 
   let packageInfo = $state<PackageDetailResponse | null>(null);
   let versions = $state<PackageVersionResponse[]>([]);
+  let supportsYank = $state(false);
   let visibleVersions = $derived(selectedVersion == null ? versions : versions.filter((version) => version.version === selectedVersion));
   let loading = $state(true);
   let error = $state('');
 
   $effect(() => {
     void loadPackage();
+    return latest.invalidate;
   });
 
   async function loadPackage() {
@@ -41,14 +47,21 @@
     const isCurrent = latest.begin();
     loading = true;
     error = '';
+    packageInfo = null;
+    versions = [];
+    supportsYank = false;
     try {
-      const [info, versionRes] = await Promise.all([
+      const [info, versionRes, registries] = await Promise.all([
         packages.get(reqOwner, reqRepo, reqFormat, reqName),
         packages.getVersions(reqOwner, reqRepo, reqFormat, reqName),
+        packages.registries(reqOwner, reqRepo).catch(() => null),
       ]);
       if (!isCurrent()) return;
       packageInfo = info;
       versions = versionRes.versions || [];
+      supportsYank = registries?.registries.some(
+        (entry) => entry.package_type === reqFormat.toLowerCase() && entry.capabilities?.yank === true,
+      ) === true;
     } catch (e) {
       if (!isCurrent()) return;
       error = toErrorMessage(e, t('common.unknown_error'));
@@ -90,13 +103,15 @@
       <EmptyState title={t('packages.no_versions')} />
     {:else}
       <PackageVersions
-      owner={owner!}
-      repo={repo!}
-      format={format!}
-      name={name!}
-      packageName={packageInfo.name}
-      versions={visibleVersions}
-      onRefresh={loadPackage}
+        {owner}
+        {repo}
+        {format}
+        {name}
+        packageName={packageInfo.name}
+        versions={visibleVersions}
+        {canWrite}
+        {supportsYank}
+        onRefresh={loadPackage}
       />
     {/if}
   </div>

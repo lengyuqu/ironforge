@@ -11,7 +11,7 @@ export const labels = {
       method: 'POST',
       body: JSON.stringify({ name, color, description }),
     }),
-  update: (owner: string, repo: string, id: number, data: { name?: string; color?: string; description?: string }) =>
+  update: (owner: string, repo: string, id: number, data: { name?: string; color?: string; description?: string | null }) =>
     request<Label>(`/repos/${owner}/${repo}/labels/${id}`, {
       method: 'PATCH',
       body: JSON.stringify(data),
