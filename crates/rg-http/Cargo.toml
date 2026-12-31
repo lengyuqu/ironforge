@@ -52,6 +52,7 @@ flate2 = "1"
 zip = { workspace = true }
 socket2 = "0.6"
 jsonwebtoken = { workspace = true }
+totp-rs = { workspace = true }
 tokio-tungstenite = "0.30"
 ed25519-dalek = { workspace = true }
 tracing-subscriber = { workspace = true }

@@ -13,6 +13,8 @@ export interface User {
   is_admin: boolean;
   /** ISO 8601 */
   created_at?: string;
+  auth_provider?: string;
+  has_local_password?: boolean;
 }
 
 // Repository row as returned by GET /repos/explore (enriched with owner_name).

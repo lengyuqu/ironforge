@@ -12,6 +12,7 @@ export interface MfaEnableResponse {
 }
 
 export interface MfaBackupStatus {
+  enabled?: boolean;
   total: number;
   unused: number;
   codes: { used: boolean; used_at?: string | null; created_at: string }[];
@@ -27,9 +28,9 @@ export const mfa = {
     }),
   backup: () =>
     request<MfaBackupStatus>('/users/mfa/backup'),
-  disable: (password: string) =>
+  disable: (proof: { password: string } | { code: string; backup: boolean }) =>
     request<void>('/users/mfa/disable', {
       method: 'POST',
-      body: JSON.stringify({ password }),
+      body: JSON.stringify(proof),
     }),
 };

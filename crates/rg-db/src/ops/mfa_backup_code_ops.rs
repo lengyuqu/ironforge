@@ -1,4 +1,5 @@
 //! MFA backup code operations.
+use sea_orm::sea_query::Expr;
 use sea_orm::*;
 use sha2::{Digest, Sha256};
 
@@ -21,18 +22,13 @@ pub fn generate_codes(n: usize) -> Vec<String> {
         .collect()
 }
 
-/// Store backup codes for a user (replaces existing unused ones).
-pub async fn set_codes(
-    db: &DatabaseConnection,
+/// Store the backup codes for a new enrollment.
+pub async fn set_codes<C: ConnectionTrait>(
+    db: &C,
     user_id: i64,
     codes: &[String],
 ) -> Result<(), DbErr> {
-    // Delete unused codes for this user
-    Entity::delete_many()
-        .filter(mfa_backup_code::Column::UserId.eq(user_id))
-        .filter(mfa_backup_code::Column::Used.eq(false))
-        .exec(db)
-        .await?;
+    delete_codes(db, user_id).await?;
 
     let now = chrono::Utc::now();
     for code in codes {
@@ -49,29 +45,33 @@ pub async fn set_codes(
     Ok(())
 }
 
-/// Verify a backup code. Returns true if valid and marks it used.
-pub async fn verify_and_consume(
-    db: &DatabaseConnection,
+/// Discard every code in the previous enrollment.
+pub async fn delete_codes<C: ConnectionTrait>(db: &C, user_id: i64) -> Result<(), DbErr> {
+    Entity::delete_many()
+        .filter(mfa_backup_code::Column::UserId.eq(user_id))
+        .exec(db)
+        .await?;
+    Ok(())
+}
+
+/// Verify and consume a backup code in one write.
+pub async fn verify_and_consume<C: ConnectionTrait>(
+    db: &C,
     user_id: i64,
     code: &str,
 ) -> Result<bool, DbErr> {
-    let hash = hash_code(code);
-    let some = Entity::find()
+    let result = Entity::update_many()
+        .col_expr(mfa_backup_code::Column::Used, Expr::value(true))
+        .col_expr(
+            mfa_backup_code::Column::UsedAt,
+            Expr::value(chrono::Utc::now()),
+        )
         .filter(mfa_backup_code::Column::UserId.eq(user_id))
-        .filter(mfa_backup_code::Column::CodeHash.eq(hash))
+        .filter(mfa_backup_code::Column::CodeHash.eq(hash_code(code)))
         .filter(mfa_backup_code::Column::Used.eq(false))
-        .one(db)
+        .exec(db)
         .await?;
-
-    if let Some(m) = some {
-        let mut am: mfa_backup_code::ActiveModel = m.into();
-        am.used = Set(true);
-        am.used_at = Set(Some(chrono::Utc::now()));
-        am.update(db).await?;
-        Ok(true)
-    } else {
-        Ok(false)
-    }
+    Ok(result.rows_affected > 0)
 }
 
 /// List backup codes status for a user.

@@ -17,8 +17,8 @@ use crate::entities::agent_draft_namespace::{
 /// Register a prefix. The unique `(repo_id, prefix)` key is the only
 /// concurrency control needed: two simultaneous creates leave one row and the
 /// caller sees the conflict and re-reads it.
-pub async fn create(
-    db: &DatabaseConnection,
+pub async fn create<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     prefix: &str,
     owner_user_id: i64,
@@ -114,12 +114,12 @@ pub async fn close_for_agent(
     Ok(closed)
 }
 
-pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<Model>, DbErr> {
+pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<Model>, DbErr> {
     Entity::find_by_id(id).one(db).await
 }
 
-pub async fn find_by_repo_and_prefix(
-    db: &DatabaseConnection,
+pub async fn find_by_repo_and_prefix<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     prefix: &str,
 ) -> Result<Option<Model>, DbErr> {
@@ -190,8 +190,8 @@ pub async fn close_gate(db: &DatabaseConnection, id: i64) -> Result<bool, DbErr>
 }
 
 /// `expiring` → `active` after a successful extend.
-pub async fn reopen_gate(
-    db: &DatabaseConnection,
+pub async fn reopen_gate<C: ConnectionTrait>(
+    db: &C,
     id: i64,
     expires_at: DateTime<Utc>,
     extended_count: i32,
@@ -210,14 +210,15 @@ pub async fn reopen_gate(
             Expr::value(extended_count),
         )
         .filter(agent_draft_namespace::Column::Id.eq(id))
+        .filter(agent_draft_namespace::Column::State.eq(STATE_EXPIRING))
         .exec(db)
         .await?;
     Ok(result.rows_affected > 0)
 }
 
 /// Move an `active` namespace's deadline forward.
-pub async fn extend(
-    db: &DatabaseConnection,
+pub async fn extend<C: ConnectionTrait>(
+    db: &C,
     id: i64,
     expires_at: DateTime<Utc>,
     extended_count: i32,

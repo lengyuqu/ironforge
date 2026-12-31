@@ -3,7 +3,7 @@
 //! Endpoints:
 //!   POST   /users/mfa/setup    — Generate TOTP secret + QR code
 //!   POST   /users/mfa/enable   — Verify TOTP code and enable MFA
-//!   POST   /users/mfa/disable  — Disable MFA (requires password)
+//!   POST   /users/mfa/disable  — Disable MFA with a password or second factor
 //!   POST   /users/mfa/verify   — Verify TOTP code (during login)
 //!   GET    /users/mfa/backup   — Get backup codes
 //!   POST   /users/mfa/backup   — Verify and use a backup code
@@ -14,13 +14,18 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use sea_orm::{DatabaseTransaction, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing;
 use utoipa::ToSchema;
 
-use crate::api::auth::{extract_user_id, AUTH_COOKIE_NAME};
+use crate::api::auth::{extract_claims, extract_user_id, AUTH_COOKIE_NAME};
+use crate::api::users::{build_clear_cookie, is_https_request};
 use crate::error::AppError;
 use crate::AppState;
+
+use rg_db::entities::user::Model as User;
+use rg_db::ops::{identity_ops, mfa_backup_code_ops, user_ops};
 
 pub(crate) const MFA_CHALLENGE_COOKIE: &str = "ironforge_mfa_challenge";
 
@@ -92,6 +97,27 @@ async fn record_mfa_attempt(
     locked
 }
 
+/// Recheck the session under the account write lock. A concurrent disable
+/// may have revoked a request already admitted by the session middleware.
+async fn lock_session(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(DatabaseTransaction, User), AppError> {
+    let claims = extract_claims(headers, &state.jwt_secret)
+        .ok_or_else(|| AppError::unauthorized("unauthorized"))?;
+    let user_id = claims
+        .sub
+        .parse::<i64>()
+        .map_err(|_| AppError::unauthorized("unauthorized"))?;
+    let tx = state.db.begin().await.map_err(AppError::from)?;
+    identity_ops::lock_user(&tx, user_id).await?;
+    let user = user_ops::find_by_id(&tx, user_id)
+        .await?
+        .filter(|user| user.is_active && user.token_version == claims.ver)
+        .ok_or_else(|| AppError::unauthorized("unauthorized"))?;
+    Ok((tx, user))
+}
+
 #[derive(Debug, Serialize, ToSchema)]
 pub struct SetupMfaResponse {
     secret: String,
@@ -108,7 +134,7 @@ pub struct SetupMfaResponse {
     responses(
         (status = 200, description = "TOTP secret and QR code generated", body = SetupMfaResponse),
         (status = 401, description = "Unauthorized"),
-        (status = 404, description = "User not found"),
+        (status = 409, description = "MFA is already enabled"),
         (status = 500, description = "Internal server error"),
     ),
 )]
@@ -116,17 +142,10 @@ pub async fn setup_mfa(
     State(state): State<AppState>,
     headers: HeaderMap,
 ) -> Result<Json<SetupMfaResponse>, AppError> {
-    let user_id = extract_user_id(&headers, &state.jwt_secret)
-        .ok_or_else(|| AppError::unauthorized("unauthorized"))?;
-
-    // Get username to include in TOTP label
-    let user = rg_db::ops::user_ops::find_by_id(&state.db, user_id)
-        .await
-        .map_err(|e| {
-            tracing::error!("DB error: {}", e);
-            AppError::internal("database error")
-        })?
-        .ok_or_else(|| AppError::not_found("user not found"))?;
+    let (tx, user) = lock_session(&state, &headers).await?;
+    if user.mfa_enabled {
+        return Err(AppError::conflict("MFA is already enabled"));
+    }
 
     let (secret, otpauth_url, _qr_text) =
         rg_core::auth::totp::generate_secret(&user.username, "IronForge").map_err(|e| {
@@ -143,12 +162,8 @@ pub async fn setup_mfa(
         AppError::internal("encryption failed")
     })?;
 
-    rg_db::ops::user_ops::update_totp_secret(&state.db, user_id, &enc_secret)
-        .await
-        .map_err(|e| {
-            tracing::error!("DB error: {}", e);
-            AppError::internal("database error")
-        })?;
+    user_ops::update_totp_secret(&tx, user.id, &enc_secret).await?;
+    tx.commit().await?;
 
     Ok(Json(SetupMfaResponse {
         secret,
@@ -179,7 +194,7 @@ pub struct EnableMfaResponse {
         (status = 200, description = "MFA enabled successfully with backup codes", body = EnableMfaResponse),
         (status = 400, description = "Invalid TOTP code or MFA not set up"),
         (status = 401, description = "Unauthorized"),
-        (status = 404, description = "User not found"),
+        (status = 409, description = "MFA is already enabled"),
         (status = 500, description = "Internal server error"),
     ),
 )]
@@ -188,13 +203,10 @@ pub async fn enable_mfa(
     headers: HeaderMap,
     Json(req): Json<EnableMfaRequest>,
 ) -> Result<Json<EnableMfaResponse>, AppError> {
-    let user_id = extract_user_id(&headers, &state.jwt_secret)
-        .ok_or_else(|| AppError::unauthorized("unauthorized"))?;
-
-    let user = rg_db::ops::user_ops::find_by_id(&state.db, user_id)
-        .await
-        .map_err(AppError::from)?
-        .ok_or_else(|| AppError::not_found("user not found"))?;
+    let (tx, user) = lock_session(&state, &headers).await?;
+    if user.mfa_enabled {
+        return Err(AppError::conflict("MFA is already enabled"));
+    }
 
     // Decrypt the TOTP secret
     let enc_key = rg_core::auth::encryption::derive_key(&state.jwt_secret);
@@ -214,16 +226,10 @@ pub async fn enable_mfa(
         return Err(AppError::bad_request("invalid TOTP code"));
     }
 
-    // Enable MFA and store re-encrypted secret
-    rg_db::ops::user_ops::enable_mfa(&state.db, user_id, "totp")
-        .await
-        .map_err(AppError::from)?;
-
-    // Generate backup codes
-    let backup_codes = rg_db::ops::mfa_backup_code_ops::generate_codes(8);
-    rg_db::ops::mfa_backup_code_ops::set_codes(&state.db, user_id, &backup_codes)
-        .await
-        .map_err(AppError::from)?;
+    user_ops::enable_mfa(&tx, user.id, "totp").await?;
+    let backup_codes = mfa_backup_code_ops::generate_codes(8);
+    mfa_backup_code_ops::set_codes(&tx, user.id, &backup_codes).await?;
+    tx.commit().await?;
 
     Ok(Json(EnableMfaResponse {
         enabled: true,
@@ -399,9 +405,14 @@ pub async fn get_backup_codes(
     let user_id = extract_user_id(&headers, &state.jwt_secret)
         .ok_or_else(|| AppError::unauthorized("unauthorized"))?;
 
-    let codes = rg_db::ops::mfa_backup_code_ops::list_codes(&state.db, user_id)
-        .await
-        .map_err(AppError::from)?;
+    let user = user_ops::find_by_id(&state.db, user_id)
+        .await?
+        .ok_or_else(|| AppError::not_found("user not found"))?;
+    let codes = if user.mfa_enabled {
+        mfa_backup_code_ops::list_codes(&state.db, user_id).await?
+    } else {
+        Vec::new()
+    };
 
     let summary: Vec<serde_json::Value> = codes
         .iter()
@@ -415,6 +426,7 @@ pub async fn get_backup_codes(
         .collect();
 
     Ok(Json(serde_json::json!({
+        "enabled": user.mfa_enabled,
         "total": codes.len(),
         "unused": codes.iter().filter(|c| !c.used).count(),
         "codes": summary,
@@ -423,11 +435,16 @@ pub async fn get_backup_codes(
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct DisableMfaRequest {
-    password: String,
+    /// Local password for an account that can sign in with one.
+    password: Option<String>,
+    /// Authenticator or backup code for an account without a local password.
+    code: Option<String>,
+    #[serde(default)]
+    backup: bool,
 }
 
 /// POST /users/mfa/disable
-/// Disable MFA (requires current password for security).
+/// Disable MFA and revoke the account's active sessions.
 #[utoipa::path(
     post,
     path = "/users/mfa/disable",
@@ -435,8 +452,8 @@ pub struct DisableMfaRequest {
     request_body = DisableMfaRequest,
     responses(
         (status = 200, description = "MFA disabled successfully"),
-        (status = 401, description = "Unauthorized or invalid password"),
-        (status = 404, description = "User not found"),
+        (status = 400, description = "MFA is disabled or a required code is missing"),
+        (status = 401, description = "Unauthorized or invalid proof"),
         (status = 500, description = "Internal server error"),
     ),
 )]
@@ -444,50 +461,74 @@ pub async fn disable_mfa(
     State(state): State<AppState>,
     headers: HeaderMap,
     Json(req): Json<DisableMfaRequest>,
-) -> Result<Json<serde_json::Value>, AppError> {
-    let user_id = extract_user_id(&headers, &state.jwt_secret)
-        .ok_or_else(|| AppError::unauthorized("unauthorized"))?;
+) -> Result<impl IntoResponse, AppError> {
+    let (tx, user) = lock_session(&state, &headers).await?;
+    if !user.mfa_enabled {
+        return Err(AppError::bad_request("MFA not enabled"));
+    }
+    if user
+        .locked_until
+        .is_some_and(|until| until > chrono::Utc::now())
+    {
+        return Err(AppError::unauthorized("account is temporarily locked"));
+    }
 
-    let user = rg_db::ops::user_ops::find_by_id(&state.db, user_id)
-        .await
-        .map_err(AppError::from)?
-        .ok_or_else(|| AppError::not_found("user not found"))?;
-
-    // Verify the local password before disabling MFA. An account created by an
-    // SSO provider has no local password at all (`password_hash` is empty, so
-    // every verification fails), and demanding one left those users unable to
-    // ever turn MFA off again — the security feature became a one-way door.
-    // Their identity is re-proved by the provider instead: the session is the
-    // only credential they have.
-    if user.password_hash.trim().is_empty() {
-        if user.auth_provider == "local" {
-            // A local account without a password hash is broken, not passwordless.
-            return Err(AppError::internal("account has no password configured"));
-        }
-        tracing::info!(
-            user_id,
-            provider = %user.auth_provider,
-            "disabling MFA for an externally authenticated account"
-        );
+    let (valid, failure) = if identity_ops::has_local_password(&user) {
+        let password = req
+            .password
+            .as_deref()
+            .filter(|password| !password.is_empty());
+        let valid = password.is_some_and(|password| {
+            rg_core::auth::password::verify_password(password, &user.password_hash).unwrap_or(false)
+        });
+        (valid, "invalid password")
     } else {
-        let password_ok =
-            rg_core::auth::password::verify_password(&req.password, &user.password_hash)
-                .map_err(|_| AppError::unauthorized("invalid password"))?;
-        if !password_ok {
-            return Err(AppError::unauthorized("invalid password"));
+        let code = req
+            .code
+            .as_deref()
+            .map(str::trim)
+            .filter(|code| !code.is_empty())
+            .ok_or_else(|| AppError::bad_request("send an authenticator code or a backup code"))?;
+        if req.backup {
+            (
+                mfa_backup_code_ops::verify_and_consume(&tx, user.id, code).await?,
+                "invalid backup code",
+            )
+        } else {
+            let enc_key = rg_core::auth::encryption::derive_key(&state.jwt_secret);
+            let stored = user
+                .totp_secret
+                .as_deref()
+                .ok_or_else(|| AppError::internal("MFA secret missing"))?;
+            let secret = rg_core::auth::encryption::decrypt(stored, &enc_key)?;
+            (
+                rg_core::auth::totp::verify_code(&secret, code)?,
+                "invalid TOTP code",
+            )
         }
+    };
+
+    if !valid {
+        let locked = user_ops::record_failed_login(&tx, user.id, 5).await?;
+        tx.commit().await?;
+        return Err(AppError::unauthorized(if locked {
+            "account is temporarily locked"
+        } else {
+            failure
+        }));
     }
 
-    rg_db::ops::user_ops::disable_mfa(&state.db, user_id)
-        .await
-        .map_err(AppError::from)?;
+    user_ops::disable_mfa(&tx, user.id).await?;
+    mfa_backup_code_ops::delete_codes(&tx, user.id).await?;
+    user_ops::reset_login_failures(&tx, user.id).await?;
+    user_ops::bump_token_version(&tx, user.id).await?;
+    tx.commit().await?;
 
-    // Security-sensitive change: revoke all existing sessions (#5). The
-    // client re-authenticates with the freshly verified password.
-    if let Err(e) = rg_db::ops::user_ops::bump_token_version(&state.db, user_id).await {
-        tracing::error!(user_id, error = %e, "failed to bump token version after MFA disable");
-        return Err(AppError::internal("failed to disable MFA"));
-    }
-
-    Ok(Json(serde_json::json!({"disabled": true})))
+    Ok((
+        [(
+            axum::http::header::SET_COOKIE,
+            build_clear_cookie(is_https_request(&headers)),
+        )],
+        Json(serde_json::json!({"disabled": true})),
+    ))
 }

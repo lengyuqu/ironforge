@@ -24,8 +24,8 @@
 //! agents.
 
 use rg_db::entities::user::Model as User;
-use rg_db::ops::user_ops;
-use sea_orm::DatabaseConnection;
+use rg_db::ops::{agent_draft_ops, identity_ops, user_ops};
+use sea_orm::{ConnectionTrait, DatabaseConnection, TransactionTrait};
 
 use crate::error::{CoreError, CoreResult};
 
@@ -136,7 +136,7 @@ fn validate_description(description: Option<&str>) -> CoreResult<()> {
 
 /// The account, required to be an active person. Used wherever only a person
 /// may act (owning things, managing agents).
-pub async fn ensure_human(db: &DatabaseConnection, user_id: i64) -> CoreResult<User> {
+pub async fn ensure_human<C: ConnectionTrait>(db: &C, user_id: i64) -> CoreResult<User> {
     let user = user_ops::find_by_id(db, user_id)
         .await?
         .ok_or_else(|| CoreError::not_found("user not found"))?;
@@ -155,13 +155,15 @@ pub async fn create_agent(
     name: &str,
     description: Option<&str>,
 ) -> CoreResult<AgentInfo> {
-    let owner = ensure_human(db, owner_id).await?;
+    validate_agent_name(name)?;
+    validate_description(description)?;
+    let tx = db.begin().await?;
+    identity_ops::lock_user(&tx, owner_id).await?;
+    let owner = ensure_human(&tx, owner_id).await?;
     if !owner.is_active {
         return Err(CoreError::forbidden("account is disabled"));
     }
-    validate_agent_name(name)?;
-    validate_description(description)?;
-    if user_ops::count_agents_by_owner(db, owner.id).await? >= MAX_AGENTS_PER_OWNER {
+    if user_ops::count_agents_by_owner(&tx, owner.id).await? >= MAX_AGENTS_PER_OWNER {
         return Err(CoreError::conflict(format!(
             "an account may own at most {MAX_AGENTS_PER_OWNER} agents"
         )));
@@ -169,7 +171,7 @@ pub async fn create_agent(
     let username = agent_username(&owner.username, name);
     // Owners are resolved "user first, then organization": an agent named like
     // an organization that predates the reserved namespace would shadow it.
-    if rg_db::ops::org_ops::get_org_by_name(db, &username)
+    if rg_db::ops::org_ops::get_org_by_name(&tx, &username)
         .await?
         .is_some()
     {
@@ -180,8 +182,11 @@ pub async fn create_agent(
     // `.invalid` is reserved (RFC 2606): nothing can be delivered to it and no
     // identity provider has a reason to assert it.
     let email = format!("agent-{}@agents.invalid", uuid::Uuid::new_v4());
-    match user_ops::create_agent(db, &username, &email, owner.id, description).await {
-        Ok(agent) => Ok(agent.into()),
+    match user_ops::create_agent(&tx, &username, &email, owner.id, description).await {
+        Ok(agent) => {
+            tx.commit().await?;
+            Ok(agent.into())
+        }
         Err(error) if crate::user::service::is_unique_violation(&error) => Err(
             CoreError::conflict(format!("agent '{username}' already exists")),
         ),
@@ -210,14 +215,21 @@ pub async fn delete_agent(
     username: &str,
 ) -> CoreResult<User> {
     let agent = find_owned_agent(db, owner_id, username).await?;
-    user_ops::delete_by_id(db, agent.id).await?;
+    let tx = db.begin().await?;
+    identity_ops::lock_user(&tx, agent.id).await?;
+    let agent = user_ops::find_by_id(&tx, agent.id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("agent not found"))?;
+    agent_draft_ops::close_for_agent(&tx, agent.id, &agent.username).await?;
+    user_ops::delete_by_id(&tx, agent.id).await?;
+    tx.commit().await?;
     Ok(agent)
 }
 
 /// The agent `username`, if `owner_id` owns it. Anything else — unknown name, a
 /// person, someone else's agent — is the same "not found".
-pub async fn find_owned_agent(
-    db: &DatabaseConnection,
+pub async fn find_owned_agent<C: ConnectionTrait>(
+    db: &C,
     owner_id: i64,
     username: &str,
 ) -> CoreResult<User> {
@@ -239,14 +251,23 @@ pub async fn update_agent(
     description: Option<Option<String>>,
     is_active: Option<bool>,
 ) -> CoreResult<AgentInfo> {
-    let agent = find_owned_agent(db, owner_id, username).await?;
     if let Some(description) = &description {
         validate_description(description.as_deref())?;
     }
-    let updated = user_ops::update_agent(db, agent.id, description, is_active).await?;
-    if is_active == Some(false) && agent.is_active {
-        user_ops::bump_token_version(db, agent.id).await?;
+    let agent = find_owned_agent(db, owner_id, username).await?;
+    let tx = db.begin().await?;
+    identity_ops::lock_user(&tx, agent.id).await?;
+    let agent = user_ops::find_by_id(&tx, agent.id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("agent not found"))?;
+    let updated = user_ops::update_agent(&tx, agent.id, description, is_active).await?;
+    if is_active == Some(false) {
+        agent_draft_ops::close_for_agent(&tx, agent.id, &agent.username).await?;
+        if agent.is_active {
+            user_ops::bump_token_version(&tx, agent.id).await?;
+        }
     }
+    tx.commit().await?;
     Ok(updated.into())
 }
 
