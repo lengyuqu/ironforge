@@ -33,6 +33,7 @@ pub mod collab_work_package_ops;
 pub mod commit_status_ops;
 pub mod deploy_key_ops;
 pub mod idempotency_ops;
+pub mod identity_ops;
 pub mod import_task_ops;
 pub mod issue_artifact_ops;
 pub mod issue_assignee_ops;

@@ -51,6 +51,7 @@ use axum::{
     Json,
 };
 use chrono::{Duration, Utc};
+use sea_orm::{DatabaseTransaction, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 
@@ -173,18 +174,6 @@ pub async fn create(
             .into_response();
     }
 
-    // The agent segment is the caller's own agent (or the caller). Without
-    // this, one agent could reserve `agent/<other>/` and the owner of that
-    // directory would find its pushes refused.
-    match agent_segment_is_owned_by(&state, &body.prefix, actor_id).await {
-        Ok(true) => {}
-        Ok(false) => {
-            return AppError::forbidden("the agent segment of this prefix is not an agent you own")
-                .into_response();
-        }
-        Err(error) => return error.into_response(),
-    }
-
     // A token limited to some branches may only reserve a directory it could
     // push to: the reservation and the ability to push must be the same answer.
     if let Some(claims) = crate::api::auth::extract_claims(&headers, &state.jwt_secret) {
@@ -195,9 +184,12 @@ pub async fn create(
         }
     }
 
-    match rg_db::ops::agent_draft_ops::find_by_repo_and_prefix(&state.db, repo.id, &body.prefix)
-        .await
-    {
+    let tx = match lock_draft_account(&state, &body.prefix, Some(actor_id)).await {
+        Ok(tx) => tx,
+        Err(error) => return error.into_response(),
+    };
+
+    match rg_db::ops::agent_draft_ops::find_by_repo_and_prefix(&tx, repo.id, &body.prefix).await {
         Ok(Some(existing)) => {
             let message = match existing.state.as_str() {
                 STATE_DELETED => format!(
@@ -229,7 +221,7 @@ pub async fn create(
 
     let expires_at = Utc::now() + Duration::seconds(body.ttl_secs);
     match rg_db::ops::agent_draft_ops::create(
-        &state.db,
+        &tx,
         repo.id,
         &body.prefix,
         actor_id,
@@ -239,27 +231,35 @@ pub async fn create(
     )
     .await
     {
-        Ok(created) => (
-            StatusCode::CREATED,
-            Json(DraftNamespaceResponse::from(&created)),
-        )
-            .into_response(),
+        Ok(created) => match tx.commit().await {
+            Ok(()) => (
+                StatusCode::CREATED,
+                Json(DraftNamespaceResponse::from(&created)),
+            )
+                .into_response(),
+            Err(error) => AppError::from(error).into_response(),
+        },
         // Two simultaneous creates: the loser re-reads and reports the conflict
         // instead of turning a race into a 500.
-        Err(error) => match rg_db::ops::agent_draft_ops::find_by_repo_and_prefix(
-            &state.db,
-            repo.id,
-            &body.prefix,
-        )
-        .await
-        {
-            Ok(Some(existing)) => AppError::conflict(format!(
-                "draft namespace '{}' already exists (id {})",
-                existing.prefix, existing.id
-            ))
-            .into_response(),
-            _ => AppError::internal(error).into_response(),
-        },
+        Err(error) => {
+            if let Err(error) = tx.rollback().await {
+                return AppError::from(error).into_response();
+            }
+            match rg_db::ops::agent_draft_ops::find_by_repo_and_prefix(
+                &state.db,
+                repo.id,
+                &body.prefix,
+            )
+            .await
+            {
+                Ok(Some(existing)) => AppError::conflict(format!(
+                    "draft namespace '{}' already exists (id {})",
+                    existing.prefix, existing.id
+                ))
+                .into_response(),
+                _ => AppError::internal(error).into_response(),
+            }
+        }
     }
 }
 
@@ -338,6 +338,15 @@ pub async fn extend(
             return error.into_response();
         }
     }
+    let tx = match lock_draft_account(&state, &namespace.prefix, None).await {
+        Ok(tx) => tx,
+        Err(error) => return error.into_response(),
+    };
+    let namespace = match rg_db::ops::agent_draft_ops::find_by_id(&tx, id).await {
+        Ok(Some(namespace)) => namespace,
+        Ok(None) => return AppError::not_found("draft namespace not found").into_response(),
+        Err(error) => return AppError::from(error).into_response(),
+    };
     if namespace.state == STATE_DELETED {
         return AppError::conflict(format!(
             "draft namespace '{}' was already cleaned up; register a new prefix",
@@ -361,14 +370,16 @@ pub async fn extend(
     let updated = if namespace.state == STATE_EXPIRING {
         // The grace period is the rescue window: extending a closed namespace
         // reopens it, which is the only way back from `expiring`.
-        rg_db::ops::agent_draft_ops::reopen_gate(&state.db, namespace.id, deadline, extended_count)
-            .await
+        rg_db::ops::agent_draft_ops::reopen_gate(&tx, namespace.id, deadline, extended_count).await
     } else {
-        rg_db::ops::agent_draft_ops::extend(&state.db, namespace.id, deadline, extended_count).await
+        rg_db::ops::agent_draft_ops::extend(&tx, namespace.id, deadline, extended_count).await
     };
     match updated {
-        Ok(true) => match rg_db::ops::agent_draft_ops::find_by_id(&state.db, namespace.id).await {
-            Ok(Some(updated)) => Json(DraftNamespaceResponse::from(&updated)).into_response(),
+        Ok(true) => match rg_db::ops::agent_draft_ops::find_by_id(&tx, namespace.id).await {
+            Ok(Some(updated)) => match tx.commit().await {
+                Ok(()) => Json(DraftNamespaceResponse::from(&updated)).into_response(),
+                Err(error) => AppError::from(error).into_response(),
+            },
             Ok(None) => AppError::not_found("draft namespace disappeared").into_response(),
             Err(error) => AppError::internal(error).into_response(),
         },
@@ -705,36 +716,53 @@ async fn load_namespace(state: &AppState, repo_id: i64, id: i64) -> Result<Names
     Ok(namespace)
 }
 
-/// Whether the `agent/<segment>/` in `prefix` belongs to `actor_id`.
-///
-/// The segment is either the caller's own id/username or an agent the caller
-/// owns. Without this, an agent could reserve another agent's directory and
-/// that agent's pushes would be refused by the TTL gate.
-async fn agent_segment_is_owned_by(
+/// Resolve and lock the account in `agent/<segment>/` so the write cannot
+/// race with its deactivation or deletion. Registration additionally requires
+/// that the account be the caller or one of the caller's agents.
+async fn lock_draft_account(
     state: &AppState,
     prefix: &str,
-    actor_id: i64,
-) -> Result<bool, AppError> {
+    registering_actor: Option<i64>,
+) -> Result<DatabaseTransaction, AppError> {
+    use rg_db::ops::{identity_ops, user_ops};
+
     let segment = prefix
         .split('/')
         .nth(1)
         .ok_or_else(|| AppError::bad_request("draft prefix is missing its agent segment"))?;
     let account = if let Ok(id) = segment.parse::<i64>() {
-        rg_db::ops::user_ops::find_by_id(&state.db, id)
-            .await
-            .map_err(AppError::internal)?
+        user_ops::find_by_id(&state.db, id).await?
     } else {
-        rg_db::ops::user_ops::find_by_username(&state.db, segment)
-            .await
-            .map_err(AppError::internal)?
-    };
-    let Some(account) = account else {
-        return Ok(false);
-    };
-    if account.id == actor_id {
-        return Ok(true);
+        user_ops::find_by_username(&state.db, segment).await?
     }
-    Ok(rg_core::agent::is_agent(&account) && account.owner_user_id == Some(actor_id))
+    .ok_or_else(|| draft_account_unavailable(registering_actor))?;
+
+    let tx = state.db.begin().await?;
+    identity_ops::lock_user(&tx, account.id).await?;
+    let account = user_ops::find_by_id(&tx, account.id)
+        .await?
+        .ok_or_else(|| draft_account_unavailable(registering_actor))?;
+    if let Some(actor_id) = registering_actor {
+        let owns_agent =
+            rg_core::agent::is_agent(&account) && account.owner_user_id == Some(actor_id);
+        if account.id != actor_id && !owns_agent {
+            return Err(draft_account_unavailable(registering_actor));
+        }
+    }
+    if !account.is_active {
+        return Err(AppError::conflict(
+            "the account for this draft namespace is inactive",
+        ));
+    }
+    Ok(tx)
+}
+
+fn draft_account_unavailable(registering_actor: Option<i64>) -> AppError {
+    if registering_actor.is_some() {
+        AppError::forbidden("the agent segment of this prefix is not an agent you own")
+    } else {
+        AppError::conflict("the account for this draft namespace no longer exists")
+    }
 }
 
 /// The bare repository's path on disk, resolved from its owner.
