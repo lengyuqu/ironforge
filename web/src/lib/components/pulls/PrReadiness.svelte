@@ -36,6 +36,15 @@
     NOT_APPLICABLE: 4,
   };
 
+  // Gate codes describe failure conditions even when the check passed.
+  const gateLabels = $derived({
+    FAIL: t('pulls.readiness.failed'),
+    UNKNOWN: t('pulls.readiness.unknown'),
+    WARN: t('pulls.readiness.warning'),
+    PASS: t('pulls.readiness.passed'),
+    NOT_APPLICABLE: t('pulls.readiness.not_applicable'),
+  } satisfies Record<GateResult, string>);
+
   let readiness = $state<MergeReadiness | null>(null);
   let loading = $state(true);
   let error = $state('');
@@ -141,7 +150,10 @@
             class:unknown={gate.result === 'UNKNOWN'}
             class:warn={gate.result === 'WARN'}
           >
-            <span class="gate-code"><code>{gate.code}</code></span>
+            <span class="gate-code">
+              <strong>{gateLabels[gate.result] ?? gate.result}</strong>
+              <code>{gate.code}</code>
+            </span>
             {#if gate.detail}<span class="gate-detail">{gate.detail}</span>{/if}
           </li>
         {/each}
@@ -238,12 +250,24 @@
     color: var(--text-secondary);
   }
 
-  .gate.fail .gate-code code {
+  .gate-code {
+    overflow-wrap: anywhere;
+  }
+
+  .gate-code strong {
+    margin-inline-end: 6px;
+  }
+
+  .readiness-box > button {
+    margin-top: 10px;
+  }
+
+  .gate.fail .gate-code {
     color: var(--red);
   }
 
-  .gate.unknown .gate-code code,
-  .gate.warn .gate-code code {
+  .gate.unknown .gate-code,
+  .gate.warn .gate-code {
     color: var(--yellow, #d29922);
   }
 

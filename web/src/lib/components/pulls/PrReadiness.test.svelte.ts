@@ -51,7 +51,8 @@ describe('PrReadiness.svelte', () => {
     expect(screen.getByText('need one more').closest('li')).toHaveClass('fail');
     expect(screen.getByText('SIGNATURES_UNKNOWN').closest('li')).toHaveClass('unknown');
     expect(screen.getByText('CHECK_DELAYED').closest('li')).toHaveClass('warn');
-    expect(screen.getByText('PR_OPEN')).toBeInTheDocument();
+    expect(screen.getByText('PR_OPEN').closest('li')).toHaveTextContent('pulls.readiness.passed');
+    expect(screen.getByText('need one more').closest('li')).toHaveTextContent('pulls.readiness.failed');
     expect(screen.getByText('CODEOWNERS_DISABLED')).toBeInTheDocument();
 
     await fireEvent.click(screen.getByRole('button', { name: 'pulls.readiness.update_branch' }));

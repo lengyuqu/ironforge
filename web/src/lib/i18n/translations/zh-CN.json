@@ -1090,6 +1090,11 @@
       "copy": "复制 JSON"
     },
     "readiness": {
+      "failed": "未通过",
+      "unknown": "未知",
+      "warning": "警告",
+      "passed": "通过",
+      "not_applicable": "不适用",
       "recheck": "重新检查合并条件",
       "title": "合并就绪检查",
       "strategy": "合并策略",

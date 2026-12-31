@@ -1090,6 +1090,11 @@
       "copy": "Copy JSON"
     },
     "readiness": {
+      "failed": "Failed",
+      "unknown": "Unknown",
+      "warning": "Warning",
+      "passed": "Passed",
+      "not_applicable": "Not applicable",
       "recheck": "Recheck readiness",
       "title": "Merge readiness",
       "strategy": "Merge strategy",

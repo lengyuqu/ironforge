@@ -131,7 +131,7 @@
     </div>
   </div>
 {:else}
-  <div class="merge-box">
+  <div class="merge-box" class:waiting={!canMergeNow}>
     <div class="merge-row">
       <select class="merge-select" aria-label={t('pulls.readiness.strategy')} value={strategy}
         onchange={(event) => strategy = event.currentTarget.value as MergeMethod}>
@@ -168,6 +168,8 @@
     padding: 16px;
     margin-bottom: 16px;
   }
+
+  .merge-box.waiting { border-color: var(--border); }
 
   .draft-notice { color: var(--text-secondary); }
 
