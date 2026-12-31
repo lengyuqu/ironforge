@@ -2,7 +2,7 @@
 //! and password reset.
 
 use chrono::{Duration, Utc};
-use sea_orm::{ActiveValue::Set, DatabaseConnection};
+use sea_orm::{ActiveValue::Set, DatabaseConnection, TransactionTrait};
 
 use rg_db::{entities::user::ActiveModel as UserActiveModel, ops::user_ops};
 
@@ -180,7 +180,7 @@ async fn insert_local_user(
         _ => {
             return Err(CoreError::invalid_input(
                 "email must contain '@' with a non-empty local and domain part",
-            ))
+            ));
         }
     }
 
@@ -664,10 +664,14 @@ pub async fn update_user_admin(
     is_admin: Option<bool>,
     is_active: Option<bool>,
 ) -> CoreResult<UserInfo> {
-    // `user_ops::update_by_id` reports a missing row as a plain error, which is
-    // indistinguishable from a storage failure; look the user up first so a
-    // missing target is a 404.
-    let Some(target) = user_ops::find_by_id(db, target_user_id).await? else {
+    let may_remove_admin = is_admin == Some(false) || is_active == Some(false);
+    let tx = if may_remove_admin {
+        user_ops::begin_admin_change(db).await?
+    } else {
+        db.begin().await?
+    };
+    user_ops::lock_by_id(&tx, target_user_id).await?;
+    let Some(target) = user_ops::find_by_id(&tx, target_user_id).await? else {
         return Err(CoreError::not_found("user not found"));
     };
     if is_admin == Some(true) && crate::agent::is_agent(&target) {
@@ -675,85 +679,80 @@ pub async fn update_user_admin(
             "an agent account cannot be an administrator",
         ));
     }
-    // Losing the last administrator locks everyone out of the admin API: no
-    // remaining account could grant the flag back.
-    let loses_admin = target.is_admin && matches!(is_admin, Some(false));
-    let loses_activity = target.is_active && matches!(is_active, Some(false));
-    if (loses_admin || loses_activity)
-        && user_ops::count_active_admins(db, Some(target_user_id)).await? == 0
+    if may_remove_admin
+        && target.kind == crate::agent::KIND_HUMAN
+        && target.is_admin
+        && target.is_active
+        && user_ops::count_active_admins(&tx, Some(target_user_id)).await? == 0
     {
-        return Err(CoreError::conflict(if loses_admin {
+        return Err(CoreError::conflict(if is_admin == Some(false) {
             "cannot remove the last active administrator"
         } else {
             "cannot deactivate the last active administrator"
         }));
     }
     let updated =
-        user_ops::update_by_id(db, target_user_id, display_name, bio, is_admin, is_active).await?;
+        user_ops::update_by_id(&tx, target_user_id, display_name, bio, is_admin, is_active).await?;
+    if is_active == Some(false) && crate::agent::is_agent(&target) {
+        rg_db::ops::agent_draft_ops::close_for_agent(&tx, target.id, &target.username).await?;
+    }
+    tx.commit().await?;
     Ok(updated.into())
 }
 
-/// Delete a user (admin only).
-///
-/// `repo_root` is where the Git repositories live; the caller's repositories are
-/// removed from it (and from the database, by cascade) as part of the delete.
+/// Delete a user after transferring its organizations and staging any personal
+/// repository directories. A failed transaction restores the staged paths.
 pub async fn delete_user(
     db: &DatabaseConnection,
     repo_root: &std::path::Path,
     user_id: i64,
 ) -> CoreResult<()> {
-    let Some(target) = user_ops::find_by_id(db, user_id).await? else {
+    use crate::repo::{ref_safety, service as repo_service};
+    use rg_db::ops::repo_ops;
+
+    let _lifecycle = repo_service::lifecycle_lock().lock().await;
+    let live_personal_ids: Vec<_> = repo_ops::list_repositories_referencing_owner(db, user_id)
+        .await?
+        .into_iter()
+        .filter(|repo| repo.org_id.is_none() && repo.deleted_at.is_none())
+        .map(|repo| repo.id)
+        .collect();
+    let _refs = ref_safety::lock_repositories(&live_personal_ids).await;
+    let tx = user_ops::begin_admin_change(db).await?;
+    user_ops::lock_by_id(&tx, user_id).await?;
+
+    let Some(target) = user_ops::find_by_id(&tx, user_id).await? else {
         return Err(CoreError::not_found("user not found"));
     };
-    if target.is_admin && user_ops::count_active_admins(db, Some(user_id)).await? == 0 {
+    if target.kind == crate::agent::KIND_HUMAN
+        && target.is_admin
+        && target.is_active
+        && user_ops::count_active_admins(&tx, Some(user_id)).await? == 0
+    {
         return Err(CoreError::conflict(
             "cannot delete the last active administrator",
         ));
     }
-    // Deleting an account is a hard delete that cascades. Its agents would be
-    // left ownerless (and so powerless) while what they wrote stayed attributed
-    // to them; make the administrator deal with them first.
-    let agents = user_ops::count_agents_by_owner(db, user_id).await?;
+    // Agents must be removed deliberately before their owner is deleted.
+    let agents = user_ops::count_agents_by_owner(&tx, user_id).await?;
     if agents > 0 {
         return Err(CoreError::conflict(format!(
             "this account owns {agents} agent account(s); delete them first"
         )));
     }
-    user_ops::delete_by_id(db, user_id).await?;
-    // The rows cascade, the repositories on disk do not: without this the bare
-    // repositories stayed behind forever, holding disk and keeping the names
-    // unusable. Agents are gone by now (refused above), so the account's whole
-    // namespace directory belongs to it.
-    purge_user_namespace(repo_root, &target.username).await;
+    let repos = repo_ops::list_repositories_referencing_owner(&tx, user_id).await?;
+    crate::org::release_account_org_obligations(&tx, user_id, &repos).await?;
+    if crate::agent::is_agent(&target) {
+        rg_db::ops::agent_draft_ops::close_for_agent(&tx, target.id, &target.username).await?;
+    }
+    user_ops::delete_by_id(&tx, user_id).await?;
+    let storage =
+        repo_service::stage_account_repository_deletion(&tx, repo_root, &target.username, &repos)
+            .await?;
+    tx.commit().await?;
+    repo_service::invalidate_perm_cache_all();
+    storage.purge().await;
     Ok(())
-}
-
-/// Remove `{repo_root}/{username}` after the account's rows are gone.
-///
-/// A failure here is logged, not returned: the account is already deleted and
-/// cannot be restored, so failing the request would leave the caller with a
-/// half-applied delete and no way to retry it.
-async fn purge_user_namespace(repo_root: &std::path::Path, username: &str) {
-    let namespace = repo_root.join(username);
-    if !namespace.exists() {
-        return;
-    }
-    let path = namespace.clone();
-    match tokio::task::spawn_blocking(move || std::fs::remove_dir_all(path)).await {
-        Ok(Ok(())) => {
-            tracing::info!(path = %namespace.display(), "removed deleted account's repositories")
-        }
-        Ok(Err(error)) => tracing::error!(
-            path = %namespace.display(),
-            error = %error,
-            "failed to remove deleted account's repositories; manual cleanup required"
-        ),
-        Err(error) => tracing::error!(
-            path = %namespace.display(),
-            error = %error,
-            "repository cleanup task failed; manual cleanup required"
-        ),
-    }
 }
 
 /// Get a single user by ID (admin view).

@@ -1,9 +1,9 @@
 //! Database operations for organizations, teams, and org/team membership.
 
 use anyhow::{Context, Result};
-use sea_orm::*;
+use sea_orm::{sea_query::Expr, *};
 
-use crate::entities::{organization, organization_member, team, team_member};
+use crate::entities::{organization, organization_member, team, team_member, user};
 
 // ── Organization ops ──────────────────────────────────────────
 
@@ -85,6 +85,19 @@ pub async fn list_all_orgs<C: ConnectionTrait>(
     Ok((orgs, total as i64))
 }
 
+/// List organizations where this account is the primary owner.
+pub async fn list_owned_orgs<C: ConnectionTrait>(
+    db: &C,
+    user_id: i64,
+) -> Result<Vec<organization::Model>> {
+    organization::Entity::find()
+        .filter(organization::Column::OwnerId.eq(user_id))
+        .order_by_asc(organization::Column::Id)
+        .all(db)
+        .await
+        .context("db: list owned organizations")
+}
+
 /// List organizations owned by or belonging to a user.
 pub async fn list_user_orgs<C: ConnectionTrait>(
     db: &C,
@@ -140,8 +153,6 @@ pub async fn update_org<C: ConnectionTrait>(
 
 /// Lock an organization before creating or deleting organization-owned data.
 pub async fn lock_org(tx: &DatabaseTransaction, id: i64) -> Result<Option<organization::Model>> {
-    use sea_orm::sea_query::Expr;
-
     organization::Entity::update_many()
         .col_expr(
             organization::Column::Id,
@@ -156,21 +167,24 @@ pub async fn lock_org(tx: &DatabaseTransaction, id: i64) -> Result<Option<organi
 
 /// Delete an organization and its projects in one transaction.
 pub async fn delete_org(db: &DatabaseConnection, id: i64) -> Result<()> {
-    use crate::entities::project;
-
     let tx = db.begin().await.context("db: begin delete organization")?;
     let model = lock_org(&tx, id)
         .await?
         .ok_or_else(|| anyhow::anyhow!("org {} not found", id))?;
+    delete_locked_org(&tx, model).await?;
+    tx.commit().await.context("db: commit delete organization")
+}
+
+/// Delete the organization while holding its row lock.
+pub async fn delete_locked_org(tx: &DatabaseTransaction, model: organization::Model) -> Result<()> {
+    use crate::entities::project;
+
     project::Entity::delete_many()
-        .filter(project::Column::OrganizationId.eq(id))
-        .exec(&tx)
+        .filter(project::Column::OrganizationId.eq(model.id))
+        .exec(tx)
         .await
         .context("db: delete organization projects")?;
-    model.delete(&tx).await.context("db: delete org")?;
-    tx.commit()
-        .await
-        .context("db: commit delete organization")?;
+    model.delete(tx).await.context("db: delete org")?;
     Ok(())
 }
 
@@ -209,6 +223,65 @@ pub async fn remove_org_member<C: ConnectionTrait>(
     if let Some(m) = member {
         m.delete(db).await.context("db: remove org member")?;
     }
+    Ok(())
+}
+
+/// Find a deterministic successor among the organization's active human owners.
+pub async fn find_successor_owner(
+    tx: &DatabaseTransaction,
+    org_id: i64,
+    departing_user: i64,
+) -> Result<Option<i64>> {
+    let eligible = user::Entity::find()
+        .select_only()
+        .column(user::Column::Id)
+        .filter(user::Column::IsActive.eq(true))
+        .filter(user::Column::Kind.eq("human"))
+        .into_query();
+    organization_member::Entity::find()
+        .select_only()
+        .column(organization_member::Column::UserId)
+        .filter(organization_member::Column::OrgId.eq(org_id))
+        .filter(organization_member::Column::Role.eq("owner"))
+        .filter(organization_member::Column::UserId.ne(departing_user))
+        .filter(organization_member::Column::UserId.in_subquery(eligible))
+        .order_by_asc(organization_member::Column::Id)
+        .into_tuple::<i64>()
+        .one(tx)
+        .await
+        .context("db: find successor organization owner")
+}
+
+/// Transfer primary ownership and reparent its repositories together.
+/// The caller holds the organization row lock and has picked an owner member.
+pub async fn transfer_locked_org(
+    tx: &DatabaseTransaction,
+    org: organization::Model,
+    successor: i64,
+) -> Result<()> {
+    let org_id = org.id;
+    let mut active: organization::ActiveModel = org.into();
+    active.owner_id = Set(successor);
+    active.updated_at = Set(chrono::Utc::now());
+    active
+        .update(tx)
+        .await
+        .context("db: transfer organization")?;
+    crate::ops::repo_ops::reparent_org_repositories(tx, org_id, None, successor).await
+}
+
+/// Memberships have no foreign key to users and must be removed explicitly.
+pub async fn remove_all_user_memberships(tx: &DatabaseTransaction, user_id: i64) -> Result<()> {
+    organization_member::Entity::delete_many()
+        .filter(organization_member::Column::UserId.eq(user_id))
+        .exec(tx)
+        .await
+        .context("db: remove user organization memberships")?;
+    team_member::Entity::delete_many()
+        .filter(team_member::Column::UserId.eq(user_id))
+        .exec(tx)
+        .await
+        .context("db: remove user team memberships")?;
     Ok(())
 }
 

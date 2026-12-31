@@ -120,13 +120,14 @@ export interface AiPrContext {
   budget: { requested_tokens: number; estimated_tokens_used: number };
 }
 /** One gate of the merge-readiness answer (rg-core merge_gates::Gate). */
+export type GateResult = 'PASS' | 'FAIL' | 'WARN' | 'NOT_APPLICABLE' | 'UNKNOWN';
+
 export interface ReadinessGate {
   /** Family: state, branches, signed_commits, reviews, status_checks. */
   gate: string;
   /** Stable machine code, e.g. REQUIRED_APPROVALS_MISSING. */
   code: string;
-  /** pass / fail / warn / unknown. */
-  result: string;
+  result: GateResult;
   detail?: string | null;
   observed?: Record<string, unknown>;
 }

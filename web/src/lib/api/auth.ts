@@ -1,3 +1,4 @@
+import type { User } from '$lib/types/entities';
 import { request, withApiBase } from './_base.svelte';
 
 export interface AuthLoginResponse {
@@ -42,7 +43,7 @@ export const auth = {
       body: JSON.stringify({ username, code, backup }),
     }),
   me: () =>
-    request<{ id: number; username: string; email: string; is_admin: boolean; display_name: string | null }>('/users/me'),
+    request<User>('/users/me'),
   forgotPassword: (email: string) =>
     request<{ message: string }>('/users/forgot-password', {
       method: 'POST',

@@ -2,7 +2,7 @@
   // Merge-readiness panel: the structured answer to "what stands between this
   // pull request and a merge" — conflicts, branch-protection gates, required
   // checks — plus the one action that clears the common "base moved on" case.
-  import { pulls, type MergeReadiness } from '$lib/api/pulls';
+  import { pulls, type GateResult, type MergeReadiness } from '$lib/api/pulls';
   import { createT } from '$lib/i18n';
   import { toast } from '$lib/components/toast.svelte';
   import { createLatest } from '$lib/utils/latest';
@@ -10,6 +10,7 @@
   import type { MergeMethod } from '$lib/types/entities';
 
   interface Props {
+    canMergeNow?: boolean;
     methods?: MergeMethod[];
     strategy?: MergeMethod;
     owner: string;
@@ -20,12 +21,29 @@
   }
 
   let {
+    canMergeNow = $bindable(false),
     strategy = $bindable<MergeMethod>('merge'),
     methods = ['merge', 'squash', 'rebase'],
     owner, repo, prNumber, onChanged,
   }: Props = $props();
 
   const t = createT();
+  const gateOrder: Record<GateResult, number> = {
+    FAIL: 0,
+    UNKNOWN: 1,
+    WARN: 2,
+    PASS: 3,
+    NOT_APPLICABLE: 4,
+  };
+
+  // Gate codes describe failure conditions even when the check passed.
+  const gateLabels = $derived({
+    FAIL: t('pulls.readiness.failed'),
+    UNKNOWN: t('pulls.readiness.unknown'),
+    WARN: t('pulls.readiness.warning'),
+    PASS: t('pulls.readiness.passed'),
+    NOT_APPLICABLE: t('pulls.readiness.not_applicable'),
+  } satisfies Record<GateResult, string>);
 
   let readiness = $state<MergeReadiness | null>(null);
   let loading = $state(true);
@@ -41,11 +59,15 @@
   async function load(current: string) {
     const isCurrent = latest.begin();
     try {
+      canMergeNow = false;
       loading = true;
       error = '';
       readiness = null;
       const result = await pulls.mergeReadiness(owner, repo, prNumber, current);
-      if (isCurrent()) readiness = result;
+      if (isCurrent()) {
+        readiness = result;
+        canMergeNow = result.ready === true;
+      }
     } catch (e) {
       if (!isCurrent()) return;
       error = toErrorMessage(e, t('pulls.readiness.load_failed'));
@@ -71,13 +93,17 @@
     }
   }
 
-  const failing = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'fail'));
-  const unknown = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'unknown'));
-  const passed = $derived((readiness?.gates ?? []).filter((gate) => gate.result === 'pass'));
+  const gates = $derived([...(readiness?.gates ?? [])].sort(
+    (a, b) => gateOrder[a.result] - gateOrder[b.result],
+  ));
+  // A gate already renders its reason code alongside its detail.
+  const otherReasons = $derived(
+    readiness?.ready_reason.filter((code) => !gates.some((gate) => gate.code === code)) ?? [],
+  );
   const canUpdateBranch = $derived(
-    Boolean(readiness?.head?.sha) &&
-      readiness?.merge?.head_contains_base === false &&
-      readiness?.state === 'open',
+    !!readiness?.head?.sha && readiness.actions?.some(
+      (action) => action.method === 'POST' && action.path.endsWith('/update-branch'),
+    ) === true,
   );
 </script>
 
@@ -107,19 +133,27 @@
       {/if}
     </div>
 
-    {#if readiness.ready_reason.length}
+    {#if otherReasons.length}
       <ul class="reasons">
-        {#each readiness.ready_reason as code (code)}
+        {#each otherReasons as code (code)}
           <li><code>{code}</code></li>
         {/each}
       </ul>
     {/if}
 
-    {#if failing.length || unknown.length || passed.length}
+    {#if gates.length}
       <ul class="gate-list">
-        {#each [...failing, ...unknown, ...passed] as gate (gate.code + gate.gate)}
-          <li class="gate" class:fail={gate.result === 'fail'} class:unknown={gate.result === 'unknown'}>
-            <span class="gate-code"><code>{gate.code}</code></span>
+        {#each gates as gate (`${gate.gate}:${gate.code}`)}
+          <li
+            class="gate"
+            class:fail={gate.result === 'FAIL'}
+            class:unknown={gate.result === 'UNKNOWN'}
+            class:warn={gate.result === 'WARN'}
+          >
+            <span class="gate-code">
+              <strong>{gateLabels[gate.result] ?? gate.result}</strong>
+              <code>{gate.code}</code>
+            </span>
             {#if gate.detail}<span class="gate-detail">{gate.detail}</span>{/if}
           </li>
         {/each}
@@ -137,6 +171,11 @@
         {updating ? t('pulls.readiness.updating') : t('pulls.readiness.update_branch')}
       </button>
     {/if}
+  {/if}
+  {#if !loading && !canMergeNow}
+    <button type="button" class="btn btn-secondary" disabled={updating} onclick={() => load(strategy)}>
+      {t('pulls.readiness.recheck')}
+    </button>
   {/if}
 </section>
 
@@ -211,11 +250,24 @@
     color: var(--text-secondary);
   }
 
-  .gate.fail .gate-code code {
+  .gate-code {
+    overflow-wrap: anywhere;
+  }
+
+  .gate-code strong {
+    margin-inline-end: 6px;
+  }
+
+  .readiness-box > button {
+    margin-top: 10px;
+  }
+
+  .gate.fail .gate-code {
     color: var(--red);
   }
 
-  .gate.unknown .gate-code code {
+  .gate.unknown .gate-code,
+  .gate.warn .gate-code {
     color: var(--yellow, #d29922);
   }
 

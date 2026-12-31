@@ -3,7 +3,7 @@
   import SuccessBanner from '$lib/components/SuccessBanner.svelte';
   import ErrorBanner from '$lib/components/ErrorBanner.svelte';
   import LoadingState from '$lib/components/LoadingState.svelte';
-  import { isAuthReady, isLoggedIn } from '$lib/stores/auth.svelte';
+  import { clearAuth, isAuthReady, isLoggedIn } from '$lib/stores/auth.svelte';
   import { mfa, type MfaBackupStatus, type MfaSetupResponse } from '$lib/api/client.svelte';
   import { createT } from '$lib/i18n';
   import { createLatest } from '$lib/utils/latest';
@@ -67,10 +67,12 @@
     await loadSecurity();
   }
 
-  async function handleDisabled() {
+  function handleDisabled() {
+    latest.begin();
+    backupStatus = null;
     newBackupCodes = [];
     setup = null;
-    await loadSecurity();
+    clearAuth();
   }
 </script>
 

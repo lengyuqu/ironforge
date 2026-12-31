@@ -15,7 +15,7 @@ use crate::common;
 
 use std::io::Write;
 
-use common::{create_repo, register_full, spawn_test_app_with_db};
+use common::{create_repo, register_full, spawn_test_app_on_env_db};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use reqwest::StatusCode;
@@ -77,7 +77,7 @@ fn yank_url(base: &str, owner: &str, repo: &str, pkg: &str, version: &str) -> St
 /// that makes `cargo install`/resolution refuse yanked versions.
 #[tokio::test]
 async fn cargo_yank_flows_into_sparse_index() {
-    let (base, _db) = spawn_test_app_with_db().await;
+    let (base, _db) = spawn_test_app_on_env_db().await;
     let (token, _) = register_full(&base, "yank_owner", "yank_owner@example.com").await;
     create_repo(&base, &token, "yank-repo").await;
     publish_crate(
@@ -90,6 +90,24 @@ async fn cargo_yank_flows_into_sparse_index() {
     )
     .await;
     let client = reqwest::Client::new();
+
+    let registries = client
+        .get(format!("{base}/api/v1/repos/yank_owner/yank-repo/packages"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    let entry = registries["registries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["package_type"] == "cargo")
+        .unwrap();
+    assert_eq!(entry["capabilities"]["yank"], true);
 
     // Baseline: index shows the version as not yanked
     let index = client
@@ -182,7 +200,7 @@ async fn cargo_yank_flows_into_sparse_index() {
 /// rejected with 400 (generic packages must use version deletion).
 #[tokio::test]
 async fn yank_non_cargo_type_rejected() {
-    let (base, _db) = spawn_test_app_with_db().await;
+    let (base, _db) = spawn_test_app_on_env_db().await;
     let (token, _) = register_full(&base, "gen_owner", "gen_owner@example.com").await;
     create_repo(&base, &token, "gen-repo").await;
 
@@ -201,6 +219,24 @@ async fn yank_non_cargo_type_rejected() {
         .await
         .unwrap();
     assert_eq!(published.status(), StatusCode::CREATED);
+
+    let registries = client
+        .get(format!("{base}/api/v1/repos/gen_owner/gen-repo/packages"))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap()
+        .json::<serde_json::Value>()
+        .await
+        .unwrap();
+    let entry = registries["registries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["package_type"] == "generic")
+        .unwrap();
+    assert_eq!(entry["capabilities"]["yank"], false);
 
     let resp = client
         .patch(format!(
@@ -222,8 +258,9 @@ async fn yank_non_cargo_type_rejected() {
 /// Q4.1: yank requires write access.
 #[tokio::test]
 async fn yank_requires_write_access() {
-    let (base, _db) = spawn_test_app_with_db().await;
+    let (base, _db) = spawn_test_app_on_env_db().await;
     let (token, _) = register_full(&base, "perm_owner", "perm_owner@example.com").await;
+    let (reader, _) = register_full(&base, "perm_reader", "perm_reader@example.com").await;
     create_repo(&base, &token, "perm-repo").await;
     publish_crate(
         &base,
@@ -249,6 +286,31 @@ async fn yank_requires_write_access() {
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
+
+    let resp = client
+        .patch(yank_url(
+            &base,
+            "perm_owner",
+            "perm-repo",
+            "perm-crate",
+            "1.0.0",
+        ))
+        .bearer_auth(&reader)
+        .json(&serde_json::json!({ "yank": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    let index = client
+        .get(format!(
+            "{base}/api/v1/repos/perm_owner/perm-repo/packages/cargo/index/perm-crate"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .error_for_status()
+        .unwrap();
+    assert!(index.text().await.unwrap().contains("\"yanked\":false"));
 }
 
 /// Q4.2 happy path: delete removes DB records and blob together —
@@ -257,7 +319,7 @@ async fn yank_requires_write_access() {
 /// round-trip in rg-core.)
 #[tokio::test]
 async fn delete_version_removes_records_and_files() {
-    let (base, _db) = spawn_test_app_with_db().await;
+    let (base, _db) = spawn_test_app_on_env_db().await;
     let (token, _) = register_full(&base, "del_owner", "del_owner@example.com").await;
     create_repo(&base, &token, "del-repo").await;
     publish_crate(&base, &token, "del_owner", "del-repo", "del-crate", "1.0.0").await;

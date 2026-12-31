@@ -6,7 +6,7 @@
 //! extend arithmetic live in `rg_core::repo::draft`, which is pure and testable
 //! without a database.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::*;
 
@@ -17,8 +17,8 @@ use crate::entities::agent_draft_namespace::{
 /// Register a prefix. The unique `(repo_id, prefix)` key is the only
 /// concurrency control needed: two simultaneous creates leave one row and the
 /// caller sees the conflict and re-reads it.
-pub async fn create(
-    db: &DatabaseConnection,
+pub async fn create<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     prefix: &str,
     owner_user_id: i64,
@@ -43,12 +43,92 @@ pub async fn create(
     .await
 }
 
-pub async fn find_by_id(db: &DatabaseConnection, id: i64) -> Result<Option<Model>, DbErr> {
+// MySQL stores expires_at as TIMESTAMP(0) and can round a fractional
+// second up. A forced closure must never be recorded in the future.
+fn closure_deadline(backend: DatabaseBackend, now: DateTime<Utc>) -> DateTime<Utc> {
+    match backend {
+        DatabaseBackend::MySql => now.trunc_subsecs(0),
+        _ => now,
+    }
+}
+
+/// Close every active reservation for this agent in the account transaction.
+pub async fn close_for_agent(
+    tx: &DatabaseTransaction,
+    agent_id: i64,
+    agent_username: &str,
+) -> Result<u64, DbErr> {
+    // The registrant may be the agent's owner. Resolve the first agent segment
+    // instead, including nested directories and legacy numeric aliases.
+    let candidates = Entity::find()
+        .select_only()
+        .column(agent_draft_namespace::Column::Id)
+        .column(agent_draft_namespace::Column::Prefix)
+        .filter(agent_draft_namespace::Column::State.eq(STATE_ACTIVE))
+        .into_tuple::<(i64, String)>()
+        .all(tx)
+        .await?;
+
+    let mut ids = Vec::new();
+    for (id, prefix) in candidates {
+        let Some((segment, _)) = prefix
+            .strip_prefix("agent/")
+            .and_then(|p| p.split_once('/'))
+        else {
+            continue;
+        };
+        let matches = if let Ok(segment_id) = segment.parse::<i64>() {
+            segment_id == agent_id
+        } else if segment == agent_username {
+            true
+        } else if segment.eq_ignore_ascii_case(agent_username) {
+            // A case variant was accepted only when the username lookup uses
+            // a case-insensitive collation.
+            crate::entities::user::Entity::find_by_id(agent_id)
+                .filter(crate::entities::user::Column::Username.eq(segment))
+                .one(tx)
+                .await?
+                .is_some()
+        } else {
+            false
+        };
+        if matches {
+            ids.push(id);
+        }
+    }
+
+    let now = closure_deadline(ConnectionTrait::get_database_backend(tx), Utc::now());
+    let mut closed = 0;
+    for ids in ids.chunks(500) {
+        let result = Entity::update_many()
+            .col_expr(
+                agent_draft_namespace::Column::State,
+                Expr::value(STATE_EXPIRING),
+            )
+            .col_expr(
+                agent_draft_namespace::Column::ExpiresAt,
+                Expr::case(
+                    Expr::col(agent_draft_namespace::Column::ExpiresAt).gt(now),
+                    now,
+                )
+                .finally(Expr::col(agent_draft_namespace::Column::ExpiresAt))
+                .into(),
+            )
+            .filter(agent_draft_namespace::Column::State.eq(STATE_ACTIVE))
+            .filter(agent_draft_namespace::Column::Id.is_in(ids.iter().copied()))
+            .exec(tx)
+            .await?;
+        closed += result.rows_affected;
+    }
+    Ok(closed)
+}
+
+pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<Model>, DbErr> {
     Entity::find_by_id(id).one(db).await
 }
 
-pub async fn find_by_repo_and_prefix(
-    db: &DatabaseConnection,
+pub async fn find_by_repo_and_prefix<C: ConnectionTrait>(
+    db: &C,
     repo_id: i64,
     prefix: &str,
 ) -> Result<Option<Model>, DbErr> {
@@ -119,8 +199,8 @@ pub async fn close_gate(db: &DatabaseConnection, id: i64) -> Result<bool, DbErr>
 }
 
 /// `expiring` → `active` after a successful extend.
-pub async fn reopen_gate(
-    db: &DatabaseConnection,
+pub async fn reopen_gate<C: ConnectionTrait>(
+    db: &C,
     id: i64,
     expires_at: DateTime<Utc>,
     extended_count: i32,
@@ -139,14 +219,15 @@ pub async fn reopen_gate(
             Expr::value(extended_count),
         )
         .filter(agent_draft_namespace::Column::Id.eq(id))
+        .filter(agent_draft_namespace::Column::State.eq(STATE_EXPIRING))
         .exec(db)
         .await?;
     Ok(result.rows_affected > 0)
 }
 
 /// Move an `active` namespace's deadline forward.
-pub async fn extend(
-    db: &DatabaseConnection,
+pub async fn extend<C: ConnectionTrait>(
+    db: &C,
     id: i64,
     expires_at: DateTime<Utc>,
     extended_count: i32,
@@ -207,6 +288,15 @@ mod tests {
     use super::*;
     use chrono::Duration;
     use sea_orm_migration::MigratorTrait;
+
+    #[test]
+    fn mysql_closure_deadline_does_not_round_into_the_next_second() {
+        let now = DateTime::from_timestamp(1_800_000_000, 999_999_999).unwrap();
+        let whole_second = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        assert_eq!(closure_deadline(DatabaseBackend::MySql, now), whole_second);
+        assert_eq!(closure_deadline(DatabaseBackend::Postgres, now), now);
+        assert_eq!(closure_deadline(DatabaseBackend::Sqlite, now), now);
+    }
 
     async fn db() -> DatabaseConnection {
         let db = Database::connect("sqlite::memory:").await.unwrap();

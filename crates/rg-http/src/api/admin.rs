@@ -72,10 +72,14 @@ pub struct CreateUserRequest {
     password: String,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, utoipa::ToSchema)]
 pub struct UpdateUserRequest {
-    pub display_name: Option<String>,
-    pub bio: Option<String>,
+    /// Omit to preserve the display name; send null to clear it.
+    #[serde(default, deserialize_with = "crate::api::issues::de_clearable_str")]
+    pub display_name: Option<Option<String>>,
+    /// Omit to preserve the bio; send null to clear it.
+    #[serde(default, deserialize_with = "crate::api::issues::de_clearable_str")]
+    pub bio: Option<Option<String>>,
     pub is_admin: Option<bool>,
     pub is_active: Option<bool>,
 }
@@ -226,7 +230,7 @@ pub async fn get_user(
     params(
         ("id" = i64, Path, description = "id"),
     ),
-    request_body(content = serde_json::Value),
+    request_body = UpdateUserRequest,
     responses(
         (status = 200, description = "Updated", body = serde_json::Value),
         (status = 401, description = "Unauthorized", body = serde_json::Value),
@@ -251,16 +255,14 @@ pub async fn update_user(
         )
         .into_response();
     }
-    let display_name_for_audit = body.display_name.clone();
-    let display_name = body.display_name.map(Some);
-    let bio = body.bio.map(Some);
+    let display_name_for_audit = body.display_name.clone().flatten();
     let is_admin = body.is_admin;
     let is_active = body.is_active;
     match rg_core::user::service::update_user_admin(
         &state.db,
         user_id,
-        display_name,
-        bio,
+        body.display_name,
+        body.bio,
         is_admin,
         is_active,
     )

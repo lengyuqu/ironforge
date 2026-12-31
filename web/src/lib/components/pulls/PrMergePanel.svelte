@@ -12,6 +12,7 @@
   const policy = $derived(context?.repoInfo?.merge_policy);
   // A single selection drives readiness, merge, auto-merge and the queue.
   // A repository refresh must not reset an explicit choice still allowed.
+  let canMergeNow = $state(false);
   let selected = $state<MergeMethod | undefined>();
   const methods = $derived((['merge', 'squash', 'rebase'] as const)
     .filter((method) => !policy || policy[`allow_${method}`]));
@@ -30,6 +31,6 @@
     <p role="status">{t('common.loading')}</p>
   {/if}
 {:else}
-  <PrReadiness {owner} {repo} {prNumber} {methods} bind:strategy={() => strategy, choose} {onChanged} />
-  <PrMergeBox {owner} {repo} {prNumber} {pr} {mergeQueue} {methods} bind:strategy={() => strategy, choose} {onChanged} />
+  <PrReadiness bind:canMergeNow {owner} {repo} {prNumber} {methods} bind:strategy={() => strategy, choose} {onChanged} />
+  <PrMergeBox {canMergeNow} {owner} {repo} {prNumber} {pr} {mergeQueue} {methods} bind:strategy={() => strategy, choose} {onChanged} />
 {/if}

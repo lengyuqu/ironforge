@@ -251,12 +251,15 @@ async fn a_skill_is_published_from_a_ref_and_read_back() {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{forbidden}");
     assert_eq!(forbidden["error"]["code"], "SKILL_PATH_INVALID");
 
-    // The archive: the digest header is the digest of exactly these bytes, and
-    // the bundle inside reads back with the recorded content digest.
+    // The browser session cookie grants access to the private archive. Verify
+    // the digest header against the downloaded bytes and read back the bundle.
     let resp = f
         .client
         .get(f.url("/skills/pdf-tools/versions/1.0.0/archive"))
-        .bearer_auth(&f.jwt)
+        .header(
+            reqwest::header::COOKIE,
+            format!("ironforge_token={}", f.jwt),
+        )
         .send()
         .await
         .unwrap();
@@ -611,14 +614,18 @@ async fn reads_and_publishing_follow_repository_permissions() {
             "an anonymous caller must not read {path}: {status}"
         );
     }
-    let archive = f
-        .client
-        .get(f.url("/skills/pdf-tools/versions/1.0.0/archive"))
-        .bearer_auth(&stranger)
-        .send()
-        .await
-        .unwrap();
-    assert_ne!(archive.status(), StatusCode::OK);
+    for bearer in [None, Some(stranger.as_str())] {
+        let archive = f
+            .get_as(bearer, "/skills/pdf-tools/versions/1.0.0/archive")
+            .await;
+        assert!(
+            matches!(
+                archive.0,
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND
+            ),
+            "archive access must require private repository read permission: {archive:?}"
+        );
+    }
 
     // Publishing needs write access; a stranger and an anonymous caller get none.
     let body = json!({"path": "skills/pdf", "ref": "main", "version": "9.9.9"});

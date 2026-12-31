@@ -13,6 +13,7 @@ use axum::{
     response::{IntoResponse, Redirect},
     Json,
 };
+use sea_orm::{ColumnTrait, EntityTrait, QueryFilter, TransactionTrait};
 use serde::{Deserialize, Serialize};
 use tracing;
 use utoipa::ToSchema;
@@ -560,7 +561,9 @@ pub async fn callback(
     responses(
         (status = 200, description = "Token refreshed"),
         (status = 401, description = "Authentication required"),
-        (status = 404, description = "SSO provider not found"),
+        (status = 403, description = "SSO provider is disabled"),
+        (status = 404, description = "Provider or linked account not found"),
+        (status = 409, description = "The linked account changed while refreshing"),
     ),
 )]
 pub async fn refresh_token(
@@ -579,6 +582,15 @@ pub async fn refresh_token(
         .await
         .map_err(AppError::from)?
         .ok_or_else(|| AppError::not_found("SSO provider not found"))?;
+
+    if !provider.enabled {
+        return Err(AppError::forbidden("SSO provider is disabled"));
+    }
+    let account = rg_db::ops::oauth_account_ops::find_by_user_id(&state.db, user_id)
+        .await?
+        .into_iter()
+        .find(|account| account.provider == slug)
+        .ok_or_else(|| AppError::not_found("no OAuth account linked"))?;
 
     let enc_key = rg_core::auth::encryption::derive_key(&state.jwt_secret);
     let client_secret = provider
@@ -605,29 +617,14 @@ pub async fn refresh_token(
         discovery_url: provider.discovery_url.clone(),
     };
 
-    // Use provided refresh_token or look up from stored OAuth account
-    let refresh_token = if let Some(rt) = body.refresh_token {
-        rt
+    let refresh_token = if let Some(token) = body.refresh_token {
+        token
     } else {
-        // Look up the user's OAuth account for stored refresh_token
-        let accounts = rg_db::ops::oauth_account_ops::find_by_user_id(&state.db, user_id)
-            .await
-            .map_err(AppError::from)?;
-
-        let account = accounts
-            .iter()
-            .find(|a| a.provider == slug)
-            .ok_or_else(|| AppError::not_found("no OAuth account linked"))?;
-
-        let stored_rt = account
+        let stored = account
             .refresh_token
-            .as_ref()
+            .as_deref()
             .ok_or_else(|| AppError::not_found("no refresh token available"))?;
-
-        rg_core::auth::encryption::decrypt(stored_rt, &enc_key).map_err(|e| {
-            tracing::error!("Decryption error: {}", e);
-            AppError::internal("decryption failed")
-        })?
+        rg_core::auth::encryption::decrypt(stored, &enc_key)?
     };
 
     let token_response = rg_core::auth::sso::oauth2_refresh_token(&config, &refresh_token)
@@ -637,46 +634,30 @@ pub async fn refresh_token(
             AppError::bad_request("failed to refresh token")
         })?;
 
-    // Store updated tokens
-    let enc_access = rg_core::auth::encryption::encrypt(&token_response.access_token, &enc_key)
-        .unwrap_or_default();
+    let enc_access = rg_core::auth::encryption::encrypt(&token_response.access_token, &enc_key)?;
     let enc_refresh = token_response
         .refresh_token
-        .as_ref()
-        .and_then(|rt| rg_core::auth::encryption::encrypt(rt, &enc_key).ok());
-
+        .as_deref()
+        .map(|token| rg_core::auth::encryption::encrypt(token, &enc_key))
+        .transpose()?;
     let expires_at = token_response
         .expires_in
-        .map(|secs| chrono::Utc::now() + chrono::Duration::seconds(secs as i64));
+        .and_then(|seconds| i64::try_from(seconds).ok())
+        .and_then(chrono::Duration::try_seconds)
+        .and_then(|duration| chrono::Utc::now().checked_add_signed(duration));
 
-    // Persist the renewed tokens on the caller's own link.
-    //
-    // This used to look the account up by `(provider, "")`, an empty provider
-    // user id that never matches a row: the refresh succeeded upstream and the
-    // new tokens were thrown away, so the link kept its expired token forever.
-    // The link is identified by (user, provider), which is what the caller is.
-    let accounts = rg_db::ops::oauth_account_ops::find_by_user_id(&state.db, user_id)
-        .await
-        .map_err(AppError::from)?;
-    if let Some(account) = accounts.iter().find(|a| a.provider == slug) {
-        if let Err(error) = rg_db::ops::oauth_account_ops::upsert(
-            &state.db,
-            user_id,
-            &slug,
-            &account.provider_user_id,
-            &account.provider_username,
-            &account.email,
-            Some(&enc_access),
-            enc_refresh.as_deref(),
-            expires_at,
-        )
-        .await
-        {
-            tracing::error!(user_id, slug = %slug, %error, "failed to store refreshed SSO tokens");
-            return Err(AppError::internal("failed to store the refreshed tokens"));
-        }
-    } else {
-        return Err(AppError::not_found("no OAuth account linked"));
+    let updated = rg_db::ops::oauth_account_ops::store_refreshed_tokens(
+        &state.db,
+        &account,
+        &enc_access,
+        enc_refresh.as_deref(),
+        expires_at,
+    )
+    .await?;
+    if !updated {
+        return Err(AppError::conflict(
+            "OAuth account changed while refreshing its tokens",
+        ));
     }
 
     Ok(Json(serde_json::json!({
@@ -767,6 +748,7 @@ pub async fn list_linked_accounts(
         (status = 200, description = "Account unlinked"),
         (status = 401, description = "Authentication required"),
         (status = 404, description = "No OAuth account linked"),
+        (status = 409, description = "This is the only available sign-in method"),
     ),
 )]
 pub async fn unlink_oauth_account(
@@ -774,40 +756,96 @@ pub async fn unlink_oauth_account(
     headers: HeaderMap,
     Path(slug): Path<String>,
 ) -> Result<impl IntoResponse, AppError> {
-    use crate::api::auth::extract_user_id;
+    use rg_db::entities::sso_provider;
+    use rg_db::ops::{identity_ops, oauth_account_ops, user_ops};
 
-    let user_id = extract_user_id(&headers, &state.jwt_secret)
+    let claims = crate::api::auth::extract_claims(&headers, &state.jwt_secret)
         .ok_or_else(|| AppError::unauthorized("authentication required"))?;
+    let user_id = claims
+        .sub
+        .parse::<i64>()
+        .map_err(|_| AppError::unauthorized("authentication required"))?;
 
-    // Find and delete the OAuth account link
-    let accounts = rg_db::ops::oauth_account_ops::find_by_user_id(&state.db, user_id)
-        .await
-        .map_err(AppError::from)?;
-
+    // Both requests must lock the same row even when they unlink different
+    // providers. Under this lock, read the available methods and remove one.
+    let tx = state.db.begin().await?;
+    identity_ops::lock_user(&tx, user_id).await?;
+    let user = user_ops::find_by_id(&tx, user_id)
+        .await?
+        .filter(|user| user.is_active && user.token_version == claims.ver)
+        .ok_or_else(|| AppError::unauthorized("authentication required"))?;
+    let accounts = oauth_account_ops::find_by_user_id(&tx, user_id).await?;
     let account = accounts
         .iter()
-        .find(|a| a.provider == slug)
+        .find(|account| account.provider == slug)
         .ok_or_else(|| AppError::not_found("no OAuth account linked"))?;
 
-    // Unlinking must never remove the last way into the account: a user with
-    // no local password whose only sign-in is this provider would be locked
-    // out for good.
-    let user = rg_db::ops::user_ops::find_by_id(&state.db, user_id)
-        .await
-        .map_err(AppError::from)?
-        .ok_or_else(|| AppError::not_found("user not found"))?;
-    let has_local_password = !user.password_hash.trim().is_empty();
-    if !has_local_password && accounts.len() <= 1 {
-        return Err(AppError::conflict(
-            "cannot unlink the only sign-in method of this account; set a password first",
-        ));
+    if !identity_ops::has_local_password(&user) {
+        let providers = sso_provider::Entity::find()
+            .filter(sso_provider::Column::Enabled.eq(true))
+            .all(&tx)
+            .await?;
+        let has_other_oauth = accounts
+            .iter()
+            .filter(|other| other.id != account.id)
+            .any(|other| {
+                providers.iter().any(|provider| {
+                    provider.slug == other.provider && oauth_sign_in_configured(provider)
+                })
+            });
+        let mut ldap_providers = providers
+            .iter()
+            .filter(|provider| provider.provider_type == "ldap");
+        let ldap_provider = match user.ldap_provider_id {
+            Some(id) => ldap_providers.find(|provider| provider.id == id),
+            None => ldap_providers
+                .next()
+                .filter(|_| ldap_providers.next().is_none()),
+        };
+        let has_ldap =
+            user.auth_provider == "ldap" && ldap_provider.is_some_and(ldap_sign_in_configured);
+        if !has_other_oauth && !has_ldap {
+            return Err(AppError::conflict(
+                "cannot unlink the only available sign-in method of this account",
+            ));
+        }
     }
 
-    rg_db::ops::oauth_account_ops::delete_by_id(&state.db, account.id, user_id)
-        .await
-        .map_err(AppError::from)?;
+    oauth_account_ops::delete_by_id(&tx, account.id, user_id).await?;
+    tx.commit().await?;
 
     Ok(Json(serde_json::json!({"unlinked": true})))
+}
+
+// Check the minimum configuration required by the sign-in handlers without
+// depending on a network probe to complete an unlink.
+fn oauth_sign_in_configured(provider: &rg_db::entities::sso_provider::Model) -> bool {
+    provider
+        .client_id
+        .as_deref()
+        .is_some_and(|id| !id.trim().is_empty())
+        && match provider.provider_type.as_str() {
+            "oauth2" => matches!(provider.slug.as_str(), "github" | "gitlab"),
+            "oidc" => {
+                provider.slug == "google"
+                    || provider
+                        .discovery_url
+                        .as_deref()
+                        .is_some_and(|url| !url.trim().is_empty())
+            }
+            _ => false,
+        }
+}
+
+fn ldap_sign_in_configured(provider: &rg_db::entities::sso_provider::Model) -> bool {
+    [
+        provider.ldap_host.as_deref(),
+        provider.ldap_base_dn.as_deref(),
+        provider.ldap_bind_dn.as_deref(),
+        provider.ldap_bind_password_enc.as_deref(),
+    ]
+    .into_iter()
+    .all(|value| value.is_some_and(|value| !value.trim().is_empty()))
 }
 
 // ── User helpers ─────────────────────────────────────────────────

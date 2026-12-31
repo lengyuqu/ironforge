@@ -1044,3 +1044,149 @@ async fn poll(app: &App, runner_token: &str, runner_id: i64) -> Value {
     assert_eq!(status, StatusCode::OK, "{body}");
     body
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_lifecycle_closes_nested_reservations_and_serializes_draft_writes() {
+    let app = App::new().await;
+    let repo = Repo::create(&app, "agent_lifecycle").await;
+    let (status, agent) = app
+        .send(
+            Method::POST,
+            "/agents",
+            &repo.jwt,
+            json!({"name": "draft_worker"}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{agent}");
+    let agent_id = agent["id"].as_i64().unwrap();
+    let username = agent["username"].as_str().unwrap();
+    let agent_path = format!("/agents/{username}");
+    let drafts = repo.drafts();
+
+    let root = format!("agent/{agent_id}/");
+    let nested = format!("agent/{agent_id}/feature/");
+    let named = format!("agent/{username}/experiments/deep/");
+    let legacy = format!("agent/0{agent_id}/legacy/");
+    let unrelated = format!("agent/{}/feature/", repo.user_id);
+
+    let mut tracked = Vec::new();
+    for prefix in [&root, &nested, &named, &legacy, &unrelated] {
+        let (status, row) = app
+            .send(
+                Method::POST,
+                &drafts,
+                &repo.jwt,
+                json!({"prefix": prefix, "ttl_secs": 3600}),
+            )
+            .await;
+        assert_eq!(status, StatusCode::CREATED, "{row}");
+        let id = row["id"].as_i64().unwrap();
+        tracked.push((prefix, id));
+    }
+
+    let (_dir, path) = working_copy(&app, &repo);
+    let draft_ref = format!("refs/heads/{nested}before");
+    let (ok, err) = push(&path, &app, &repo, &format!("HEAD:{draft_ref}"));
+    assert!(ok, "{err}");
+
+    let future = format!("agent/{agent_id}/concurrent/");
+    let ((status, disabled), (create_status, concurrent)) = tokio::join!(
+        app.send(
+            Method::PATCH,
+            &agent_path,
+            &repo.jwt,
+            json!({"is_active": false})
+        ),
+        app.send(
+            Method::POST,
+            &drafts,
+            &repo.jwt,
+            json!({"prefix": future, "ttl_secs": 3600})
+        ),
+    );
+    assert_eq!(status, StatusCode::OK, "{disabled}");
+    assert_eq!(disabled["is_active"], false);
+    match create_status {
+        StatusCode::CREATED => tracked.push((&future, concurrent["id"].as_i64().unwrap())),
+        StatusCode::CONFLICT => {}
+        _ => panic!("unexpected concurrent reservation result {create_status}: {concurrent}"),
+    }
+
+    for (prefix, id) in &tracked {
+        let row = rg_db::ops::agent_draft_ops::find_by_id(&app.db, *id)
+            .await
+            .unwrap()
+            .unwrap();
+        if *prefix == &unrelated {
+            assert_eq!(row.state, "active");
+        } else {
+            assert_eq!(row.state, "expiring", "{prefix}");
+            assert!(row.expires_at <= chrono::Utc::now());
+        }
+    }
+
+    // A repo writer's push into the nested prefix also stops. Existing
+    // branches remain available during grace.
+    let denied = format!("refs/heads/{nested}after");
+    let (ok, err) = push(&path, &app, &repo, &format!("HEAD:{denied}"));
+    assert!(!ok && err.contains("expired at"), "{err}");
+    assert!(ls_remote(&app, &repo).contains(&draft_ref));
+    let nested_path = format!("{drafts}/{}", tracked[1].1);
+    let (status, _) = app
+        .send(
+            Method::PATCH,
+            &nested_path,
+            &repo.jwt,
+            json!({"ttl_secs": 3600}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    let (status, _) = app
+        .send(
+            Method::PATCH,
+            &agent_path,
+            &repo.jwt,
+            json!({"is_active": true}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, reopened) = app
+        .send(
+            Method::PATCH,
+            &nested_path,
+            &repo.jwt,
+            json!({"ttl_secs": 3600}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{reopened}");
+    assert_eq!(reopened["state"], "active");
+
+    let (status, _) = app
+        .send(Method::DELETE, &agent_path, &repo.jwt, Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = app
+        .send(
+            Method::PATCH,
+            &nested_path,
+            &repo.jwt,
+            json!({"ttl_secs": 3600}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let row = rg_db::ops::agent_draft_ops::find_by_id(&app.db, tracked[1].1)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(row.state, "expiring");
+
+    sql_set_expiry(&app, row.id, chrono::Utc::now() - chrono::Duration::days(2)).await;
+    let summary = rg_http::api::drafts::run_cleanup_once(&app.state)
+        .await
+        .unwrap();
+    assert_eq!(summary.failures, 0);
+    assert_eq!(summary.deleted, 1);
+    assert_eq!(summary.deleted_refs, 1);
+    assert!(!ls_remote(&app, &repo).contains(&draft_ref));
+}

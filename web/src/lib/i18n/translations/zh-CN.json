@@ -1090,6 +1090,12 @@
       "copy": "复制 JSON"
     },
     "readiness": {
+      "failed": "未通过",
+      "unknown": "未知",
+      "warning": "警告",
+      "passed": "通过",
+      "not_applicable": "不适用",
+      "recheck": "重新检查合并条件",
       "title": "合并就绪检查",
       "strategy": "合并策略",
       "ready": "可以合并",
@@ -1918,6 +1924,11 @@
       "desc": "管理 Web 登录及 Git/API 访问的账号保护。"
     },
     "mfa": {
+      "code_required": "请输入验证器验证码或备用码",
+      "sso_disable_hint": "请使用验证器验证码或备用码确认。",
+      "totp_code": "验证器验证码",
+      "backup_code": "备用码",
+      "use_backup_code": "改用备用码",
       "codes_copied": "备份码已复制",
       "copy_failed": "复制失败",
       "new_codes": "新备份码",

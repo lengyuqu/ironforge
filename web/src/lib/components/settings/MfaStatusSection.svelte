@@ -2,6 +2,7 @@
   import { createT } from '$lib/i18n';
   import { confirmDialog } from '$lib/components/confirm.svelte';
   import { mfa, type MfaBackupStatus } from '$lib/api/client.svelte';
+  import { getUser } from '$lib/stores/auth.svelte';
   import { toast } from '$lib/components/toast.svelte';
   import { toErrorMessage } from '$lib/utils/error';
 
@@ -20,22 +21,44 @@
   } = $props();
 
   let disablePassword = $state('');
+  let disableCode = $state('');
+  let disableBackup = $state(false);
   let disabling = $state(false);
 
-  const mfaEnabled = $derived((backupStatus?.total ?? 0) > 0);
+  const mfaEnabled = $derived(backupStatus?.enabled ?? (backupStatus?.total ?? 0) > 0);
+
+  const provider = $derived(getUser()?.auth_provider ?? 'local');
+  const hasLocalPassword = $derived(
+    getUser()?.has_local_password ?? provider === 'local',
+  );
+  const needsSecondFactor = $derived(!hasLocalPassword);
+
+  const canSubmit = $derived(
+    needsSecondFactor ? disableCode.trim().length > 0 : disablePassword.length > 0,
+  );
 
   async function disableMfa(event: SubmitEvent) {
     event.preventDefault();
-    if (!disablePassword) {
-      toast.error(t('settings.mfa.password_required'));
+    if (!canSubmit) {
+      toast.error(
+        needsSecondFactor
+          ? t('settings.mfa.code_required')
+          : t('settings.mfa.password_required'),
+      );
       return;
     }
     if (!(await confirmDialog({ variant: 'danger', message: t('confirm.mfa_disable') }))) return;
 
     disabling = true;
     try {
-      await mfa.disable(disablePassword);
+      await mfa.disable(
+        needsSecondFactor
+          ? { code: disableCode.trim(), backup: disableBackup }
+          : { password: disablePassword },
+      );
       disablePassword = '';
+      disableCode = '';
+      disableBackup = false;
       toast.success(t('settings.mfa.disabled_toast'));
       await onDisabled();
     } catch (e) {
@@ -68,11 +91,28 @@
     </div>
 
     <form class="disable-form" onsubmit={disableMfa}>
-      <label>
-        {t('settings.mfa.current_password')}
-        <input type="password" bind:value={disablePassword} autocomplete="current-password" disabled={disabling || saving} />
-      </label>
-      <button type="submit" class="btn btn-danger" disabled={disabling || saving || !disablePassword}>
+      {#if needsSecondFactor}
+        <p class="field-hint">{t('settings.mfa.sso_disable_hint')}</p>
+        <label>
+          {disableBackup ? t('settings.mfa.backup_code') : t('settings.mfa.totp_code')}
+          <input
+            bind:value={disableCode}
+            autocomplete="one-time-code"
+            inputmode={disableBackup ? 'text' : 'numeric'}
+            disabled={disabling || saving}
+          />
+        </label>
+        <label class="checkbox-row">
+          <input type="checkbox" bind:checked={disableBackup} disabled={disabling || saving} />
+          {t('settings.mfa.use_backup_code')}
+        </label>
+      {:else}
+        <label>
+          {t('settings.mfa.current_password')}
+          <input type="password" bind:value={disablePassword} autocomplete="current-password" disabled={disabling || saving} />
+        </label>
+      {/if}
+      <button type="submit" class="btn btn-danger" disabled={disabling || saving || !canSubmit}>
         {disabling ? t('settings.mfa.disabling') : t('settings.mfa.disable')}
       </button>
     </form>
@@ -155,6 +195,14 @@
     display: grid;
     gap: 12px;
     max-width: 420px;
+  }
+
+  .checkbox-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 13px;
+    font-weight: 400;
   }
 
   label {

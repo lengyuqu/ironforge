@@ -31,7 +31,7 @@ fn build_auth_cookie(token: &str, is_https: bool) -> String {
 }
 
 /// M-4: Build a `Set-Cookie` header value that clears the auth cookie.
-fn build_clear_cookie(is_https: bool) -> String {
+pub(super) fn build_clear_cookie(is_https: bool) -> String {
     let mut cookie = format!(
         "{}=; HttpOnly; Path=/; SameSite=Strict; Max-Age=0",
         AUTH_COOKIE_NAME
@@ -43,7 +43,7 @@ fn build_clear_cookie(is_https: bool) -> String {
 }
 
 /// Check if the request was made over HTTPS (for Secure cookie flag).
-fn is_https_request(headers: &HeaderMap) -> bool {
+pub(super) fn is_https_request(headers: &HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())
@@ -123,12 +123,12 @@ pub struct UserProfile {
     pub id: i64,
     pub username: String,
     pub email: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub avatar_url: Option<String>,
     pub is_admin: bool,
     pub created_at: chrono::DateTime<chrono::Utc>,
+    pub auth_provider: String,
+    pub has_local_password: bool,
 }
 
 #[utoipa::path(
@@ -446,15 +446,17 @@ pub async fn me(State(state): State<AppState>, headers: HeaderMap) -> impl IntoR
     match rg_db::ops::user_ops::find_by_id(&state.db, user_id).await {
         Ok(Some(user)) => (
             StatusCode::OK,
-            Json(serde_json::json!({
-                "id": user.id,
-                "username": user.username,
-                "email": user.email,
-                "display_name": user.display_name,
-                "avatar_url": user.avatar_url,
-                "is_admin": user.is_admin,
-                "created_at": user.created_at,
-            })),
+            Json(UserProfile {
+                has_local_password: rg_db::ops::identity_ops::has_local_password(&user),
+                id: user.id,
+                username: user.username,
+                email: user.email,
+                display_name: user.display_name,
+                avatar_url: user.avatar_url,
+                is_admin: user.is_admin,
+                created_at: user.created_at,
+                auth_provider: user.auth_provider,
+            }),
         )
             .into_response(),
         Ok(None) => AppError::not_found("user not found".to_string()).into_response(),

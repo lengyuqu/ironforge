@@ -32,6 +32,48 @@ pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<Us
         .context("db: find user by id")
 }
 
+/// Serialize writes involving this identity. SQLite obtains its writer lock
+/// before any read; MySQL and PostgreSQL hold the user row through commit.
+pub async fn lock_by_id(tx: &DatabaseTransaction, id: i64) -> Result<()> {
+    UserEntity::update_many()
+        .col_expr(user::Column::IsAdmin, Expr::col(user::Column::IsAdmin))
+        .filter(user::Column::Id.eq(id))
+        .exec(tx)
+        .await
+        .context("db: lock user")?;
+    Ok(())
+}
+
+/// Serialize mutations that can remove an active human administrator.
+/// Start this transaction before reading the target or counting administrators.
+pub async fn begin_admin_change(db: &DatabaseConnection) -> Result<DatabaseTransaction> {
+    let backend = db.get_database_backend();
+    // In particular, MySQL's default repeatable-read snapshot must not preserve
+    // an administrator that a competing transaction removed while we waited.
+    let tx = if backend == DatabaseBackend::Sqlite {
+        db.begin().await?
+    } else {
+        db.begin_with_config(Some(IsolationLevel::ReadCommitted), None)
+            .await?
+    };
+    if backend == DatabaseBackend::Sqlite {
+        tx.execute_unprepared("UPDATE users SET is_admin = is_admin WHERE 0")
+            .await
+            .context("db: lock SQLite administrator changes")?;
+    } else {
+        active_admins()
+            .select_only()
+            .column(user::Column::Id)
+            .order_by_asc(user::Column::Id)
+            .lock_exclusive()
+            .into_tuple::<i64>()
+            .all(&tx)
+            .await
+            .context("db: lock active administrators")?;
+    }
+    Ok(tx)
+}
+
 pub async fn count_by_ldap_provider<C: ConnectionTrait>(db: &C, provider_id: i64) -> Result<u64> {
     UserEntity::find()
         .filter(user::Column::LdapProviderId.eq(provider_id))
@@ -598,12 +640,16 @@ pub async fn count_active_admins<C: ConnectionTrait>(
     db: &C,
     excluding: Option<i64>,
 ) -> Result<u64> {
-    let mut query = UserEntity::find()
-        .filter(user::Column::IsAdmin.eq(true))
-        .filter(user::Column::IsActive.eq(true))
-        .filter(user::Column::Kind.eq("human"));
+    let mut query = active_admins();
     if let Some(id) = excluding {
         query = query.filter(user::Column::Id.ne(id));
     }
     query.count(db).await.context("db: count active admins")
+}
+
+fn active_admins() -> Select<UserEntity> {
+    UserEntity::find()
+        .filter(user::Column::IsAdmin.eq(true))
+        .filter(user::Column::IsActive.eq(true))
+        .filter(user::Column::Kind.eq("human"))
 }
