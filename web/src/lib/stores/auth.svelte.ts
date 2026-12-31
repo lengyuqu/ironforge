@@ -49,6 +49,11 @@ export function isAuthReady() {
   return authReady;
 }
 
+async function loadCurrentUser(): Promise<User> {
+  const me = await auth.me();
+  return { ...me, is_admin: me.is_admin ?? false };
+}
+
 export async function login(username: string, password: string) {
   isLoading = true;
   error = null;
@@ -62,14 +67,7 @@ export async function login(username: string, password: string) {
 
     pendingMfaUsername = null;
     // Backend set-cookie on success; now fetch the full profile.
-    const me = await auth.me();
-    currentUser = {
-      id: me.id,
-      username: me.username,
-      email: me.email,
-      is_admin: me.is_admin ?? false,
-      display_name: me.display_name,
-    };
+    currentUser = await loadCurrentUser();
     return true;
   } catch (e) {
     error = toErrorMessage(e, t('errors.login_failed'));
@@ -91,14 +89,7 @@ export async function verifyMfa(code: string, backup = false) {
     await auth.verifyMfa(pendingMfaUsername, code, backup);
     pendingMfaUsername = null;
     // Backend set-cookie on success; fetch full profile.
-    const me = await auth.me();
-    currentUser = {
-      id: me.id,
-      username: me.username,
-      email: me.email,
-      is_admin: me.is_admin ?? false,
-      display_name: me.display_name,
-    };
+    currentUser = await loadCurrentUser();
     return true;
   } catch (e) {
     error = toErrorMessage(e, t('auth.login.mfa_failed'));
@@ -127,14 +118,7 @@ export async function fetchUser() {
   // Relies purely on HttpOnly cookie — the backend validates it and returns
   // 401 if absent/invalid.  No Bearer header is attached.
   try {
-    const me = await auth.me();
-    currentUser = {
-      id: me.id,
-      username: me.username,
-      email: me.email,
-      is_admin: me.is_admin ?? false,
-      display_name: me.display_name,
-    };
+    currentUser = await loadCurrentUser();
   } catch {
     currentUser = null;
   } finally {
