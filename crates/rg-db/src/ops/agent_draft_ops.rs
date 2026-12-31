@@ -6,7 +6,7 @@
 //! extend arithmetic live in `rg_core::repo::draft`, which is pure and testable
 //! without a database.
 
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SubsecRound, Utc};
 use sea_orm::sea_query::Expr;
 use sea_orm::*;
 
@@ -41,6 +41,15 @@ pub async fn create<C: ConnectionTrait>(
     }
     .insert(db)
     .await
+}
+
+// MySQL stores expires_at as TIMESTAMP(0) and can round a fractional
+// second up. A forced closure must never be recorded in the future.
+fn closure_deadline(backend: DatabaseBackend, now: DateTime<Utc>) -> DateTime<Utc> {
+    match backend {
+        DatabaseBackend::MySql => now.trunc_subsecs(0),
+        _ => now,
+    }
 }
 
 /// Close every active reservation for this agent in the account transaction.
@@ -88,7 +97,7 @@ pub async fn close_for_agent(
         }
     }
 
-    let now = Utc::now();
+    let now = closure_deadline(ConnectionTrait::get_database_backend(tx), Utc::now());
     let mut closed = 0;
     for ids in ids.chunks(500) {
         let result = Entity::update_many()
@@ -279,6 +288,15 @@ mod tests {
     use super::*;
     use chrono::Duration;
     use sea_orm_migration::MigratorTrait;
+
+    #[test]
+    fn mysql_closure_deadline_does_not_round_into_the_next_second() {
+        let now = DateTime::from_timestamp(1_800_000_000, 999_999_999).unwrap();
+        let whole_second = DateTime::from_timestamp(1_800_000_000, 0).unwrap();
+        assert_eq!(closure_deadline(DatabaseBackend::MySql, now), whole_second);
+        assert_eq!(closure_deadline(DatabaseBackend::Postgres, now), now);
+        assert_eq!(closure_deadline(DatabaseBackend::Sqlite, now), now);
+    }
 
     async fn db() -> DatabaseConnection {
         let db = Database::connect("sqlite::memory:").await.unwrap();

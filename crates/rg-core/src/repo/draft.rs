@@ -179,9 +179,7 @@ pub fn delete_due_at(namespace: &Namespace) -> DateTime<Utc> {
 
 /// Is the gate closed (pushes refused) at `now`?
 pub fn gate_is_closed(namespace: &Namespace, now: DateTime<Utc>) -> bool {
-    namespace.state != STATE_ACTIVE
-        || namespace.state == STATE_DELETED
-        || namespace.expires_at <= now
+    namespace.state != STATE_ACTIVE || namespace.expires_at <= now
 }
 
 /// May the cleanup tick delete this namespace's branches at `now`?
@@ -204,8 +202,7 @@ pub fn push_rejections(namespaces: &[Namespace], now: DateTime<Utc>) -> Vec<(Str
     for ns in namespaces {
         let directory = format!("refs/heads/{}", ns.prefix);
         let body = ns.prefix.trim_end_matches('/');
-        let closed = ns.state == STATE_DELETED || ns.expires_at <= now;
-        if closed {
+        if gate_is_closed(ns, now) {
             let why = if ns.state == STATE_DELETED {
                 "was cleaned up".to_string()
             } else {
@@ -382,6 +379,21 @@ mod tests {
         assert_eq!(branch_of("refs/heads/agent/42/x"), Some("agent/42/x"));
         assert_eq!(branch_of("refs/tags/v1"), None);
         assert_eq!(branch_of("refs/heads/"), None);
+    }
+
+    #[test]
+    fn expiring_state_closes_pushes_even_if_the_stored_time_rounds_up() {
+        let draft = ns("agent/42/feature/", 3600, 1, STATE_EXPIRING);
+        let now = draft.expires_at - Duration::milliseconds(500);
+        assert!(gate_is_closed(&draft, now));
+        assert!(!deletion_is_due(&draft, now));
+        let rejected = push_rejections(&[draft], now);
+        assert!(rejected.iter().any(|(pattern, _)| {
+            crate::branch_protection::service::ref_matches_pattern(
+                "refs/heads/agent/42/feature/test",
+                pattern,
+            )
+        }));
     }
 
     #[test]
