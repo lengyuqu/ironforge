@@ -7,6 +7,7 @@ use sea_orm::{
     EntityTrait, QueryFilter, TransactionTrait,
 };
 use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::sync::Mutex;
 use std::sync::{OnceLock, RwLock};
@@ -392,7 +393,7 @@ pub(crate) async fn discussion_access(
     let owner = match crate::agent::owner_cap(tx, actor_id).await? {
         crate::agent::OwnerCap::None => None,
         crate::agent::OwnerCap::Denied => {
-            return Err(CoreError::forbidden("account access denied"))
+            return Err(CoreError::forbidden("account access denied"));
         }
         crate::agent::OwnerCap::Owner(id) => Some(id),
     };
@@ -1252,6 +1253,110 @@ pub fn tombstone_path(
     repo_root.join(format!("{namespace}/{name}.git.deleted-{repo_id}"))
 }
 
+/// Files staged until the account's database transaction commits.
+#[derive(Default)]
+pub(crate) struct AccountRepositoryDeletion {
+    moved: Vec<(PathBuf, PathBuf)>,
+    tombstones: Vec<PathBuf>,
+}
+
+impl Drop for AccountRepositoryDeletion {
+    fn drop(&mut self) {
+        for (live, tombstone) in self.moved.iter().rev() {
+            if let Err(error) = std::fs::rename(tombstone, live) {
+                tracing::error!(
+                    from = %tombstone.display(),
+                    to = %live.display(),
+                    %error,
+                    "failed to restore a staged repository after account deletion rolled back"
+                );
+            }
+        }
+    }
+}
+
+impl AccountRepositoryDeletion {
+    pub(crate) async fn purge(mut self) {
+        self.moved.clear();
+        for tombstone in &self.tombstones {
+            remove_tombstone(tombstone).await;
+        }
+    }
+}
+
+/// Stage personal repository paths while holding the repository lifecycle lock.
+/// A retained row owns only its tombstone, since the live name may be reused.
+pub(crate) async fn stage_account_repository_deletion<C: ConnectionTrait>(
+    tx: &C,
+    root: &Path,
+    username: &str,
+    repos: &[rg_db::entities::repository::Model],
+) -> CoreResult<AccountRepositoryDeletion> {
+    let mut staged = AccountRepositoryDeletion::default();
+    let personal: Vec<_> = repos.iter().filter(|repo| repo.org_id.is_none()).collect();
+    if personal.is_empty() {
+        return Ok(staged);
+    }
+    let name = Path::new(username);
+    if name.file_name() != Some(name.as_os_str()) {
+        return Err(CoreError::internal(
+            "invalid repository namespace in database",
+        ));
+    }
+    let namespace = root.join(name);
+    if !storage_directory_exists(&namespace)? {
+        return Ok(staged);
+    }
+    let shared_org = rg_db::ops::org_ops::get_org_by_name(tx, username).await?;
+    for repo in personal {
+        crate::validate_repo_name(&repo.name)?;
+        let tombstone = tombstone_path(root, username, &repo.name, repo.id);
+        if repo.deleted_at.is_none() {
+            let shared_live_path = match &shared_org {
+                Some(org) => repo_ops::find_by_org_and_name(tx, org.id, &repo.name)
+                    .await?
+                    .is_some(),
+                None => false,
+            };
+            let live = namespace.join(format!("{}.git", repo.name));
+            if !shared_live_path && storage_directory_exists(&live)? {
+                if storage_directory_exists(&tombstone)? {
+                    return Err(CoreError::conflict(format!(
+                        "repository tombstone already exists: {}",
+                        tombstone.display()
+                    )));
+                }
+                std::fs::rename(&live, &tombstone).with_context(|| {
+                    format!(
+                        "failed to stage repository for account deletion: {}",
+                        live.display()
+                    )
+                })?;
+                staged.moved.push((live, tombstone.clone()));
+            }
+        }
+        if storage_directory_exists(&tombstone)? {
+            staged.tombstones.push(tombstone);
+        }
+    }
+    Ok(staged)
+}
+
+fn storage_directory_exists(path: &Path) -> CoreResult<bool> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) if metadata.is_dir() => Ok(true),
+        Ok(_) => Err(CoreError::conflict(format!(
+            "repository storage path is not a directory: {}",
+            path.display()
+        ))),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(CoreError::internal(format!(
+            "failed to inspect repository storage {}: {error}",
+            path.display()
+        ))),
+    }
+}
+
 /// Namespace (user or organization name) a repository's directory lives under.
 pub async fn repo_namespace(
     db: &DatabaseConnection,
@@ -1312,6 +1417,7 @@ pub async fn delete_repo_with_retention(
         .ok_or_else(|| CoreError::not_found("repository not found"))?;
     let _ref_safety = super::ref_safety::lock_repositories(&[repo_id]).await;
     let namespace = repo_namespace(db, &repo).await?;
+    check_shared_namespace_path(db, &namespace, repo.org_id, &repo.name).await?;
     let live = repo_root.join(format!("{namespace}/{}.git", repo.name));
     let tombstone = tombstone_path(repo_root, &namespace, &repo.name, repo.id);
 
@@ -1430,6 +1536,35 @@ pub async fn purge_deleted_repositories(
     Ok(purged)
 }
 
+async fn check_shared_namespace_path(
+    db: &DatabaseConnection,
+    namespace: &str,
+    org_id: Option<i64>,
+    name: &str,
+) -> CoreResult<()> {
+    let occupied = if org_id.is_some() {
+        match user_ops::find_by_username(db, namespace).await? {
+            Some(user) => repo_ops::find_by_owner_and_name(db, user.id, name)
+                .await?
+                .is_some(),
+            None => false,
+        }
+    } else {
+        match rg_db::ops::org_ops::get_org_by_name(db, namespace).await? {
+            Some(org) => repo_ops::find_by_org_and_name(db, org.id, name)
+                .await?
+                .is_some(),
+            None => false,
+        }
+    };
+    if occupied {
+        return Err(CoreError::conflict(format!(
+            "repository path '{namespace}/{name}' is shared with another owner"
+        )));
+    }
+    Ok(())
+}
+
 /// A directory sits at a path about to be used by a new repository although no
 /// live repository owns it: the leftover of a `delete_repo` from before
 /// tombstones existed. Move it aside instead of deleting it, so no data is lost
@@ -1443,6 +1578,7 @@ async fn quarantine_leftover_dir(
     org_id: Option<i64>,
     name: &str,
 ) -> CoreResult<()> {
+    check_shared_namespace_path(db, namespace, org_id, name).await?;
     if !git_path.exists() {
         return Ok(());
     }
@@ -1967,6 +2103,8 @@ pub async fn rename_repo(
             .ok_or_else(|| CoreError::not_found("repository owner not found"))?
             .username
     };
+    check_shared_namespace_path(db, &namespace, current.org_id, &current.name).await?;
+    check_shared_namespace_path(db, &namespace, current.org_id, new_name).await?;
     let old_path = repo_root.join(format!("{namespace}/{}.git", current.name));
     let new_path = repo_root.join(format!("{namespace}/{new_name}.git"));
     if !old_path.exists() {
@@ -2402,6 +2540,7 @@ pub async fn transfer_repo(
         )));
     }
 
+    check_shared_namespace_path(db, owner, repo.org_id, &repo.name).await?;
     let old_path = repo_root.join(format!("{}/{}.git", owner, repo_name));
     let new_path = repo_root.join(format!("{}/{}.git", new_owner_name, repo_name));
     // Leftover data of an earlier delete must not block (or be overwritten by)
@@ -3780,7 +3919,7 @@ pub async fn commit_batch(
             return Err(BatchCommitError::RefAdvanced {
                 current: actual,
                 expected: options.expected_tip.to_string(),
-            })
+            });
         }
     };
 

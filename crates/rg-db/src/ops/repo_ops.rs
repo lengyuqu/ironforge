@@ -82,6 +82,42 @@ pub async fn find_by_id<C: ConnectionTrait>(db: &C, id: i64) -> Result<Option<Re
         .context("db: find repo by id")
 }
 
+/// Read every repository that would otherwise cascade when deleting this account.
+pub async fn list_repositories_referencing_owner<C: ConnectionTrait>(
+    db: &C,
+    user_id: i64,
+) -> Result<Vec<Repo>> {
+    RepoEntity::find()
+        .filter(repository::Column::OwnerId.eq(user_id))
+        .order_by_asc(repository::Column::Id)
+        .all(db)
+        .await
+        .context("db: list repositories referencing user")
+}
+
+/// Reparent an organization's repositories, including retained tombstone rows.
+/// On account deletion, only rows referencing the departing creator need repair.
+pub async fn reparent_org_repositories(
+    tx: &DatabaseTransaction,
+    org_id: i64,
+    previous_owner: Option<i64>,
+    new_owner: i64,
+) -> Result<()> {
+    let mut query = RepoEntity::update_many()
+        .col_expr(repository::Column::OwnerId, Expr::value(new_owner))
+        .col_expr(repository::Column::UpdatedAt, Expr::value(Utc::now()))
+        .filter(repository::Column::OrgId.eq(org_id))
+        .filter(repository::Column::OwnerId.ne(new_owner));
+    if let Some(id) = previous_owner {
+        query = query.filter(repository::Column::OwnerId.eq(id));
+    }
+    query
+        .exec(tx)
+        .await
+        .context("db: reparent organization repositories")?;
+    Ok(())
+}
+
 /// Find a *personal* repo by (owner_id, name). Excludes soft-deleted repos.
 ///
 /// "Personal" means `org_id IS NULL`. For an organization repository
@@ -211,8 +247,8 @@ pub async fn list_by_org(db: &DatabaseConnection, org_id: i64) -> Result<Vec<Rep
 }
 
 /// Paginated list of non-deleted repos belonging to an organization.
-pub async fn list_by_org_paginated(
-    db: &DatabaseConnection,
+pub async fn list_by_org_paginated<C: ConnectionTrait>(
+    db: &C,
     org_id: i64,
     offset: u64,
     limit: u64,
