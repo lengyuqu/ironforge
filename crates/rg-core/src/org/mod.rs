@@ -4,10 +4,10 @@
 //! map them to status codes via `AppError::from` instead of guessing from a
 //! message prefix.
 
-use sea_orm::DatabaseConnection;
+use sea_orm::{ConnectionTrait, DatabaseConnection, DatabaseTransaction, TransactionTrait};
 
 use crate::error::{CoreError, CoreResult};
-use rg_db::ops::org_ops;
+use rg_db::ops::{org_ops, repo_ops, user_ops};
 
 /// Create a new organization.
 pub async fn create_org(
@@ -20,6 +20,7 @@ pub async fn create_org(
 ) -> CoreResult<rg_db::entities::organization::Model> {
     // Validate org name (same rules as username)
     crate::validate_username(name)?;
+    let _lifecycle = crate::repo::service::lifecycle_lock().lock().await;
     // Agents own nothing, organizations included.
     crate::agent::ensure_human(db, owner_id).await?;
 
@@ -110,7 +111,8 @@ pub async fn delete_org(
     // Creating, restoring, or transferring a repository must finish before
     // checking whether its organization can be removed.
     let _lifecycle = crate::repo::service::lifecycle_lock().lock().await;
-    let org = org_ops::get_org(db, id)
+    let tx = db.begin().await?;
+    let org = org_ops::lock_org(&tx, id)
         .await?
         .ok_or_else(|| CoreError::not_found("organization not found"))?;
 
@@ -120,23 +122,101 @@ pub async fn delete_org(
         ));
     }
 
-    let (_, live_repos) = rg_db::ops::repo_ops::list_by_org_paginated(db, id, 0, 1).await?;
+    let (_, live_repos) = repo_ops::list_by_org_paginated(&tx, id, 0, 1).await?;
     if live_repos > 0 {
         return Err(CoreError::conflict(
             "transfer or delete the organization's repositories before deleting it",
         ));
     }
 
-    Ok(org_ops::delete_org(db, id).await?)
+    org_ops::delete_locked_org(&tx, org).await?;
+    tx.commit().await?;
+    crate::repo::service::invalidate_perm_cache_all();
+    Ok(())
+}
+
+/// Reparent repositories that still reference the departing account, transfer
+/// its organizations, and remove its memberships in the account transaction.
+pub(crate) async fn release_account_org_obligations(
+    tx: &DatabaseTransaction,
+    user_id: i64,
+    repos: &[rg_db::entities::repository::Model],
+) -> CoreResult<()> {
+    let mut org_ids = std::collections::BTreeSet::new();
+    org_ids.extend(
+        org_ops::list_owned_orgs(tx, user_id)
+            .await?
+            .into_iter()
+            .map(|org| org.id),
+    );
+    org_ids.extend(repos.iter().filter_map(|repo| repo.org_id));
+
+    for org_id in org_ids {
+        let Some(org) = org_ops::lock_org(tx, org_id).await? else {
+            // A deleted organization can leave tombstone rows for retention.
+            // A live orphan indicates inconsistent data that needs repair.
+            if repos
+                .iter()
+                .any(|repo| repo.org_id == Some(org_id) && repo.deleted_at.is_none())
+            {
+                return Err(CoreError::conflict(
+                    "a live repository references a missing organization",
+                ));
+            }
+            continue;
+        };
+        if org.owner_id == user_id || !has_active_primary_owner(tx, &org).await? {
+            transfer_to_successor(tx, org, user_id).await?;
+        } else {
+            // Historical organization repositories may point to their creator,
+            // even when that account is only a regular member.
+            repo_ops::reparent_org_repositories(tx, org.id, Some(user_id), org.owner_id).await?;
+        }
+    }
+    org_ops::remove_all_user_memberships(tx, user_id).await?;
+    Ok(())
+}
+
+async fn has_active_primary_owner(
+    tx: &DatabaseTransaction,
+    org: &rg_db::entities::organization::Model,
+) -> CoreResult<bool> {
+    let active_human = user_ops::find_by_id(tx, org.owner_id)
+        .await?
+        .is_some_and(|user| user.is_active && user.kind == crate::agent::KIND_HUMAN);
+    Ok(active_human
+        && org_ops::find_org_member(tx, org.id, org.owner_id)
+            .await?
+            .is_some_and(|member| member.role == "owner"))
+}
+
+async fn transfer_to_successor(
+    tx: &DatabaseTransaction,
+    org: rg_db::entities::organization::Model,
+    departing_user: i64,
+) -> CoreResult<()> {
+    let successor = org_ops::find_successor_owner(tx, org.id, departing_user)
+        .await?
+        .ok_or_else(|| {
+            CoreError::conflict(format!(
+                "organization '{}' has no other active owner; give it another owner first",
+                org.name
+            ))
+        })?;
+    Ok(org_ops::transfer_locked_org(tx, org, successor).await?)
 }
 
 /// Whether `actor_id` is the organization's owner, in the sense that matters
-/// for changing who owns it: the creator, an `owner` member, or an owner of an
-/// admin team. A plain `admin` is deliberately excluded — promoting someone to
+/// for changing who owns it: the primary owner or an `owner` member. A plain
+/// `admin` is deliberately excluded — promoting someone to
 /// `owner` (or demoting the last owner) is an ownership decision, not an
 /// administrative one, and letting an admin take it lets any admin escalate
 /// itself to owner.
-pub async fn can_own_org(db: &DatabaseConnection, org_id: i64, actor_id: i64) -> CoreResult<bool> {
+pub async fn can_own_org<C: ConnectionTrait>(
+    db: &C,
+    org_id: i64,
+    actor_id: i64,
+) -> CoreResult<bool> {
     if crate::agent::owner_cap(db, actor_id).await? != crate::agent::OwnerCap::None {
         return Ok(false);
     }
@@ -151,19 +231,7 @@ pub async fn can_own_org(db: &DatabaseConnection, org_id: i64, actor_id: i64) ->
         .is_some_and(|member| member.role == "owner"))
 }
 
-/// Number of `owner` members an organization has left.
-async fn count_org_owners(db: &DatabaseConnection, org_id: i64) -> CoreResult<u64> {
-    Ok(org_ops::list_org_members(db, org_id)
-        .await?
-        .into_iter()
-        .filter(|member| member.role == "owner")
-        .count() as u64)
-}
-
-/// Add a member to an organization.
-///
-/// `actor_id` must be an org owner/admin. Callers that already authorized the
-/// actor may use [`add_org_member_unchecked`].
+/// Add a member to an organization as an authorized owner or administrator.
 pub async fn add_org_member(
     db: &DatabaseConnection,
     org_id: i64,
@@ -171,78 +239,69 @@ pub async fn add_org_member(
     user_id: i64,
     role: &str,
 ) -> CoreResult<rg_db::entities::organization_member::Model> {
-    if !can_admin_org(db, org_id, actor_id).await? {
+    let _lifecycle = crate::repo::service::lifecycle_lock().lock().await;
+    let tx = db.begin().await?;
+    org_ops::lock_org(&tx, org_id).await?;
+    if !can_admin_org(&tx, org_id, actor_id).await? {
         return Err(CoreError::forbidden("requires organization admin"));
     }
-    // Only an owner may mint another owner: an admin that can promote itself
-    // is an owner with extra steps.
-    if role == "owner" && !can_own_org(db, org_id, actor_id).await? {
-        return Err(CoreError::forbidden(
-            "only an organization owner can grant the owner role",
-        ));
-    }
-    add_org_member_unchecked(db, org_id, user_id, role).await
-}
-
-/// Add a member without an authorization check.
-///
-/// Only for callers that performed the `can_admin_org` check themselves (e.g.
-/// org creation, where the creator becomes owner).
-pub(crate) async fn add_org_member_unchecked(
-    db: &DatabaseConnection,
-    org_id: i64,
-    user_id: i64,
-    role: &str,
-) -> CoreResult<rg_db::entities::organization_member::Model> {
-    if role != "owner" && role != "admin" && role != "member" {
+    if !matches!(role, "owner" | "admin" | "member") {
         return Err(CoreError::invalid_input(
             "role must be 'owner', 'admin', or 'member'",
         ));
     }
-    let member = org_ops::add_org_member(db, org_id, user_id, role).await?;
-    // Org membership grants access across all org repos — flush perm cache.
+    let user = user_ops::find_by_id(&tx, user_id)
+        .await?
+        .ok_or_else(|| CoreError::not_found("user not found"))?;
+    if role == "owner" {
+        if !can_own_org(&tx, org_id, actor_id).await? {
+            return Err(CoreError::forbidden(
+                "only an organization owner can grant the owner role",
+            ));
+        }
+        if crate::agent::is_agent(&user) {
+            return Err(CoreError::invalid_input(
+                "an agent account cannot own an organization",
+            ));
+        }
+    }
+    let member = org_ops::add_org_member(&tx, org_id, user_id, role).await?;
+    tx.commit().await?;
     crate::repo::service::invalidate_perm_cache_all();
     Ok(member)
 }
 
-/// Remove a member from an organization. `actor_id` must be an org owner/admin.
+/// Remove a member and, when needed, transfer primary ownership before removal.
 pub async fn remove_org_member(
     db: &DatabaseConnection,
     org_id: i64,
     actor_id: i64,
     user_id: i64,
 ) -> CoreResult<()> {
-    if !can_admin_org(db, org_id, actor_id).await? {
+    let _lifecycle = crate::repo::service::lifecycle_lock().lock().await;
+    let tx = db.begin().await?;
+    let org = org_ops::lock_org(&tx, org_id)
+        .await?
+        .ok_or_else(|| CoreError::forbidden("requires organization admin"))?;
+    if !can_admin_org(&tx, org_id, actor_id).await? {
         return Err(CoreError::forbidden("requires organization admin"));
     }
-    let actor_is_owner = can_own_org(db, org_id, actor_id).await?;
-    if let Some(member) = org_ops::find_org_member(db, org_id, user_id).await? {
-        if member.role == "owner" {
-            // An admin removing an owner is a takeover, not administration.
-            if !actor_is_owner {
-                return Err(CoreError::forbidden(
-                    "only an organization owner can remove an owner",
-                ));
-            }
-            // The last owner must stay: an ownerless organization can no
-            // longer be administered or deleted by anyone.
-            if count_org_owners(db, org_id).await? <= 1 {
-                return Err(CoreError::conflict(
-                    "cannot remove the organization's last owner",
-                ));
-            }
+    let target_is_owner = org_ops::find_org_member(&tx, org_id, user_id)
+        .await?
+        .is_some_and(|member| member.role == "owner");
+    if org.owner_id == user_id || target_is_owner {
+        if !can_own_org(&tx, org_id, actor_id).await? {
+            return Err(CoreError::forbidden(
+                "only an organization owner can remove an owner",
+            ));
+        }
+        let primary_stays = org.owner_id != user_id && has_active_primary_owner(&tx, &org).await?;
+        if !primary_stays {
+            transfer_to_successor(&tx, org, user_id).await?;
         }
     }
-    remove_org_member_unchecked(db, org_id, user_id).await
-}
-
-/// Remove a member without an authorization check.
-pub(crate) async fn remove_org_member_unchecked(
-    db: &DatabaseConnection,
-    org_id: i64,
-    user_id: i64,
-) -> CoreResult<()> {
-    org_ops::remove_org_member(db, org_id, user_id).await?;
+    org_ops::remove_org_member(&tx, org_id, user_id).await?;
+    tx.commit().await?;
     crate::repo::service::invalidate_perm_cache_all();
     Ok(())
 }
@@ -516,6 +575,7 @@ pub async fn add_team_member(
     user_id: i64,
     role: &str,
 ) -> CoreResult<rg_db::entities::team_member::Model> {
+    let _lifecycle = crate::repo::service::lifecycle_lock().lock().await;
     let team = org_ops::get_team(db, team_id)
         .await?
         .ok_or_else(|| CoreError::not_found("team not found"))?;
@@ -536,6 +596,9 @@ pub(crate) async fn add_team_member_unchecked(
         return Err(CoreError::invalid_input(
             "role must be 'member' or 'maintainer'",
         ));
+    }
+    if user_ops::find_by_id(db, user_id).await?.is_none() {
+        return Err(CoreError::not_found("user not found"));
     }
     let member = org_ops::add_team_member(db, team_id, user_id, role).await?;
     // Team membership can grant repo access — flush perm cache.
