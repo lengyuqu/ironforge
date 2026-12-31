@@ -102,7 +102,8 @@ pub async fn close_for_agent(
                     Expr::col(agent_draft_namespace::Column::ExpiresAt).gt(now),
                     now,
                 )
-                .finally(Expr::col(agent_draft_namespace::Column::ExpiresAt)),
+                .finally(Expr::col(agent_draft_namespace::Column::ExpiresAt))
+                .into(),
             )
             .filter(agent_draft_namespace::Column::State.eq(STATE_ACTIVE))
             .filter(agent_draft_namespace::Column::Id.is_in(ids.iter().copied()))
