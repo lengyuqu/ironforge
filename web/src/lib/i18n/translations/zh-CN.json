@@ -1090,6 +1090,7 @@
       "copy": "复制 JSON"
     },
     "readiness": {
+      "recheck": "重新检查合并条件",
       "title": "合并就绪检查",
       "strategy": "合并策略",
       "ready": "可以合并",

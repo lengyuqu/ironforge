@@ -60,6 +60,37 @@ describe('repository merge policy', () => {
     expect(pulls[action]).toHaveBeenCalledWith('org', 'repo', 7, 'rebase');
   });
 
+  it.each([false, null])('requires a live positive verdict to merge immediately (ready=%s)', async (ready) => {
+    pulls.mergeReadiness.mockResolvedValueOnce({ ...verdict, ready });
+    mount();
+    const now = screen.getByText('pulls.merge.button');
+    await screen.findByText(ready === false ? 'pulls.readiness.blocked' : 'pulls.readiness.undetermined');
+    expect(now).toBeDisabled();
+    expect(screen.getByText('pulls.merge.enable_auto')).toBeEnabled();
+    expect(screen.getByText('pulls.merge.join_queue')).toBeEnabled();
+    await fireEvent.click(now);
+    expect(pulls.merge).not.toHaveBeenCalled();
+    await fireEvent.click(screen.getByText('pulls.readiness.recheck'));
+    await waitFor(() => expect(now).toBeEnabled());
+    expect(pulls.mergeReadiness).toHaveBeenCalledTimes(2);
+  });
+
+  it('clears a prior pass while a different strategy is being checked', async () => {
+    let finish!: (result: typeof verdict) => void;
+    pulls.mergeReadiness.mockResolvedValueOnce(verdict)
+      .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+    mount();
+    const now = screen.getByText('pulls.merge.button');
+    await waitFor(() => expect(now).toBeEnabled());
+    const check = screen.getAllByRole('combobox')[0] as HTMLSelectElement;
+    check.selectedIndex = 1;
+    await fireEvent.change(check);
+    expect(now).toBeDisabled();
+    finish({ ...verdict, ready: false });
+    await screen.findByText('pulls.readiness.blocked');
+    expect(now).toBeDisabled();
+  });
+
   it('does not let a late verdict overwrite the newly selected strategy', async () => {
     let resolveFirst!: (result: typeof verdict) => void;
     pulls.mergeReadiness.mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }));

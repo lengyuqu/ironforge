@@ -1090,6 +1090,7 @@
       "copy": "Copy JSON"
     },
     "readiness": {
+      "recheck": "Recheck readiness",
       "title": "Merge readiness",
       "strategy": "Merge strategy",
       "ready": "Ready to merge",

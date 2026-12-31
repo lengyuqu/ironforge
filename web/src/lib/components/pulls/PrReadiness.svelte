@@ -10,6 +10,7 @@
   import type { MergeMethod } from '$lib/types/entities';
 
   interface Props {
+    canMergeNow?: boolean;
     methods?: MergeMethod[];
     strategy?: MergeMethod;
     owner: string;
@@ -20,6 +21,7 @@
   }
 
   let {
+    canMergeNow = $bindable(false),
     strategy = $bindable<MergeMethod>('merge'),
     methods = ['merge', 'squash', 'rebase'],
     owner, repo, prNumber, onChanged,
@@ -48,11 +50,15 @@
   async function load(current: string) {
     const isCurrent = latest.begin();
     try {
+      canMergeNow = false;
       loading = true;
       error = '';
       readiness = null;
       const result = await pulls.mergeReadiness(owner, repo, prNumber, current);
-      if (isCurrent()) readiness = result;
+      if (isCurrent()) {
+        readiness = result;
+        canMergeNow = result.ready === true;
+      }
     } catch (e) {
       if (!isCurrent()) return;
       error = toErrorMessage(e, t('pulls.readiness.load_failed'));
@@ -81,6 +87,10 @@
   const gates = $derived([...(readiness?.gates ?? [])].sort(
     (a, b) => gateOrder[a.result] - gateOrder[b.result],
   ));
+  // A gate already renders its reason code alongside its detail.
+  const otherReasons = $derived(
+    readiness?.ready_reason.filter((code) => !gates.some((gate) => gate.code === code)) ?? [],
+  );
   const canUpdateBranch = $derived(
     !!readiness?.head?.sha && readiness.actions?.some(
       (action) => action.method === 'POST' && action.path.endsWith('/update-branch'),
@@ -114,9 +124,9 @@
       {/if}
     </div>
 
-    {#if readiness.ready_reason.length}
+    {#if otherReasons.length}
       <ul class="reasons">
-        {#each readiness.ready_reason as code (code)}
+        {#each otherReasons as code (code)}
           <li><code>{code}</code></li>
         {/each}
       </ul>
@@ -149,6 +159,11 @@
         {updating ? t('pulls.readiness.updating') : t('pulls.readiness.update_branch')}
       </button>
     {/if}
+  {/if}
+  {#if !loading && !canMergeNow}
+    <button type="button" class="btn btn-secondary" disabled={updating} onclick={() => load(strategy)}>
+      {t('pulls.readiness.recheck')}
+    </button>
   {/if}
 </section>
 

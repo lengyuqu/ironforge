@@ -9,6 +9,7 @@
   import type { MergeMethod, PullRequest } from '$lib/types/entities';
 
   interface Props {
+    canMergeNow?: boolean;
     methods?: MergeMethod[];
     strategy?: MergeMethod;
     owner: string;
@@ -21,6 +22,7 @@
   }
 
   let {
+    canMergeNow = true,
     strategy = $bindable<MergeMethod>('merge'),
     methods = ['merge', 'squash', 'rebase'],
     owner, repo, prNumber, pr, mergeQueue, onChanged,
@@ -36,6 +38,7 @@
   let queuedEntry = $derived(mergeQueue.find((entry) => entry.pr_number === prNumber));
 
   async function handleMerge() {
+    if (!canMergeNow || merging) return;
     try {
       merging = true;
       await pulls.merge(owner, repo, prNumber, strategy);
@@ -136,7 +139,7 @@
           <option value={method}>{t(`pulls.merge.strategy.${method}`)}</option>
         {/each}
       </select>
-      <button class="btn-merge" onclick={handleMerge} disabled={merging}>
+      <button class="btn-merge" onclick={handleMerge} disabled={merging || !canMergeNow}>
         {merging ? t('pulls.merge.merging') : t('pulls.merge.button')}
       </button>
       <button class="btn-secondary" onclick={enableAutoMerge} disabled={managingAutoMerge}>

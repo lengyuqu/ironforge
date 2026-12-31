@@ -28,7 +28,7 @@ const readiness: MergeReadiness = {
   unavailable: [],
   required_checks: null,
   ready: false,
-  ready_reason: ['REQUIRED_APPROVALS_MISSING'],
+  ready_reason: ['REQUIRED_APPROVALS_MISSING', 'MERGE_CONFLICT'],
   actions: [
     { method: 'POST', path: '/repos/alice/demo/pulls/7/update-branch', effect: 'update the head' },
   ],
@@ -46,7 +46,8 @@ describe('PrReadiness.svelte', () => {
     render(PrReadiness, { owner: 'alice', repo: 'demo', prNumber: 7 });
 
     expect(await screen.findByText('pulls.readiness.blocked')).toBeInTheDocument();
-    expect(screen.getAllByText('REQUIRED_APPROVALS_MISSING')).toHaveLength(2);
+    expect(screen.getByText('REQUIRED_APPROVALS_MISSING')).toBeInTheDocument();
+    expect(screen.getByText('MERGE_CONFLICT')).toBeInTheDocument();
     expect(screen.getByText('need one more').closest('li')).toHaveClass('fail');
     expect(screen.getByText('SIGNATURES_UNKNOWN').closest('li')).toHaveClass('unknown');
     expect(screen.getByText('CHECK_DELAYED').closest('li')).toHaveClass('warn');
