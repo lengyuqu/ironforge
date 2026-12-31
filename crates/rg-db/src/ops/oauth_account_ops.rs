@@ -1,4 +1,5 @@
 //! OAuth account operations.
+use sea_orm::sea_query::Expr;
 use sea_orm::*;
 
 use crate::entities::oauth_account;
@@ -18,12 +19,13 @@ pub async fn find_by_provider_and_uid(
 }
 
 /// Find all OAuth accounts for a user.
-pub async fn find_by_user_id(
-    db: &DatabaseConnection,
+pub async fn find_by_user_id<C: ConnectionTrait>(
+    db: &C,
     user_id: i64,
 ) -> Result<Vec<oauth_account::Model>, DbErr> {
     Entity::find()
         .filter(oauth_account::Column::UserId.eq(user_id))
+        .order_by_asc(oauth_account::Column::Id)
         .all(db)
         .await
 }
@@ -82,15 +84,48 @@ pub async fn upsert(
     }
 }
 
+/// Store a token refresh against the exact link that was read before the
+/// request to the provider. Never recreate a link removed during the request
+/// or replace credentials another refresh or login has already stored.
+pub async fn store_refreshed_tokens(
+    db: &DatabaseConnection,
+    account: &oauth_account::Model,
+    access_token: &str,
+    refresh_token: Option<&str>,
+    token_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+) -> Result<bool, DbErr> {
+    let previous_access = match &account.access_token {
+        Some(token) => oauth_account::Column::AccessToken.eq(token),
+        None => oauth_account::Column::AccessToken.is_null(),
+    };
+    let mut update = Entity::update_many()
+        .col_expr(
+            oauth_account::Column::AccessToken,
+            Expr::value(access_token),
+        )
+        .col_expr(
+            oauth_account::Column::TokenExpiresAt,
+            Expr::value(token_expires_at),
+        )
+        .col_expr(
+            oauth_account::Column::UpdatedAt,
+            Expr::value(chrono::Utc::now()),
+        )
+        .filter(oauth_account::Column::Id.eq(account.id))
+        .filter(oauth_account::Column::UserId.eq(account.user_id))
+        .filter(previous_access);
+    if let Some(token) = refresh_token {
+        update = update.col_expr(oauth_account::Column::RefreshToken, Expr::value(token));
+    }
+    Ok(update.exec(db).await?.rows_affected > 0)
+}
+
 /// Delete an OAuth account by id (must belong to user).
-pub async fn delete_by_id(db: &DatabaseConnection, id: i64, user_id: i64) -> Result<(), DbErr> {
-    let some = Entity::find()
+pub async fn delete_by_id<C: ConnectionTrait>(db: &C, id: i64, user_id: i64) -> Result<(), DbErr> {
+    Entity::delete_many()
         .filter(oauth_account::Column::Id.eq(id))
         .filter(oauth_account::Column::UserId.eq(user_id))
-        .one(db)
+        .exec(db)
         .await?;
-    if let Some(m) = some {
-        Entity::delete_by_id(m.id).exec(db).await?;
-    }
     Ok(())
 }
